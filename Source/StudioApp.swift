@@ -58,12 +58,11 @@ struct StudioView: View {
                     Text("Sleeve").font(.system(size:22,weight:.semibold,design:.serif))
                 }
                 Spacer()
-                Text("Your scans. Carefully finished.").font(.system(size:13)).foregroundStyle(.secondary)
                 Menu {
                     Button("Open Project…"){model.pickProject()}
                     Button(model.projectURL==nil ? "Save Project…" : "Save As…"){model.saveProjectAs()}
                     ForEach(model.recentProjects,id:\.self){url in Button(url.deletingPathExtension().lastPathComponent){model.openProject(url)}}
-                } label:{Label("Project",systemImage:"folder")}.fixedSize().disabled(model.busy)
+                } label:{Label("Project",systemImage:"folder")}.fixedSize().tint(.gray).disabled(model.busy)
                 Button{model.showQueue=true} label:{Label("Queue (\(model.pendingCount))",systemImage:"list.bullet.rectangle")}
                 Button {model.newEdition()} label:{Label("New Release",systemImage:"plus")}.disabled(model.busy)
                 Button {model.helpTopic=nil;model.panel = .help} label:{Label("Help",systemImage:"questionmark.circle")}
@@ -88,7 +87,7 @@ struct StudioView: View {
                     if let item=model.selected {
                         HStack {
                             Button("Adjust Round Crop…"){model.openCrop(item)}
-                            if model.showResults {Button("Reprocess This Part…"){model.openRetry(item)}}
+                            if model.showResults {Button("Reprocess This Part…"){model.openRetry(item)};Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([item.url])}.help("Show this file in its results folder")}
                             if item.previousVersion != nil {Text("Before = previous attempt · After = new attempt").font(.caption).foregroundStyle(.secondary)}
                             Spacer()
                         }.padding(.horizontal,22).disabled(model.busy || model.queueRunning)
@@ -97,7 +96,7 @@ struct StudioView: View {
                     if !model.displayItems.isEmpty {filmstrip}
                 }.frame(minWidth:500,maxWidth:.infinity)
                 Divider()
-                VStack(spacing:0) {ScrollView { inspector.padding(20) };Divider();saveControls.padding(.horizontal,20).padding(.vertical,14)}.frame(width:302).background(Color(nsColor:.controlBackgroundColor))
+                VStack(spacing:0) {ScrollView { inspector.padding(20) }.scrollIndicators(.visible);Divider();saveControls.padding(.horizontal,20).padding(.vertical,14)}.frame(width:302).background(Color(nsColor:.controlBackgroundColor))
             }
             Divider()
             footer
@@ -106,6 +105,7 @@ struct StudioView: View {
             }
         }
         .foregroundStyle(studioInk).tint(studioAccent)
+        .onAppear{DispatchQueue.main.asyncAfter(deadline:.now()+0.3){NSApp.keyWindow?.makeFirstResponder(nil)}}   // 0.5.61: geen cursor in het projectnaamveld bij openen
         .onOpenURL{url in model.openProject(url)}
         .sheet(item:$model.panel){panel in
             switch panel {
@@ -137,18 +137,19 @@ struct StudioView: View {
                         .background(model.mode==mode ? studioAccent.opacity(0.11) : .clear,in:RoundedRectangle(cornerRadius:9))
                 }.buttonStyle(.plain).disabled(model.busy)
             }
-            Button{model.showReview=true} label:{Label("Final Check",systemImage:"checklist").frame(maxWidth:.infinity,alignment:.leading).padding(11)}.buttonStyle(.plain).disabled(model.outputs.isEmpty)
+            Button{model.showReview=true} label:{VStack(alignment:.leading,spacing:2){Label("Final Check",systemImage:"checklist").lineLimit(1);if model.outputs.isEmpty {Text("After processing").font(.system(size:10)).foregroundStyle(.secondary).padding(.leading,28)}}.frame(maxWidth:.infinity,alignment:.leading).padding(11)}.buttonStyle(.plain).disabled(model.outputs.isEmpty).help(model.outputs.isEmpty ? "Available once there are results to check" : "Check every result")
             if !model.runs.isEmpty {
                 Menu("Earlier edits") {ForEach(model.runs.reversed()){run in Button(run.label+" · "+run.date.formatted(date:.abbreviated,time:.shortened)){model.showRun(run.id)}}}.disabled(model.busy)
             }
-            Divider().padding(.vertical,13)
-            Button {model.pickImages()} label:{Label("Add images",systemImage:"photo.on.rectangle.angled").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain).padding(10).disabled(model.busy)
-            Text("Or drag a folder or images onto the workspace.").font(.system(size:11)).foregroundStyle(.secondary).padding(.horizontal,10)
+            // Sleeve 0.5.61: 'Add images' en de sleeptip staan bij een lege werkplek in het midden; hier alleen om aan te vullen.
+            if !model.inputs.isEmpty {
+                Divider().padding(.vertical,13)
+                Button {model.pickImages()} label:{Label("Add More Images",systemImage:"photo.on.rectangle.angled").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain).padding(10).disabled(model.busy)
+            }
             Spacer()
-            Button("Open Preview") {model.loadDemo()}.buttonStyle(.plain).foregroundStyle(studioAccent).padding(10).disabled(model.busy)
             VStack(alignment:.leading,spacing:6) {
                 Label("Locally on your Mac",systemImage:"desktopcomputer").font(.system(size:11,weight:.medium))
-                Text("Originals are kept. Every run gets a new folder.").font(.system(size:11)).foregroundStyle(.secondary)
+                Text("Processing runs on this Mac. Only Discogs is looked up online.").font(.system(size:11)).foregroundStyle(.secondary)
             }.padding(12).background(studioPaper,in:RoundedRectangle(cornerRadius:10))
         }.padding(14).padding(.top,14).background(Color(nsColor:.windowBackgroundColor))
     }
@@ -190,9 +191,9 @@ struct StudioView: View {
             VStack(spacing:16) {
                 Image(systemName:"opticaldisc").font(.system(size:66,weight:.ultraLight)).foregroundStyle(studioAccent.opacity(0.65))
                 Text("Give your scans some room").font(.system(size:29,weight:.medium,design:.serif))
-                Text("Choose the images of one release.\nThe result is saved in a new folder.").font(.system(size:14)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(5)
+                Text("Choose the images of one release,\nor drag a folder or images here.").font(.system(size:14)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(5)
                 Button("Choose Images…") {model.pickImages()}.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.busy)
-                Text("Process CD and vinyl separately").font(.caption).foregroundStyle(.secondary)
+                Button("Try it with sample images") {model.loadDemo()}.buttonStyle(.plain).font(.caption).foregroundStyle(studioAccent).disabled(model.busy)
             }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(30)
         }
     }
@@ -219,6 +220,7 @@ struct StudioView: View {
     }
     var standardInspector: some View {
         VStack(alignment:.leading,spacing:18) {
+            sectionTitle("","Project")
             TextField("Project / release name",text:$model.editionTitle).textFieldStyle(.roundedBorder)
             HStack{Text(model.projectURL?.lastPathComponent ?? "Project not saved yet").lineLimit(1).truncationMode(.middle);Spacer();if model.projectURL != nil {Image(systemName:"externaldrive.badge.checkmark")}}.font(.caption).foregroundStyle(.secondary)
             if model.projectURL != nil {Text(model.projectSaveText).font(.caption).foregroundStyle(.secondary)}
@@ -260,21 +262,25 @@ struct StudioView: View {
                 Picker("Packaging",selection:$model.packaging) {
                     Text("From Discogs").tag("auto")
                     ForEach(packagingChoices,id:\.0) {Text($0.1).tag($0.0)}
-                }.labelsHidden().disabled(model.busy)
-                Text("Discogs").font(.system(size:12,weight:.semibold))
-                Toggle("Use file names",isOn:$model.useNames)
-                if model.useNames {
-                    HStack {
-                        TextField("Name pattern",text:$model.nameTemplate).textFieldStyle(.roundedBorder).font(.system(size:11,design:.monospaced))
-                        if model.nameTemplate != StudioModel.defaultNameTemplate {Button("Reset"){model.nameTemplate=StudioModel.defaultNameTemplate}.font(.caption)}
-                    }
-                    Text("Parts, joined with _: year, title, format, label, country, colour, variant, catno, date, artist, part. Example: 2016_hotel_new_york_vinyl_musiconvinyl_red_sidea").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                }
-                Toggle("Rotate cover and record correctly",isOn:$model.useStand)
+                }.labelsHidden().tint(.gray).disabled(model.busy)
+                // Sleeve 0.5.61: Vinyl direct onder het formaat (viel buiten beeld), draaien onder Processing, namen onderaan met een voorbeeld
                 if model.mediaFormat != "cd" {
                     Text("Vinyl").font(.system(size:12,weight:.semibold))
                     Toggle(isOn:$model.lightCorrection){VStack(alignment:.leading,spacing:2){Text("Transparent vinyl");Text("Turns on light correction: no scanner stripes or darker patches on clear vinyl. Covers are not changed.").font(.caption).foregroundStyle(.secondary)}}
                     Toggle(isOn:$model.enlargeLabel){VStack(alignment:.leading,spacing:2){Text("Enlarge paper label by 1 mm");Text("Retouch: covers the old label edge (+2 mm diameter, centre hole kept). Off keeps the measured size.").font(.caption).foregroundStyle(.secondary)}}
+                }
+                Text("Processing").font(.system(size:12,weight:.semibold))
+                Toggle("Rotate cover and record correctly",isOn:$model.useStand)
+                Text("File names").font(.system(size:12,weight:.semibold))
+                Toggle("Name files from Discogs",isOn:$model.useNames)
+                if model.useNames {
+                    TextField("Name pattern",text:$model.nameTemplate,axis:.vertical).lineLimit(1...3).textFieldStyle(.roundedBorder).font(.system(size:11,design:.monospaced))
+                    HStack {
+                        Menu("Add Part") {ForEach(nameTemplateTokens,id:\.self){token in Button(token){model.nameTemplate=(model.nameTemplate.trimmingCharacters(in:.whitespaces).isEmpty ? token : model.nameTemplate+"_"+token)}}}.fixedSize().tint(.gray)
+                        Spacer()
+                        if model.nameTemplate != StudioModel.defaultNameTemplate {Button("Reset"){model.nameTemplate=StudioModel.defaultNameTemplate}}
+                    }.font(.caption)
+                    Text("Example: "+nameTemplatePreview(model.nameTemplate)).font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }
                 Text("Check your results first. Fine-tune colors afterwards under ‘Adjust Color’.").font(.caption).foregroundStyle(.secondary)
             }
@@ -310,11 +316,11 @@ struct StudioView: View {
     }
     var saveControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            sectionTitle("↗",model.mode == .colour ? "Save New Color" : "Save")
+            sectionTitle(model.mode == .scans ? String(format:"%02d",(model.inputs.isEmpty ? 2 : 3)+(model.selectedInput != nil && !model.showResults ? 2 : 1)) : "↗",model.mode == .colour ? "Save New Color" : "Save")
             if model.mode == .colour {
                 Label("Next to the source images",systemImage:"folder")
             } else {
-            Button {model.chooseOutput()} label:{HStack{Image(systemName:"folder");Text(model.outputFolder?.lastPathComponent ?? "Choose an Output Folder…").lineLimit(1);Spacer();Image(systemName:"chevron.down").font(.caption2)}}.disabled(model.busy)
+            Button {model.chooseOutput()} label:{HStack{Image(systemName:"folder");Text(model.outputFolder.map{$0.deletingLastPathComponent().lastPathComponent+" › "+$0.lastPathComponent} ?? "Choose an Output Folder…").lineLimit(1).truncationMode(.head);Spacer();Image(systemName:"chevron.down").font(.caption2)}}.help(model.outputFolder?.path ?? "").disabled(model.busy)
             }
             // Sleeve 0.5.60: compacter (de instellingen erboven vielen buiten beeld): één regel uitleg, wachtrij en project naast elkaar
             Text(model.mode == .colour ? "Next to the chosen images, with _kleur. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -328,7 +334,8 @@ struct StudioView: View {
         }.font(.system(size:12)).disabled(model.busy)
     }
     func sectionTitle(_ number:String,_ title:String)->some View {
-        HStack(spacing:8){Text(number).font(.system(size:10,weight:.semibold)).foregroundStyle(studioAccent);Text(title).font(.system(size:13,weight:.semibold))}
+        // number leeg = kop zonder nummer (Project)
+        HStack(spacing:8){if !number.isEmpty {Text(number).font(.system(size:10,weight:.semibold)).foregroundStyle(studioAccent)};Text(title).font(.system(size:13,weight:.semibold))}
     }
     var footer: some View {
         VStack(alignment:.leading,spacing:8) {
@@ -366,7 +373,7 @@ struct StudioView: View {
             Text(model.stateText).font(.system(size:12)).lineLimit(2)
             Spacer()
             if model.busy {Button("Stop Processing",role:.destructive){model.cancel()}}
-            if model.lastJobFolder != nil {Button("Show Results"){model.revealOutput()}}
+            if model.lastJobFolder != nil {Button("Show in Finder"){model.revealOutput()}.help("Open the results folder of the last run")}
             Button{model.showLog.toggle()} label:{Label("Log",systemImage:"text.alignleft")}.buttonStyle(.plain).font(.caption)
         }
         }.padding(.horizontal,22).padding(.vertical,13).background(studioPaper)
@@ -409,4 +416,15 @@ struct StudioThumbnail: View {
             loaded=result;failed=result==nil
         }
     }
+}
+
+/// Sleeve 0.5.61: onderdelen van het naamsjabloon en een voorbeeld, zelfde regels als scan_naam.template()
+/// (onbekende onderdelen tellen niet, zonder 'part' komt het achteraan, niets geldigs = standaard).
+let nameTemplateTokens=["year","title","format","label","country","colour","variant","catno","date","artist","part"]
+@MainActor func nameTemplatePreview(_ template:String)->String {
+    let sample=["year":"2016","title":"hotel_new_york","format":"vinyl","label":"musiconvinyl","country":"","colour":"red","variant":"red","catno":"movlp1575","date":"20160620","artist":"anouk","part":"sidea"]
+    var parts=template.trimmingCharacters(in:.whitespaces).lowercased().replacingOccurrences(of:" ",with:"_").split(separator:"_").map(String.init).filter{nameTemplateTokens.contains($0)}
+    if parts.isEmpty {parts=StudioModel.defaultNameTemplate.split(separator:"_").map(String.init)}
+    if !parts.contains("part") {parts.append("part")}
+    return parts.compactMap{sample[$0]}.filter{!$0.isEmpty}.joined(separator:"_")
 }

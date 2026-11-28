@@ -65,6 +65,7 @@ struct StudioReviewView: View {
             HStack {
                 Button("Recheck Files"){model.auditCurrentResults()}.disabled(model.busy || model.outputs.isEmpty)
                 Button("Save Check Report"){model.exportReview()}.disabled(model.busy || model.outputs.isEmpty)
+                Button("Open Results Folder"){if let url=model.outputs.first?.url.deletingLastPathComponent() {NSWorkspace.shared.open(url)}}.disabled(model.outputs.isEmpty).help("Open the folder with these results in Finder")
                 Spacer()
                 if model.busy {ProgressView().controlSize(.small);Text(model.stateText).font(.caption).lineLimit(2)}
             }
@@ -80,6 +81,7 @@ struct StudioReviewCard:View {
             VStack(spacing:10) {
                 StudioThumbnail(url:item.url,maxPixel:320).frame(width:140,height:140).background(studioPaper,in:RoundedRectangle(cornerRadius:10))
                 Button("Open Full Image"){NSWorkspace.shared.open(item.url)}.font(.caption)
+                Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([item.url])}.font(.caption)
                 if let path=item.seamDetails, FileManager.default.fileExists(atPath:path) {
                     Button("Open Seam Details"){NSWorkspace.shared.open(URL(fileURLWithPath:path))}.font(.caption)
                 }

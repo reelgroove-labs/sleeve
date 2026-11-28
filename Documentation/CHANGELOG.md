@@ -1,3 +1,13 @@
+# 0.5.61 — Tidier layout; Show in Finder
+
+- **Show in Finder for results.** Next to a selected result (Results view), on every card in the Final Check, and "Open Results Folder" at the bottom of the Final Check. The button in the status bar is now called "Show in Finder" (was "Show Results").
+- **Settings in a clearer order.** Format, Packaging, Vinyl (right under the format; it used to fall below the visible part), Processing (rotate cover and record; it was under the Discogs heading), File names. The scroll bar of the right column stays visible.
+- **File names with a live example.** The pattern field grows to three lines instead of cutting the pattern off, "Add Part" puts a part at the end, and below it an example shows the name the pattern gives for a sample release. "Use file names" is now "Name files from Discogs".
+- **Numbering runs on.** Project gets its own heading; Release, Settings (and Arrangement, Selected image) are numbered and Save follows with the next number (it had an arrow).
+- **No repeated texts.** "Originals are kept / new folder" stood three times and "CD and vinyl separately" twice; each is said once now. The card at the bottom left says the processing runs on this Mac and only Discogs is looked up online.
+- **One way to add images.** On an empty workspace "Choose Images…" in the middle (with the drag tip); "Add More Images" in the sidebar only once there are images. "Open Preview" (sample images) is now "Try it with sample images" under the button.
+- **Smaller things.** The project name field no longer has the cursor when the app opens. The output folder shows its parent folder ("Desktop › sleeve_", full path on hover). The Project menu and the Packaging menu have a neutral arrow. Final Check in the sidebar says "After processing" while there is nothing to check. The tagline in the top bar is gone.
+
 # 0.5.60 — Own name pattern; fast-reading warning; compact Save block
 
 - **Own file name pattern (Settings, under Discogs).** The parts and their order can be chosen, joined with `_`: year, title, format, label, country, colour, variant, catno, date, artist, part. Empty parts drop out; without `part` it is added at the end, so front and back never get the same name. Unknown words are ignored; nothing valid left means the default. The default stays the collection scheme (`2016_hotel_new_york_vinyl_musiconvinyl_red_sidea`), so existing names do not change. Example `title_catno_colour`: `hotel_new_york_movlp1575_red_sidea`. A Reset button brings back the default; the pattern is kept between sessions.
