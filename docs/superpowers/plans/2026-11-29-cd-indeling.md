@@ -10,6 +10,20 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-29-cd-indeling-design.md`, met `Documentation/CD-VERPAKKINGEN.md` en het antwoordblad `../../onderzoek/cd-nulmeting-20261129/Antwoordblad.md`.
 
+## Wijziging 29 nov (André): cd volledig apart
+
+Alle cd-code komt in **eigen bestanden**; geen bestaand bestand wordt gewijzigd behalve één splitsing in
+`studio_bridge.py` ("formaat cd → cd-bestanden") en de keuzelijst `Source/StudioRelease.swift` (digisleeve).
+- Task 1: alleen het antwoordblad (`cd_antwoorden.py`); `vinyl_gelijk.py` vervalt.
+- Task 2: `scan_cd_input.py`, alleen aangeroepen in de cd-tak.
+- Task 3: `scan_cd.py` (indeling) - ongewijzigd plan.
+- Task 4: `scan_cd_feiten.py` en `scan_cd_route.py` zijn cd-kopieën van `scan_feiten.py`/`scan_feitenroute.py`;
+  daarin de kruisvorm, digisleeve, booklet/extra en `_NN`-nummering. Verpakking voor cd (incl. digisleeve)
+  in `scan_cd.py`, niet in `scan_release.py`.
+- Vinylbewijs: `git diff --stat <base>..HEAD` toont geen wijziging in `scan_vakken.py`, `scan_feiten.py`,
+  `scan_feitenroute.py`, `scan_release.py`, en in `studio_bridge.py` alleen de splitsing.
+Waar de taken hieronder iets anders zeggen, geldt deze paragraaf.
+
 ## Global Constraints
 
 - Vinyl ongemoeid: `scan_vakken.py` niet wijzigen; elke andere wijziging in gedeelde code zit achter `fmt == 'cd'` / `fmt.startswith('cd')` of wordt alleen bereikt na een leesfout.
