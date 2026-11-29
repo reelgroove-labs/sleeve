@@ -677,6 +677,46 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
     return (edge(False, L, T, B, +1), edge(True, T, L, R, +1), edge(False, R, T, B, -1), edge(True, B, L, R, -1))
 
 
+def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25):
+    """Cd-kopie (André 29 nov): stukken scannerdeksel die vanuit een hoek de uitgesneden kaart in steken (uitsparing aan het
+    eind van een flapje, hoeken van de kruisvorm) horen niet bij de kaart. Geeft een masker (True = doorzichtig maken).
+    Alleen delen in de kleur van de deksel die een hoek raken, minstens 1 x 1 mm en hooguit max_frac van de breedte en
+    hoogte: een witte kaart op een witte deksel blijft heel."""
+    h, w = crop.shape[:2]
+    out = np.zeros((h, w), bool)
+    if lid_lab is None:
+        return out
+    lab = cv2.cvtColor(crop[:, :, :3], cv2.COLOR_BGR2LAB).astype(np.float32)
+    lid_ = np.asarray(lid_lab, np.float32)
+    near = np.linalg.norm(lab - lid_, axis=2) < de
+    # deksel is licht en kleurloos; door schaduw of belichting langs de rand iets lichter/donkerder (GF back rechts)
+    bright = (lab[:, :, 0] >= lid_[0] - 20) & (np.abs(lab[:, :, 1] - 128) < 8) & (np.abs(lab[:, :, 2] - 128) < 8)
+    like = (near | bright).astype(np.uint8)
+    k_ = max(3, int(round(px_mm)) | 1)                   # smalle randstrookjes (<1 mm) verbinden geen uitsparingen meer
+    like = cv2.morphologyEx(like, cv2.MORPH_OPEN, np.ones((k_, k_), np.uint8))
+    bw, bh = int(max_frac * w), int(max_frac * h)
+    for ys, xs in ((slice(0, bh), slice(0, bw)), (slice(0, bh), slice(w - bw, w)),
+                   (slice(h - bh, h), slice(0, bw)), (slice(h - bh, h), slice(w - bw, w))):
+        box = like[ys, xs]
+        n, lbl, stats, _ = cv2.connectedComponentsWithStats(box, 4)
+        cy_ = 0 if ys.start == 0 else box.shape[0] - 1; cx_ = 0 if xs.start == 0 else box.shape[1] - 1
+        # het hoekpunt kan net buiten de deksel vallen (zachte snede): het dekselstuk dat het dichtst bij de hoek begint
+        near_ = lbl[max(0, cy_ - k_):cy_ + k_ + 1, max(0, cx_ - k_):cx_ + k_ + 1]
+        ks = [v for v in np.unique(near_) if v]
+        for k in ks:
+            x0, y0, ww, hh, area = stats[k]
+            inner = (x0 + ww >= box.shape[1] if xs.start == 0 else x0 <= 0) or (y0 + hh >= box.shape[0] if ys.start == 0 else y0 <= 0)
+            if not inner and area >= px_mm * px_mm:      # ligt binnen het hoekvak: een uitsparing, geen witte kaart
+                out[ys, xs] |= lbl == k
+    if out.any():
+        # de snijrand/schaduw rond een uitsparing (lichtgrijs, kleurloos, hooguit 0,4 mm) hoort er ook niet bij
+        r_ = max(1, int(round(.4 * px_mm)))
+        grown = cv2.dilate(out.astype(np.uint8), np.ones((2 * r_ + 1, 2 * r_ + 1), np.uint8)) > 0
+        greyish = (lab[:, :, 0] >= lid_[0] - 70) & (np.abs(lab[:, :, 1] - 128) < 10) & (np.abs(lab[:, :, 2] - 128) < 10)
+        out |= grown & greyish
+    return out
+
+
 NOTCH_MM = None   # (breed, hoog) mm: hoekuitsparingen van de kruisvorm (super jewel back/inlay), gezet in main()
 
 
@@ -1636,6 +1676,14 @@ def main():
             if any(trimmed):
                 result['edge_lines_trimmed_px'] = trimmed
                 print('edge lines trimmed (top, right, bottom, left px):', trimmed)
+        if shape != 'disc' and fmt.startswith('cd') and not a.pixels:
+            notch_ = corner_notches(crop, locals().get('lid_lab'), px_mm * F)
+            if notch_.any():
+                crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
+                crop[notch_, 3] = 0
+                crop[notch_, :3] = 255
+                result['corner_notches_mm2'] = round(float(notch_.sum()) / (px_mm * F) ** 2, 1)
+                print('corner notches made transparent:', result['corner_notches_mm2'], 'mm2')
         if a.pixels:
             crop = swap_pixels(a.pixels, full_bgr.shape, crop, shape, result,
                                disc=(locals().get('x0g'), locals().get('y0g'), locals().get('n2')) if F > 1.0 else (locals().get('x0f'), locals().get('y0f'), locals().get('n')),

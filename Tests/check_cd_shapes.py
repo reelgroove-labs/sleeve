@@ -112,4 +112,15 @@ if s4.exists():
         mm = sorted(v / dpi * 25.4 for v in c.size)
     assert mm[1] >= 151.5 and mm[0] >= 130.0, mm
 
+# test_corner_notches: scannerdeksel in een hoek van een cd-kaart (uitsparing van het flapje, Together Alone IT front;
+# kruisvorm GF) wordt doorzichtig; een witte kaart op een witte deksel blijft heel
+import numpy as np
+card = np.full((600, 600, 3), 20, np.uint8)                              # donkere kaart, 10 px/mm
+card[:40, :30] = (235, 235, 235); card[-40:, :30] = (235, 235, 235)       # deksel in twee hoeken (3 x 4 mm)
+lid = np.array([235, 128, 128], np.float32)                               # Lab (OpenCV-schaal)
+m = F.corner_notches(card, lid, 10.0)
+assert m[:40, :30].all() and m[-40:, :30].all() and not m[100:500, 100:500].any(), m.sum()
+white = np.full((600, 600, 3), 235, np.uint8)
+assert not F.corner_notches(white, lid, 10.0).any()                      # hele kaart dekselkleur: niets weghalen
+
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')
