@@ -67,4 +67,9 @@ B.release_is_cd = lambda url: url.endswith('/23252102')               # zonder n
 assert B.is_cd({'format': 'auto', 'discogs': 'https://www.discogs.com/release/23252102', 'inputs': [{'part': 'unknown'}]})
 assert not B.is_cd({'format': 'auto', 'discogs': 'https://www.discogs.com/release/8664326', 'inputs': [{'part': 'unknown'}]})
 
+# test_maxisingle_insert_size: de binnenkant van een maxi-single is ±128 x 121 (vierkant + strook)
+for fmt in ('cd', 'cd-slimjewel', 'cd-superjewel'):
+    k, (wl, wh), (hl, hh) = F.SHAPES[fmt]['insert'][:3]
+    assert wl <= 120 <= wh and wl <= 128 <= wh and hl <= 121 <= hh, (fmt, F.SHAPES[fmt]['insert'])
+
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')

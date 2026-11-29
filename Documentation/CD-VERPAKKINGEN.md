@@ -18,7 +18,10 @@ dan vraagt het om bevestiging (TWIJFEL / "choose the part") en benoemt, snijdt o
 | Cardboard sleeve | `cardsleeve` | Kartonnen hoesje (±125 × 125 mm), niet openklapbaar, de cd schuift eruit. Geen tray. |
 | Slipcase | (extra laag) | Geen eigen soort: een kartonnen hoes om een van de verpakkingen hierboven. |
 
-Maxi-cd-single (jewelcase voor een cd-single): het voorkaartje kan een **flapje** hebben (bv. met de tracklist), waardoor het breder is dan 120 mm (Together Alone promo IT, 1998).
+**Maxi-cd-single** (vastgelegd met André, 29 nov; voorbeelden Hail, Together Alone promo IT): het doosje bevat **één kaart** en de cd, geen aparte achterkaart.
+- buitenkant: de voorkant met een **flapje** (strook met rug-tekst, catalogusnummer, soms de barcode) - `front`, ±150-172 x 117-124 mm;
+- binnenkant: de credits/tracks met een **smalle strook** aan de andere kant - `insert`, ±124-136 x 117-124 mm (Together Alone IT: 128 x 121).
+Buiten en binnen zijn niet even breed (het flapje is binnen deels omgevouwen), dus "zelfde maat = zelfde kaart" geldt hier niet: een voorkaartje met flapje plus een kaartje van ±128 mm zijn samen die ene kaart.
 
 Nog op te nemen als eigen soort of variant: multi-jewelcase (2cd e.m.), digibook, box, cd-single (maxi-single
 jewelcase, slim) en de **8 cm mini-cd**. Sleeve zoekt nu alleen een schijf van 120 mm.

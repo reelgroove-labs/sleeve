@@ -23,9 +23,10 @@ assert parts([S('f', 121, 121, cover=900), S('c', 121, 121, disc=120, codes={'NL
 assert parts([S('a', 130, 126), S('b', 133, 130, codes={'NLXA91400001'}), S('c', 122, 124, disc=120)]) == \
     {'a': 'front', 'b': 'insert', 'c': 'cd'}
 
-# test_flap_front_stays_front: voorkaartje met flapje (maxi-single) + los vierkant kaartje -> front, back
+# test_maxisingle_inside_is_insert: maxi-single = één kaart: buiten de voorkant met flapje (±166 mm op de scan), binnen
+# de credits met een smalle strook (±132 mm). Geen aparte achterkaart (André, 29 nov; Together Alone IT, Hail)
 assert parts([S('f', 166, 128, cover=646), S('b', 132, 126), S('c', 120, 120, disc=120)]) == \
-    {'f': 'front', 'b': 'back', 'c': 'cd'}
+    {'f': 'front', 'b': 'insert', 'c': 'cd'}
 
 # test_superjewel_cross: twee kruisvormige achterkaarten, één met de barcode -> back, de andere inlay
 rel = {'packaging': 'superjewel', 'barcodes': ['724358117028']}

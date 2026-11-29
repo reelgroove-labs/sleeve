@@ -11,8 +11,8 @@ Feiten (Documentation/CD-VERPAKKINGEN.md), in deze volgorde:
   3. de andere kant van het voorkaartje (zelfde maat)                       -> insert
   4. achterkaart (±150 x 118 met ruggen, of de kruisvorm van een super jewel ±155 x 133): met de barcode
      van de release, anders met de meeste titels van de tracklist          -> back; de andere kant -> inlay
-  5. een los kaartje dat niet de andere kant van het voorkaartje is, in een jewelcase zonder achterkaart
-     (maxi-single: voorkaartje met flapje)                                  -> back
+  3b. maxi-single (voorkaartje met flapje): het kaartje van ±128 mm met een strook is de binnenkant -> insert
+  5. een los kaartje dat niet de andere kant van het voorkaartje is, in een jewelcase zonder achterkaart -> back
   6. verdere pagina's naast een gevonden front                              -> booklet_01, booklet_02 ...
   7. een klein ding met de vorm van een sticker (nooit een kaartje)        -> sticker
   8. geen feit                                                              -> geen naam: jij kiest
@@ -31,6 +31,8 @@ CROSS = ((145, 168), (127, 142))
 SPREAD = ((228, 256), (112, 132))
 SMALL = 100
 SAME_CARD_MM = 8.0
+MAXI_FRONT = ((150, 172), (115, 132))   # maxi-single: voorkaartje met flapje (Together Alone IT: 166 x 128 op de scan)
+MAXI_INSIDE = ((124, 138), (115, 128))  # binnenkant van die kaart: vierkant + smalle strook (Together Alone IT: 132 x 126)
 COVER_MIN = 40                    # overeenkomsten met de Discogs-hoesfoto (zoals scan_vakken)
 NO_FACT = 'no fact for this part yet: choose it'
 
@@ -158,6 +160,12 @@ def classify(scans, release):
         other = [s for s in free() if s.shape == 'square' and same_card(s, front)]
         if other:
             put(other[0], 'insert', f'same size as the front ({other[0].long:.0f} x {other[0].short:.0f} mm): the other side of the front card')
+    # 3b. maxi-single: één kaart; buiten de voorkant met flapje, binnen de credits met een smalle strook (André 29 nov)
+    if front and not any(p == 'insert' for p in part.values()) and \
+            MAXI_FRONT[0][0] <= front.long <= MAXI_FRONT[0][1] and MAXI_FRONT[1][0] <= front.short <= MAXI_FRONT[1][1]:
+        inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1] and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
+        if len(inside) == 1:
+            put(inside[0], 'insert', 'the inside of the maxi-single front card (flap on the front, narrow strip inside)')
     # 4. achterkaart
     cards = [s for s in free() if s.shape in ('back_card', 'cross')]
     back = next((s for s in cards if has_barcode(s, release)), None)
