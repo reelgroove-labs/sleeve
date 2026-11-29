@@ -68,8 +68,7 @@ SHAPES['cd-cardsleeve'] = {'front': ('rect', (123, 131), (123, 131), True), 'bac
 # maxi-single (André 29 nov): de binnenkant van het voorkaartje is een vierkant met een smalle strook (Together Alone IT:
 # 128 x 121); een gewone insert (120 x 120) valt er ook in
 _INSERT = ('rect', (117, 136), (117, 124), False)
-for _fmt in ('cd', 'cd-slimjewel', 'cd-superjewel'):
-    SHAPES[_fmt]['insert'] = _INSERT
+SHAPES['cd-maxi'] = dict(SHAPES['cd'], insert=_INSERT)        # alleen als de gewone insert ±128 x 121 meet (scan_cd_route)
 SHAPES['cd-digisleeve'] = dict(SHAPES['cd-digipak'])          # karton zonder tray: zelfde maten als digipak
 for _fmt in [k for k in SHAPES if k.startswith('cd')]:
     SHAPES[_fmt].setdefault('booklet', ('rect', (115, 252), (112, 128), False))   # pagina 120 of spread 240 x 120

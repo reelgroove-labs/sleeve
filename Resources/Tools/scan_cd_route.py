@@ -1367,6 +1367,12 @@ def label_route(a, decision):
     print(json.dumps(result, ensure_ascii=False))
 
 
+def maxi_inside(box):
+    """Maat (mm) van de binnenkant van een maxi-singlekaart: vierkant met een smalle strook, ±124-136 x 117-124."""
+    L, S = max(box), min(box)
+    return 124 <= L <= 136 and 117 <= S <= 124
+
+
 def shape_part(part):
     """booklet_03 -> booklet, extra_01 -> extra, inside_02 -> inside; andere namen blijven gelijk."""
     m = re.match(r'(booklet|extra|inside)_\d+$', part or '')
@@ -1620,6 +1626,22 @@ def main():
         facts = json.load(open(crop + '.feiten.json'))
     except (OSError, ValueError):
         facts = None
+    # cd-kopie - maxi-single (André 29 nov): meet de insert ±128 x 121 (vierkant + strook), dan is het de binnenkant
+    # van een maxi-singlekaart: opnieuw meten met die maat
+    if not already and fmt == 'cd' and feit_part == 'insert' and facts and facts.get('verdict') != 'FOUT':
+        b_ = facts.get('precise_mm') or facts.get('box_mm')
+        if b_ and len(b_) >= 4 and maxi_inside((b_[2], b_[3])):
+            os.replace(crop + '.feiten.json', crop + '.square.json')
+            subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True)
+            try:
+                f2 = json.load(open(crop + '.feiten.json'))
+            except (OSError, ValueError):
+                f2 = None
+            if f2 and f2.get('verdict') != 'FOUT':
+                facts, fmt = f2, 'cd-maxi'
+                result['applied'] = (result.get('applied', '') + ' measured as the inside of a maxi-single card (square with a strip)').strip()
+            else:
+                os.replace(crop + '.square.json', crop + '.feiten.json')
     white_on_white = paper_on_lid(raw, facts) if (fmt == 'vinyl' and feit_part == 'insert' and result.get('paper_white')
                                                   and facts and facts.get('verdict') != 'FOUT') else None
     if white_on_white:

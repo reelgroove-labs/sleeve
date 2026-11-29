@@ -67,9 +67,11 @@ B.release_is_cd = lambda url: url.endswith('/23252102')               # zonder n
 assert B.is_cd({'format': 'auto', 'discogs': 'https://www.discogs.com/release/23252102', 'inputs': [{'part': 'unknown'}]})
 assert not B.is_cd({'format': 'auto', 'discogs': 'https://www.discogs.com/release/8664326', 'inputs': [{'part': 'unknown'}]})
 
-# test_maxisingle_insert_size: de binnenkant van een maxi-single is ±128 x 121 (vierkant + strook)
-for fmt in ('cd', 'cd-slimjewel', 'cd-superjewel'):
-    k, (wl, wh), (hl, hh) = F.SHAPES[fmt]['insert'][:3]
-    assert wl <= 120 <= wh and wl <= 128 <= wh and hl <= 121 <= hh, (fmt, F.SHAPES[fmt]['insert'])
+# test_maxisingle_insert_size: de binnenkant van een maxi-single is ±128 x 121 (vierkant + strook): eigen maat
+# 'cd-maxi'; de gewone insert blijft een vierkant van 120 (Wigger: anders 119,5 x 115,3 gevonden)
+k, (wl, wh), (hl, hh) = F.SHAPES['cd-maxi']['insert'][:3]
+assert wl <= 128 <= wh and hl <= 121 <= hh, F.SHAPES['cd-maxi']['insert']
+assert F.SHAPES['cd']['insert'][3] is True and F.SHAPES['cd']['insert'][1] == (117, 123)
+assert R.maxi_inside((127.8, 120.6)) and not R.maxi_inside((119.5, 119.0)) and not R.maxi_inside((150.0, 118.0))
 
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')
