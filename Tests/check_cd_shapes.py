@@ -1,0 +1,62 @@
+"""Cd-vormen en -namen in de eigen cd-bestanden (plan 2026-11-29, taak 4). Vinylbestanden blijven ongemoeid."""
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'Resources/Tools')); sys.path.insert(0, str(ROOT / 'Resources'))
+import scan_cd as C, scan_cd_feiten as F, scan_cd_route as R
+
+# test_digisleeve_key: Discogs "Digisleeve" is een eigen verpakking, geen digipak
+assert C.cd_packaging(['cd'], ['Digisleeve']) == 'digisleeve'
+assert C.cd_packaging(['cd'], ['Digipak']) == 'digipak'
+assert C.cd_packaging(['cd'], ['Super Jewel Box']) == 'superjewel'
+# test_packaging_issued_in: noemen de notities twee verpakkingen, dan telt die na "issued in" (Trails of Fails 23252102)
+assert C.cd_packaging(['cd'], ['Mini-Album', 'Reissue', 'Corrected version following the misprinted Digipak release. Issued in a regular jewel case.']) == 'jewel'
+# de brug gebruikt voor cd deze verpakking (niet die van scan_release)
+import studio_bridge as B0
+assert B0.release_format({'format': 'cd', 'packaging': 'auto', 'discogs': ''}, ['front']) == 'cd'
+assert 'cd-digisleeve' in F.SHAPES and 'tray' not in F.SHAPES['cd-digisleeve']
+
+# super jewel: kruisvormige achterkaart ±153 x 132 (GF CDX NL), boekje en extra in elke cd-verpakking
+lo_w, lo_h = F.SHAPES['cd-superjewel']['back'][1], F.SHAPES['cd-superjewel']['back'][2]
+assert lo_w[0] <= 153 <= lo_w[1] and lo_h[0] <= 132 <= lo_h[1], (lo_w, lo_h)
+for fmt in ('cd', 'cd-superjewel', 'cd-slimjewel', 'cd-digipak', 'cd-digisleeve', 'cd-cardsleeve'):
+    assert {'booklet', 'extra'} <= set(F.SHAPES[fmt]), fmt
+
+# test_cd_part_names: genummerde cd-namen vallen terug op hun vorm
+assert R.shape_part('booklet_03') == 'booklet' and R.shape_part('extra_01') == 'extra' and R.shape_part('inlay') == 'inlay'
+
+# de brug kent de cd-namen (vinyl gebruikt ze niet)
+import studio_bridge as B
+assert {'booklet_01', 'booklet_12', 'extra_01', 'tray', 'outside', 'slipcasefront', 'obi'} <= B.PARTS
+
+# psd (geen toegestane invoer van de app) wordt bij cd een PNG-kopie
+work = tempfile.mkdtemp()
+psd = ROOT.parents[1] / 'onderzoek/tof-cd-20261129/bron/2022_trails_of_fails_jewelcase_cd.psd'
+if psd.exists():
+    use = B.cd_readable([str(psd)])
+    assert use[str(psd)].endswith('.png'), use
+
+# test_superjewel_cross: echte kruisvormige achterkaart (Scan 3, inlay) wordt GOED uitgesneden op ±153 x 132
+scan3 = ROOT.parents[1] / 'onderzoek/cd-feiten/gf-superjewel-nl/Scan 3.png'
+if scan3.exists():
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    d = tempfile.mkdtemp(); raw = os.path.join(d, 'raw.png')
+    with Image.open(scan3) as im:
+        w, h = im.size; dpi = im.info['dpi'][0]; im.convert('RGBA').save(raw)
+    json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(raw + '.scans.json', 'w'))
+    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'inlay', '--format', 'cd-superjewel',
+                        '--out', os.path.join(d, 'crop.png')], capture_output=True, text=True)
+    res = json.loads(r.stdout[r.stdout.index('{'):r.stdout.rindex('}') + 1])
+    box = res.get('precise_mm') or res.get('box_mm')
+    assert res.get('verdict') == 'GOED' and abs(max(box[2:]) - 153) <= 3 and abs(min(box[2:]) - 132) <= 3, (res.get('verdict'), box, res.get('why'))
+
+# test_cross_notch_not_missing: bij de kruisvorm hoort niets in de vier hoeken; een gat daar is geen ontbrekend stuk
+import numpy as np
+cov = np.ones((132 * 2, 153 * 2), bool); cov[:6, -10:] = False        # 15 mm2 open in de hoek rechtsboven
+r = {}; F.NOTCH_MM = (15.0, 8.0); F.missing_part(r, cov, 2.0); F.NOTCH_MM = None
+assert 'verdict' not in r, r
+r = {}; F.missing_part(r, cov, 2.0)
+assert r.get('verdict') == 'FOUT', r                                    # zonder kruisvorm: wél ontbrekend
+
+print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')

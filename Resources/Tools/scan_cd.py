@@ -97,6 +97,36 @@ def codes_in(text):
     return out
 
 
+CD_PACKAGING = [  # (sleutel, woorden waarop Discogs hem noemt) - specifiek eerst; digisleeve is geen digipak (geen tray)
+    ('superjewel', ['super jewel']), ('slimjewel', ['slim jewel', 'slimline']), ('digisleeve', ['digisleeve']),
+    ('digipak', ['digipak', 'digipack', 'digifile']),
+    ('cardsleeve', ['cardboard sleeve', 'card sleeve', 'paper sleeve', 'cardsleeve', 'card wallet', 'cardboard wallet']),
+    ('jewel', ['jewel case', 'jewelcase', 'jewel box'])]
+
+
+def cd_packaging(fmt_names, texts):
+    """Verpakking uit de Discogs-tekst. Noemt de tekst er meer, dan telt die na "issued in / comes in / housed in /
+    released in / packaged in" (Trails of Fails 23252102: "...following the misprinted Digipak release. Issued in a
+    regular jewel case.")."""
+    blob = ' '.join(texts).lower()
+    found = [k for k, words in CD_PACKAGING if any(w in blob for w in words)]
+    if len(found) > 1:
+        m = re.search(r'(?:issued|comes|came|housed|released|packaged|presented)\s+in\s+(?:an?\s+|the\s+)?([^.;,]{0,40})', blob)
+        if m:
+            said = next((k for k, words in CD_PACKAGING if any(w in m.group(1) for w in words)), None)
+            if said:
+                return said
+    return found[0] if found else 'unknown'
+
+
+def release_packaging(url):
+    """Verpakking van een Discogs-release voor de brug (cd)."""
+    try:
+        return release_facts(url, images=False)['packaging']
+    except Exception:
+        return 'unknown'
+
+
 def classify(scans, release):
     """[part, [paden], reden] per vak, in scanvolgorde."""
     part, why = {}, {}
@@ -163,9 +193,9 @@ def classify(scans, release):
 
 # ---------- metingen op echte scans ----------
 
-def release_facts(url):
+def release_facts(url, images=True):
     """Barcodes, verpakking, tracktitels en de Discogs-hoesfoto van de release."""
-    import scan_discogs as D, scan_release as RI, numpy as np, cv2
+    import scan_discogs as D, numpy as np, cv2
     if not url:
         return {'packaging': 'unknown', 'barcodes': [], 'tracks': [], 'cover': None}
     rid = re.search(r'/release/(\d+)', url); mid = re.search(r'/master/(\d+)', url)
@@ -175,12 +205,10 @@ def release_facts(url):
     rel = json.loads(D.get(f'https://api.discogs.com/releases/{rid.group(1)}')) if rid else {}
     fmts = rel.get('formats', [])
     texts = [d for f in fmts for d in (f.get('descriptions') or [])] + [f.get('text') or '' for f in fmts] + [rel.get('notes') or '']
-    pk = RI.packaging_of([(f.get('name') or '').lower() for f in fmts], texts)
-    if re.search(r'digisleeve', ' '.join(texts), re.I):
-        pk = 'digisleeve'
+    pk = cd_packaging([(f.get('name') or '').lower() for f in fmts], texts)
     cover = None
     imgs = rel.get('images', [])
-    prim = next((i for i in imgs if i.get('type') == 'primary'), imgs[0] if imgs else None)
+    prim = next((i for i in imgs if i.get('type') == 'primary'), imgs[0] if imgs else None) if images else None
     if prim:
         try:
             cover = cv2.imdecode(np.frombuffer(D.get(prim['uri']), np.uint8), cv2.IMREAD_COLOR)
@@ -212,8 +240,13 @@ def measure(path, work, release):
     if th is not None:
         if dpi and V.has_cd(th, dpi * scale / 25.4):
             disc = 120.0
-        elif not dpi and any(V.has_cd(th, min(th.shape[:2]) / d) for d in range(118, 133)):   # geen dpi (psd): schijf vult 90-100% van de scan
-            disc, w, h = 120.0, 120.0, 120.0
+        elif (not dpi or (max(w, h) <= SQUARE[1] and max(w, h) / max(min(w, h), 1) <= 1.08)) and \
+                any(V.has_cd(th, min(th.shape[:2]) / d) for d in range(118, 133)):
+            # schijf die 90-100% van een (bijna) vierkante scan vult: geen dpi (psd), of een al uitgesneden cd
+            # waarvan de maat niet precies 120 mm is (Trails of Fails cd.psd als PNG-kopie: 116 mm)
+            disc = 120.0
+            if not dpi:
+                w, h = 120.0, 120.0
     text = ocr_text(path)
     codes = codes_in(text) | set(V.barcodes(path))
     norm = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())

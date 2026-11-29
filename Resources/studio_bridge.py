@@ -11,6 +11,9 @@ except ImportError:
 sys.path.insert(0,str(TOOLS))
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
 EXTS={'.png','.jpg','.jpeg','.tif','.tiff','.bmp','.webp'}
+# cd-namen (plan 2026-11-29-cd-indeling, Documentation/CD-VERPAKKINGEN.md); vinyl gebruikt ze niet
+CD_PARTS={'tray','outside','spine','obi','innersleeve','poster','slipcasefront','slipcaseback'}|{f'{p}_{n:02d}' for p in ('booklet','extra','inside') for n in range(1,41)}
+PARTS|=CD_PARTS
 EVENT_STREAM=sys.stdout
 CHECKING_AFTER_PROCESS=False
 PENDING_COMPLETION=None
@@ -77,7 +80,12 @@ def tool(name,req):
 def cd_readable(paths):
  import scan_cd_input
  cache=Path.home()/'Library/Caches/com.repriselabs.Sleeve/cd-input';cache.mkdir(parents=True,exist_ok=True)
- return {p:scan_cd_input.readable(p,str(cache))[0] for p in paths}
+ out={}
+ for p in paths:
+  use=scan_cd_input.readable(p,str(cache))[0]
+  if Path(use).suffix.lower() not in EXTS:use=scan_cd_input.png_copy(p,str(cache))   # psd e.d.: alleen bij cd
+  out[p]=use
+ return out
 
 def inputs(req):
  rows=req.get('inputs',[])
@@ -217,9 +225,10 @@ def release_format(req,parts):
  pk=req.get('packaging') or ''
  if pk in ('','auto') and req.get('discogs'):
   try:
-   import scan_release as RI;pk=RI.info(release_url(req['discogs'])).get('packaging','')
+   if is_cd(req):import scan_cd;pk=scan_cd.release_packaging(release_url(req['discogs']))   # cd: eigen verpakkingsfeiten
+   else:import scan_release as RI;pk=RI.info(release_url(req['discogs'])).get('packaging','')
   except Exception as e:emit('log',message=f'Packaging not read from Discogs: {e}')
- if pk in ('slimjewel','superjewel','digipak','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
+ if pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
  return fmt
 
 def run_facts(output):
@@ -910,9 +919,10 @@ def main():
   info['thumbs']=thumbs
   emit('releaseInfo',info=info);emit('complete',message='Release loaded. Check the details.');return
  if action=='references':reference_photos(req,work);emit('complete',message='Reference photos loaded. Choose the right photo.');return
- rows=inputs(req)
  if is_cd(req) and action in ('scan','manualCrop'):
-  use=cd_readable([r['path'] for r in rows]);rows=[dict(r,path=use[r['path']]) for r in rows]
+  use=cd_readable([str(Path(r['path']).expanduser().resolve()) for r in req.get('inputs',[])])
+  req=dict(req,inputs=[dict(r,path=use[str(Path(r['path']).expanduser().resolve())]) for r in req.get('inputs',[])])
+ rows=inputs(req)
  CHECKING_AFTER_PROCESS=action in ('scan','colour','namesApply','manualCrop')
  if action=='scan':scan(req,rows,work)
  elif action=='colour':colour(req,rows,work)

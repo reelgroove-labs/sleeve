@@ -9,9 +9,19 @@ func durationText(_ interval:TimeInterval)->String {
     return hours>0 ? String(format:"%d:%02d:%02d",hours,(seconds/60)%60,seconds%60) : String(format:"%d:%02d",seconds/60,seconds%60)
 }
 let supportedExtensions: Set<String> = ["png","jpg","jpeg","tif","tiff","bmp","webp"]
-let partChoices = ["unknown","front","back","inside","insert","insert_left","insert_right","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","labela","labelb","labelc","labeld"]
+// cd-namen (plan 2026-11-29-cd-indeling, Documentation/CD-VERPAKKINGEN.md); vinyl gebruikt ze niet
+let cdParts = ["tray","outside","spine","obi","innersleeve","poster","slipcasefront","slipcaseback"]
+    + (1...12).map{String(format:"booklet_%02d",$0)} + (1...6).map{String(format:"extra_%02d",$0)} + (1...4).map{String(format:"inside_%02d",$0)}
+let partChoices = ["unknown","front","back","inside","insert","insert_left","insert_right","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","labela","labelb","labelc","labeld"] + cdParts
 func partLabel(_ value: String) -> String {
-    ["unknown":"Unassigned","front":"Front","back":"Back","inside":"Inside","insert":"Insert","insert_left":"Insert Left","insert_right":"Insert Right","inlay":"Inlay","sidea":"Side A","sideb":"Side B","sidec":"Side C","sided":"Side D","cd":"CD","cd1":"CD 1","cd2":"CD 2","sticker":"Sticker","labela":"Label A","labelb":"Label B","labelc":"Label C","labeld":"Label D"][value] ?? value
+    ["unknown":"Unassigned","front":"Front","back":"Back","inside":"Inside","insert":"Insert","insert_left":"Insert Left","insert_right":"Insert Right","inlay":"Inlay","sidea":"Side A","sideb":"Side B","sidec":"Side C","sided":"Side D","cd":"CD","cd1":"CD 1","cd2":"CD 2","sticker":"Sticker","labela":"Label A","labelb":"Label B","labelc":"Label C","labeld":"Label D","tray":"Tray","outside":"Outside","spine":"Spine","obi":"Obi","innersleeve":"Inner Sleeve","poster":"Poster","slipcasefront":"Slipcase Front","slipcaseback":"Slipcase Back"][value]
+        ?? numberedPartLabel(value) ?? value
+}
+func numberedPartLabel(_ value: String) -> String? {
+    for (stem,label) in [("booklet_","Booklet "),("extra_","Extra "),("inside_","Inside ")] where value.hasPrefix(stem) {
+        return label + value.dropFirst(stem.count)
+    }
+    return nil
 }
 enum WorkMode: String, CaseIterable, Identifiable, Codable {
     case scans = "Scans verwerken", colour = "Kleur aanpassen", names = "Namen aanpassen"

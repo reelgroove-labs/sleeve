@@ -25,6 +25,15 @@ def readable(path, work):
         return path, None
     except Exception as e:                       # elke leesfout: de uitwijkroute proberen
         reason = f'{type(e).__name__}: {e}'
+    return _convert(path, work, reason), reason
+
+
+def png_copy(path, work):
+    """Altijd een PNG-kopie (voor bestandssoorten die de app niet aanneemt, zoals psd)."""
+    return _convert(path, work, 'file type')
+
+
+def _convert(path, work, reason):
     st = os.stat(path)
     key = hashlib.sha1(f'{os.path.abspath(path)}|{st.st_size}|{st.st_mtime_ns}'.encode()).hexdigest()[:16]
     copy = os.path.join(work, f'{os.path.splitext(os.path.basename(path))[0]}-{key}.png')
@@ -36,4 +45,4 @@ def readable(path, work):
         _load(copy)
     except Exception as e:
         raise ValueError(f'{os.path.basename(path)}: cannot be read ({reason}; copy: {type(e).__name__})')
-    return copy, reason
+    return copy
