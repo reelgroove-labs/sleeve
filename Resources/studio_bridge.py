@@ -66,6 +66,19 @@ def release_url(value):
   raise ValueError('Enter the Discogs link of the right release.')
  return value.strip()
 
+# Cd apart (plan 2026-11-29-cd-indeling, besluit André): bij formaat cd gaan indeling en uitsnijden naar eigen
+# cd-bestanden en wordt onleesbare invoer omgezet; vinyl loopt hier niet langs.
+CD_TOOLS={'scan_vakken.py':'scan_cd.py','scan_feitenroute.py':'scan_cd_route.py'}
+def is_cd(req):
+ f=str(req.get('format') or '');return f=='cd' or f.startswith('cd-')
+def tool(name,req):
+ cd=CD_TOOLS.get(name) if is_cd(req) else None
+ return TOOLS/(cd if cd and (TOOLS/cd).exists() else name)
+def cd_readable(paths):
+ import scan_cd_input
+ cache=Path.home()/'Library/Caches/com.repriselabs.Sleeve/cd-input';cache.mkdir(parents=True,exist_ok=True)
+ return {p:scan_cd_input.readable(p,str(cache))[0] for p in paths}
+
 def inputs(req):
  rows=req.get('inputs',[])
  if not rows:raise ValueError('Add images first.')
@@ -252,7 +265,7 @@ def same_record_size(by_part):
 
 def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
  """Eén onderdeel door de feitenroute (scan_feitenroute.py); geeft de uitkomst."""
- cmd=[sys.executable,str(TOOLS/'scan_feitenroute.py'),'--part',part,'--out',str(output),'--work',str(work),*files]
+ cmd=[sys.executable,str(tool('scan_feitenroute.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
  if req.get('variant'):cmd+=['--variant',req['variant']]
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
@@ -873,12 +886,15 @@ def main():
   if not files:emit('complete',message='Drag the scans into the slots.');return
   emit('status',message='Sorting the scans into stacks: overlap, barcode, Discogs cover photo, record rim…')
   fmt_=str(req.get('format') or '');fmt_=fmt_ if fmt_ in ('cd','vinyl') else ''
-  cmd=[sys.executable,str(TOOLS/'scan_vakken.py'),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*files]
+  use={p:p for p in files}
+  if is_cd(req):use=cd_readable(files)
+  cmd=[sys.executable,str(tool('scan_vakken.py',req)),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*use.values()]
   try:out=subprocess.run(cmd,capture_output=True,text=True,timeout=120+45*len(files))
   except subprocess.TimeoutExpired:emit('complete',message='Looking for facts took too long. Drag the scans into the slots.');return
   try:res=json.loads(out.stdout.strip().splitlines()[-1])
   except (ValueError,IndexError):emit('complete',message='No slots filled in. Drag the scans into the slots.');return
-  groups=res.get('groups',[]);emit('groups',groups=groups)
+  back={v:k for k,v in use.items()}
+  groups=[dict(g,files=[back.get(f,f) for f in g.get('files',[])]) for g in res.get('groups',[])];emit('groups',groups=groups)
   named=sum(g['part']!='unknown' for g in groups);loose=len(files)-sum(len(g['files']) for g in groups)
   msg=(f"{len(groups)} slots made: {named} named on facts" + (f", {len(groups)-named} to name (choose the part)" if len(groups)>named else '') + (f"; {loose} scans could not be read" if loose>0 else '') + '. Check them before processing.') if groups else 'No stacks made. Drag the scans into the slots.'
   emit('complete',message=msg);return
@@ -895,6 +911,8 @@ def main():
   emit('releaseInfo',info=info);emit('complete',message='Release loaded. Check the details.');return
  if action=='references':reference_photos(req,work);emit('complete',message='Reference photos loaded. Choose the right photo.');return
  rows=inputs(req)
+ if is_cd(req) and action in ('scan','manualCrop'):
+  use=cd_readable([r['path'] for r in rows]);rows=[dict(r,path=use[r['path']]) for r in rows]
  CHECKING_AFTER_PROCESS=action in ('scan','colour','namesApply','manualCrop')
  if action=='scan':scan(req,rows,work)
  elif action=='colour':colour(req,rows,work)
