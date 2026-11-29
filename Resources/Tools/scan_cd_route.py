@@ -1367,6 +1367,91 @@ def label_route(a, decision):
     print(json.dumps(result, ensure_ascii=False))
 
 
+def disc_text_tilt(rows, min_width=.12, min_agree=3):
+    """Cd-kopie - feit: de rechte tekstregels op een cd-label (titel, credits, ISRC) liggen horizontaal. rows: [(tekst,
+    hoek in graden met y omhoog, breedte als deel van de schijf)]. Geeft de gezamenlijke hoek, 0.0 als hij al recht ligt,
+    of None als er te weinig regels zijn of ze het oneens zijn (rand-tekst loopt rond en telt niet)."""
+    import statistics
+    kept = [a for _, a, w in rows if w >= min_width and abs(a) <= 60]   # ook een heel scheve foto/scan (FOTG NL: +48,8°)
+    if len(kept) < 3:
+        return None
+    m = statistics.median(kept)
+    agree = [a for a in kept if abs(a - m) <= 1.5]
+    if len(agree) < min_agree or len(agree) < .5 * len(kept):
+        return None
+    t = round(statistics.median(agree), 1)
+    return 0.0 if abs(t) < .3 else t
+
+
+def text_rows(img):
+    """Tekstregels met hun hoek (graden, y omhoog) en breedte (deel van het beeld), via sleeve_ocr --boxes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p_ = os.path.join(tmp, 'disc.png'); cv2.imwrite(p_, img)
+        try:
+            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), p_, '--boxes'], capture_output=True, text=True, timeout=60).stdout
+        except (subprocess.TimeoutExpired, OSError):
+            return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.split('\t')
+        if len(parts) < 3:
+            continue
+        try:
+            (x0, y0), (x1, y1) = [tuple(map(float, v.split(','))) for v in parts[2].split(';')[:2]]
+        except ValueError:
+            continue
+        rows.append((parts[1], math.degrees(math.atan2(y1 - y0, x1 - x0)), math.hypot(x1 - x0, y1 - y0)))
+    return rows
+
+
+def enhanced_text_rows(img):
+    """Cd-kopie: tekstregels op contrastversterkte kanalen (metallic/koperen drukwerk dat Vision anders niet leest, GF cd)."""
+    lab = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2LAB)
+    for ch in (cv2.normalize(lab[:, :, 1], None, 0, 255, cv2.NORM_MINMAX),
+               cv2.createCLAHE(4.0, (16, 16)).apply(lab[:, :, 0])):
+        rows = text_rows(cv2.cvtColor(ch, cv2.COLOR_GRAY2BGR))
+        if disc_text_tilt(rows, min_width=.04, min_agree=4) is not None:
+            return rows
+    return []
+
+
+def rect_tilt(img, px_mm):
+    """Cd-kopie - feit: een gedrukt kadertje (logo zoals dino music, barcode) staat recht op de schijf; zijn randen lopen
+    horizontaal/verticaal. Geeft de scheefstand in graden (y omhoog, zoals de tekstregels) of None als er geen duidelijke
+    rechthoek is. Alleen rechthoeken van 3-45 mm met vier rechte zijden tellen."""
+    g = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY)
+    lab = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2LAB)
+    angles = []
+    for ch in (g, cv2.normalize(lab[:, :, 1], None, 0, 255, cv2.NORM_MINMAX)):
+        e = cv2.Canny(cv2.GaussianBlur(ch, (5, 5), 0), 30, 90)
+        e = cv2.dilate(e, np.ones((3, 3), np.uint8))
+        cs, _ = cv2.findContours(e, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for c in cs:
+            ap = cv2.approxPolyDP(c, 0.02 * cv2.arcLength(c, True), True)
+            if len(ap) != 4 or not cv2.isContourConvex(ap):
+                continue
+            (cx_, cy_), (w_, h_), _ = cv2.minAreaRect(ap)
+            if not (3 * px_mm <= min(w_, h_) and max(w_, h_) <= 45 * px_mm):
+                continue
+            if cv2.contourArea(ap) < .85 * w_ * h_:
+                continue
+            pts = ap.reshape(4, 2).astype(float)
+            sides = [pts[(k + 1) % 4] - pts[k] for k in range(4)]
+            v = max(sides, key=lambda q: math.hypot(*q))
+            a_ = math.degrees(math.atan2(v[1], v[0]))
+            a_ = (a_ + 45) % 90 - 45                         # op een kwartslag na
+            angles.append(-a_)                               # beeld (y omlaag) -> y omhoog
+    if not angles:
+        return None
+    import statistics
+    m = statistics.median(angles)
+    agree = [a_ for a_ in angles if abs(a_ - m) <= 1.5]
+    if len(agree) < .6 * len(angles):
+        return None
+    t = round(statistics.median(agree), 1)
+    return 0.0 if abs(t) < .3 else t
+
+
 def maxi_inside(box):
     """Maat (mm) van de binnenkant van een maxi-singlekaart: vierkant met een smalle strook, ±124-136 x 117-124."""
     L, S = max(box), min(box)
@@ -1893,6 +1978,32 @@ def main():
         result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
+    # cd-kopie - label waterpas (André 29 nov). Feit: rechte tekstregels op een cd-label liggen horizontaal, en een gedrukt
+    # kadertje (logo) staat recht. Volgorde: gewone tekst, tekst op een contrastversterkt kanaal (koperen/metallic drukwerk,
+    # GF cd), de randen van een kadertje. Ook als de stand van de tekst wel gelezen is maar niet waterpas gezet kon worden.
+    up_ = result.get('upright') or {}
+    level_failed = any('no track rows could be levelled' in w_ for w_ in why)
+    if disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
+            (up_.get('verdict') == 'GOED' or level_failed):
+        flat_ = img[:, :, :3] if img.ndim == 3 and img.shape[2] == 4 else img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        tilt, how = disc_text_tilt(text_rows(flat_)), 'its straight text lines'
+        if tilt is None:
+            tilt, how = disc_text_tilt(enhanced_text_rows(flat_), min_width=.04, min_agree=4), 'its text lines (contrast enhanced)'
+        if tilt is None and dpi:
+            tilt, how = rect_tilt(flat_, float(dpi) / 25.4), 'a printed frame (logo)'
+        if tilt is not None:
+            if tilt:
+                hh, ww = img.shape[:2]
+                Rm = cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0)
+                img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+                result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.1f}°)').strip()
+            result.setdefault('upright', {})['text_tilt_deg'] = tilt
+            if level_failed:
+                why[:] = [w_ for w_ in why if 'no track rows could be levelled' not in w_]
+                result['upright']['verdict'] = 'GOED'
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)

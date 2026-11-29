@@ -1421,6 +1421,38 @@ def main():
                 off_c=math.hypot(hcx-n/2,hcy-n/2)
                 print('centre hole: the measured standard spindle edge is inside a separate printed ring; preserving the intervening label')
             real_edge = hr_measured_ok and ring_edge(hcx, hcy, hr) > HOLE_EDGE_MIN
+            # cd-kopie (André 29 nov): een cd is concentrisch. Ligt een duidelijk gemeten gatrand meer dan 0,5 mm naast het
+            # midden van de buitenrand, dan was de buitenrand slecht gemeten (Together Alone IT: 25-55 graden 1,4 mm naar
+            # binnen): het gat geldt. De schijf opnieuw uitsnijden rond het gat, zelfde maat; de afwijkende randstukken tellen niet.
+            off_h = math.hypot(hx - n / 2, hy - n / 2)      # het spilgat zelf (15 mm), niet de bredere naafrand
+            if fmt.startswith('cd') and real_edge and hcov >= SEEN and off_h > 0.5 * px_mm and not a.cut_circle:
+                X0_, Y0_ = X, Y
+                X, Y = X + (hx - n / 2), Y + (hy - n / 2)
+                off_c = off_h
+                # straal opnieuw rond het nieuwe midden: de buitenrand meten met het gat als vast midden (mediaan: de afwijkende
+                # stukken tellen niet), en dezelfde afstand binnen die rand snijden als eerst
+                inset_ = r_outer - rr
+                _, _, ro2, _ = precise_circle(bgr, alpha, X, Y, r_outer, 3 * px_mm, ROUND_MM * px_mm, inner=True,
+                                              fixed_centre=True, outermost=True, median=True)
+                if ro2 and abs(ro2 - r_outer) < 2.0 * px_mm:
+                    rr = ro2 - inset_
+                    n = int(round(2 * rr)); ring = soft_disc(n, rr)
+                    result['cut_diameter_mm'] = round(2 * rr / px_mm, 2)
+                    result['precise_diameter_mm'] = round(2 * ro2 / px_mm, 2)
+                x0f, y0f = int(round(X - rr)), int(round(Y - rr))
+                crop = np.zeros((n, n, 4), np.uint8)
+                sx0, sy0 = max(0, x0f), max(0, y0f); sx1, sy1 = min(src.shape[1], x0f + n), min(src.shape[0], y0f + n)
+                crop[sy0 - y0f:sy1 - y0f, sx0 - x0f:sx1 - x0f] = src[sy0:sy1, sx0:sx1]
+                crop[:, :, 3] = np.minimum(crop[:, :, 3], ring)
+                result['recentred_on_hole_mm'] = round(off_c / px_mm, 2)
+                result['cut_circle_px'] = [round(X * F, 2), round(Y * F, 2), round(rr * F, 2)]
+                result['why'] = [w_ for w_ in result.get('why', []) if 'directions more than' not in w_]
+                if not result['why'] and result.get('verdict') == 'TWIJFEL':
+                    result['verdict'] = 'GOED'
+                hcx = hcy = n / 2
+                off_c = 0.0
+                print(f'centre hole: the measured hole lay {result["recentred_on_hole_mm"]} mm off the centre of the outer edge; '
+                      'a CD is concentric: cut again around the hole')
             if fmt.startswith('cd') and off_c > HOLE_CENTRE_MM * px_mm and not real_edge:
                 hr = hole_mm / 2 * px_mm
                 result['hole_moved_mm'] = round(off_c / px_mm, 2)      # geen twijfel: het gat staat nu goed (midden, standaardmaat)

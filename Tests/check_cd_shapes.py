@@ -74,4 +74,20 @@ assert wl <= 128 <= wh and hl <= 121 <= hh, F.SHAPES['cd-maxi']['insert']
 assert F.SHAPES['cd']['insert'][3] is True and F.SHAPES['cd']['insert'][1] == (117, 123)
 assert R.maxi_inside((127.8, 120.6)) and not R.maxi_inside((119.5, 119.0)) and not R.maxi_inside((150.0, 118.0))
 
+# test_hole_centres_disc: ligt de duidelijk gemeten gatrand meer dan 0,5 mm naast het midden van de buitenrand, dan
+# geldt het gat (de buitenrand was slecht gemeten): de schijf wordt rond het gat uitgesneden (Together Alone IT)
+ta = Path('/Users/media/Desktop/dominique 11.png')
+if ta.exists():
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    d = tempfile.mkdtemp(); raw = os.path.join(d, 'raw.png')
+    with Image.open(ta) as im:
+        w, h = im.size; dpi = im.info['dpi'][0]; im.convert('RGBA').save(raw)
+    json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(raw + '.scans.json', 'w'))
+    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'cd', '--format', 'cd',
+                        '--out', os.path.join(d, 'crop.png')], capture_output=True, text=True)
+    res = json.load(open(os.path.join(d, 'crop.png') + '.feiten.json'))
+    assert (res.get('recentred_on_hole_mm') or 0) > .5, {k: res.get(k) for k in ('hole_offset_mm', 'recentred_on_hole_mm', 'why')}
+    assert not any('directions more than' in w_ for w_ in res.get('why') or []), res.get('why')
+
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')

@@ -41,4 +41,36 @@ assert R.cd_version({'id': 7680168, 'format': 'Album, Copy Protected', 'major_fo
 assert not R.cd_version({'id': 35991697, 'format': 'Album, Unofficial Release', 'major_formats': ['CD']})
 assert not R.cd_version({'id': 1, 'format': 'LP, Album', 'major_formats': ['Vinyl']})
 
+# test_disc_text_tilt: de rechte tekstregels op een cd-label liggen horizontaal; hun gezamenlijke hoek is de scheefstand
+# (Pretending As Always: ANOUK, titel, ISRC allemaal ±-4,3°). Te weinig of oneens: geen feit.
+rows = [('ANOUK', -4.3, .30), ('Pretending As Always 3:50', -4.7, .25), ('Written by Anouk', -4.3, .30),
+        ('ISRC: NL-XA9-13-00002', -4.1, .15), ('rand', 12.0, .40)]
+assert abs(R.disc_text_tilt(rows) + 4.3) < .3, R.disc_text_tilt(rows)
+assert R.disc_text_tilt([('A', -4.3, .3), ('B', 3.0, .3), ('C', 0.0, .3)]) is None        # oneens
+assert R.disc_text_tilt([('A', -4.3, .3), ('B', -4.2, .3)]) is None                       # te weinig regels
+assert R.disc_text_tilt([('A', .1, .3), ('B', 0, .3), ('C', -.1, .3)]) == 0.0             # al recht: niets doen
+# Feet On The Ground NL: hele label op +48,8° (Discogs-foto zelf scheef); rand-tekst (-27°) telt niet mee
+fotg = [('NICKY', 49.2, .18), ('MERO', 50.5, .17), ('rand', -27.1, .24), ('Feet On The Ground', 48.4, .28),
+        ('Written by', 48.7, .46), ('ISRC', 48.5, .2), ('UPC', 49.1, .18), ('(c) 2014', 48.9, .42)]
+assert abs(R.disc_text_tilt(fotg) - 48.8) < .3, R.disc_text_tilt(fotg)
+# Hold Me: 4 van 7 regels op ±3°, de rand-tekst (57°) en de grootste regel (-0,7°) wijken af: wel een feit
+hold = [('rand', 57.1, .45), ('ANOUK', 3.1, .42), ('UNIVERSAL MUSIC', 3.3, .12), ('Hold Me 3:52', -0.7, .17),
+        ('Written', 1.4, .25), ('Published by', 3.1, .43), ('(c) 2015', 3.0, .52)]
+assert abs(R.disc_text_tilt(hold) - 3.1) < .3, R.disc_text_tilt(hold)
+
+# test_short_lines_tilt: op een contrastversterkt kanaal leest Vision alleen korte regels (GF cd, koperen tekst naast het
+# Copy Control-logo, ±-13°): korte regels tellen dan mee, maar er moeten er minstens 4 het eens zijn
+gf = [('Thrp: Cooy', -14.0, .049), ('CREN L E', -13.2, .077), ('a thade', -13.7, .079), ('Pevandursed', -12.5, .066),
+      ('moer', -11.3, .065), ('ir etr', -7.9, .091), ('K', 0.0, .031)]
+assert R.disc_text_tilt(gf) is None                                     # gewone eis: te kort
+assert abs(R.disc_text_tilt(gf, min_width=.04, min_agree=4) + 13.2) < .6, R.disc_text_tilt(gf, min_width=.04, min_agree=4)
+
+# test_rectangle_tilt: zonder bruikbare tekst geeft een gedrukt kadertje (dino music-logo) de scheefstand
+img = np.full((1200, 1200, 3), 140, np.uint8)
+box = cv2.boxPoints(((600, 800), (240, 90), 12.0)).astype(np.int32)   # 12° met de klok mee (beeldcoördinaten)
+cv2.fillPoly(img, [box], (60, 90, 200))
+t = R.rect_tilt(img, px_mm=10.0)
+assert t is not None and abs(t + 12.0) < 1.0, t                         # y omhoog: -12°
+assert R.rect_tilt(np.full((600, 600, 3), 140, np.uint8), px_mm=10.0) is None   # niets: geen feit
+
 print('Cd-stand: barcode/catalogusnummer als bekende tekst; echte woorden in één stand; foto’s van andere versies.')
