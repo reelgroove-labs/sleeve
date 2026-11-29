@@ -232,6 +232,12 @@ def release_photos(discogs):
         return []
 
 
+def cd_version(v):
+    """Een officiële cd-versie uit de masterlijst (Discogs: 'CD' staat in major_formats, niet in format)."""
+    majors = [m.lower() for m in v.get('major_formats') or []]
+    return ('cd' in majors or 'cdr' in majors) and 'unofficial' not in (v.get('format') or '').lower()
+
+
 def version_photos(discogs, limit=4):
     """Cd-kopie: alle foto's van andere cd-versies van hetzelfde album (Discogs-master), alleen voor de stand.
     Versies kunnen ander drukwerk hebben; daarom telt alleen een duidelijke overeenkomst (orient_by_photos)."""
@@ -247,7 +253,7 @@ def version_photos(discogs, limit=4):
     for v in versions:
         if n >= limit:
             break
-        if v.get('id') == r.get('id') or 'cd' not in (v.get('format') or '').lower():
+        if v.get('id') == r.get('id') or not cd_version(v):
             continue
         photos = release_photos(f"https://www.discogs.com/release/{v['id']}")
         if photos:

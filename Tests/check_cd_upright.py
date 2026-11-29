@@ -36,4 +36,9 @@ R.version_photos = lambda url: calls.append('versions') or [art]
 got = R.discogs_orientation(scan, 'https://www.discogs.com/release/9911549')
 assert got and got[0] == 90 and calls == ['release', 'versions'] and got[2] == 'other versions', (got, calls)
 
+# test_cd_version_filter: een cd-versie herkennen aan major_formats (Discogs zet 'CD' niet in 'format'); geen bootleg
+assert R.cd_version({'id': 7680168, 'format': 'Album, Copy Protected', 'major_formats': ['CD']})
+assert not R.cd_version({'id': 35991697, 'format': 'Album, Unofficial Release', 'major_formats': ['CD']})
+assert not R.cd_version({'id': 1, 'format': 'LP, Album', 'major_formats': ['Vinyl']})
+
 print('Cd-stand: barcode/catalogusnummer als bekende tekst; echte woorden in één stand; foto’s van andere versies.')
