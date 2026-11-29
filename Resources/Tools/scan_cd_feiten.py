@@ -57,7 +57,7 @@ SHAPES['cd-slimjewel'] = {'front': _BOOKLET, 'back': _BOOKLET, 'insert': _BOOKLE
                           'cd': _DISC, 'cd1': _DISC, 'cd2': _DISC}
 SHAPES['cd-superjewel'] = {'front': _BOOKLET, 'insert': _BOOKLET, 'inside': _BOOKLET,
                            # kruisvorm met flappen, gemeten GF CDX NL 29 nov: ±153 x 132 (bounding box)
-                           'back': ('rect', (146, 160), (126, 138), False), 'inlay': ('rect', (146, 160), (126, 138), False),
+                           'back': ('rect', (150, 157), (129, 136), False), 'inlay': ('rect', (150, 157), (129, 136), False),
                            'cd': _DISC, 'cd1': _DISC, 'cd2': _DISC}
 SHAPES['cd-digipak'] = {'front': ('rect', (136, 144), (122, 128), False), 'back': ('rect', (136, 144), (122, 128), False),
                         'inside': ('rect', (268, 290), (122, 128), False), 'insert': _BOOKLET,
@@ -1210,7 +1210,7 @@ def main():
     else:
         eh, ev, valid, _, _ = edge_maps(small, sa, border)
         small_lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32); small_lab[:, :, 0] *= 100 / 255
-        coarse = find_rect(eh, ev, valid, sizes, np.arange(-3, 3.01, 0.25), outer_wins=(fmt == 'vinyl' and not square), lab0=small_lab)
+        coarse = find_rect(eh, ev, valid, sizes, np.arange(-3, 3.01, 0.25), outer_wins=(fmt == 'vinyl' and not square) or (fmt == 'cd-superjewel' and a.part in ('back', 'inlay')), lab0=small_lab)   # cd-kopie: kruisvorm, de buitenste rand telt
         if coarse is None and fmt == 'vinyl' and a.part.startswith('insert'):
             # Sleeve Transparant: geen vel van de standaardmaat, wel een los vel dat helemaal op de scan staat (A4-kaartje
             # bij Set This Thing On Fire, tekststroken bij Hotel New York 2022): zijn eigen maat, randen precies gezocht

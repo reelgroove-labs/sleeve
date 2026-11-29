@@ -95,8 +95,29 @@ def release_words(discogs, disc=False):
         # Publisher/logo text is often curved or independently rotated.
         return [' / '.join(a['name'] for a in r.get('artists', [])), r.get('title', '')] + [
             t['title'] for t in r.get('tracklist', []) if t.get('title')]
+    # cd-kopie: ook barcode en catalogusnummer van de release (GF CDX insert: alleen '7243 5811702 8' rechtsboven)
+    codes = [i['value'] for i in r.get('identifiers', []) if i.get('type') == 'Barcode' and i.get('value')] + \
+            [l['catno'] for l in r.get('labels', []) if l.get('catno') and l['catno'].lower() != 'none']
     return ([a['name'] for a in r.get('artists', [])] + [r.get('title', '')] +
-            [t['title'] for t in r.get('tracklist', []) if t.get('title')] + [l['name'] for l in r.get('labels', [])])
+            [t['title'] for t in r.get('tracklist', []) if t.get('title')] + [l['name'] for l in r.get('labels', [])] + codes)
+
+
+_DICT = None
+
+
+def word_orientation(lines):
+    """Cd-kopie - feit: echte woorden (woordenboek, 3+ letters) lezen in precies één stand; in de andere standen
+    geeft de tekstherkenning tekens zonder betekenis (You And I: 'You' rechtop, 'AOA', 'x] tn' ondersteboven).
+    lines: {graden: [tekstregels]}. Geeft de stand, of None als dat niet eenduidig is."""
+    global _DICT
+    if _DICT is None:
+        try:
+            _DICT = {w.strip().lower() for w in open('/usr/share/dict/words') if len(w.strip()) >= 3}
+        except OSError:
+            _DICT = set()
+    hits = {ang: sum(1 for t in ts for w in re.findall(r'[A-Za-z]{3,}', t) if w.lower() in _DICT) for ang, ts in lines.items()}
+    good = [ang for ang, n in hits.items() if n]
+    return good[0] if len(good) == 1 else None
 
 
 def release_format(discogs):
@@ -202,16 +223,43 @@ def face_orientation(img):
     return turns.pop() if len(turns) == 1 else None
 
 
-def discogs_orientation(img, discogs, disc=False):
-    """Feit: de Discogs-foto's van deze release laten zien hoe het onderdeel staat.
-    Overeenkomende punten (SIFT, draaiingsvrij) tussen ons beeld en elke foto; de
-    draaiing van de best passende foto is de stand. Hoes: op een kwartslag afgerond.
-    Geeft (graden met de klok mee, aantal punten) of None als niets duidelijk past."""
+def release_photos(discogs):
+    """Alle Discogs-foto's van deze release."""
     import scan_discogs as SD
     try:
-        _, photos = SD.release_images(discogs)
+        return SD.release_images(discogs)[1] or []
     except Exception:
-        return None
+        return []
+
+
+def version_photos(discogs, limit=4):
+    """Cd-kopie: alle foto's van andere cd-versies van hetzelfde album (Discogs-master), alleen voor de stand.
+    Versies kunnen ander drukwerk hebben; daarom telt alleen een duidelijke overeenkomst (orient_by_photos)."""
+    import scan_discogs as SD
+    r = release_data(discogs) or {}
+    if not r.get('master_id'):
+        return []
+    try:
+        versions = json.loads(SD.get(f"https://api.discogs.com/masters/{r['master_id']}/versions?per_page=100")).get('versions', [])
+    except Exception:
+        return []
+    out, n = [], 0
+    for v in versions:
+        if n >= limit:
+            break
+        if v.get('id') == r.get('id') or 'cd' not in (v.get('format') or '').lower():
+            continue
+        photos = release_photos(f"https://www.discogs.com/release/{v['id']}")
+        if photos:
+            out += photos; n += 1
+    return out
+
+
+def orient_by_photos(img, photos, disc=False):
+    """Feit: Discogs-foto's laten zien hoe het onderdeel staat. Overeenkomende punten (SIFT, draaiingsvrij) tussen
+    ons beeld en elke foto; de draaiing van de best passende foto is de stand. Hoes: op een kwartslag afgerond.
+    Geeft (graden met de klok mee, aantal punten) of None als niets duidelijk past."""
+    import scan_discogs as SD
     if not photos:
         return None
     base = img[:, :, :3] if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
@@ -221,28 +269,34 @@ def discogs_orientation(img, discogs, disc=False):
     k = 1200 / max(base.shape[:2])
     small = cv2.resize(base, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else base
     found = SD.matches(small, photos, with_coverage=True)
-    # Sleeve 0.5.53 - feit: een overeenkomst met schaal 0 is ontaard (alle punten op één punt), geen stand. For Bitter
-    # Or Worse 2021 goud, tekstkant van het insert: 150 'punten' op de foto van de plaat, schaal 0,0, dekking 0; het vel
-    # bleef een kwartslag gedraaid staan. Zoals bij het indelen (scan_vakken.real) telt alleen een echte schaal.
+    # Sleeve 0.5.53 - feit: een overeenkomst met schaal 0 is ontaard (alle punten op één punt), geen stand.
     found = [f for f in found if float(np.hypot(f[2][0, 0], f[2][1, 0])) > .05]
     if not found:
         return None
     inliers, _, M, cover = found[0]
-    # Een foto die maar een klein stukje dekt (bv. een klein logo op een binnenpagina) is geen
-    # tegenspraak voor een foto die de hele hoes dekt (GF silver voorkant: binnenpagina met logo
-    # 48 punten op 133°, hoesfoto's 58/40/34 op 90°).
+    # Een foto die maar een klein stukje dekt is geen tegenspraak voor een foto die de hele hoes dekt.
     rivals = [f for f in found[1:] if not (cover >= .1 and f[3] < .25 * cover)]
     if inliers < 40 or (rivals and rivals[0][0] > .8 * inliers and abs(
             math.degrees(math.atan2(rivals[0][2][1, 0], rivals[0][2][0, 0])) - math.degrees(math.atan2(M[1, 0], M[0, 0]))) > 10):
         return None                                        # te weinig, of twee foto's die het oneens zijn
-    ang = math.degrees(math.atan2(M[1, 0], M[0, 0]))       # draaiing ons -> foto (beeldcoördinaten: met de klok mee)
-    ang = ang % 360
+    ang = math.degrees(math.atan2(M[1, 0], M[0, 0])) % 360  # draaiing ons -> foto (met de klok mee)
     if not disc:
         q = round(ang / 90) * 90 % 360
         if abs(((ang - q + 180) % 360) - 180) > 12:
             return None                                    # hoes ligt niet op een kwartslag: niet vertrouwen
         ang = q
     return ang, inliers
+
+
+def discogs_orientation(img, discogs, disc=False):
+    """Stand uit de foto's van deze release; zegt die niets duidelijk, dan uit de foto's van andere cd-versies
+    van hetzelfde album (cd-kopie, idee André 29 nov: GF CDX heeft alleen foto's van 250 px).
+    Geeft (graden, punten, bron) of None."""
+    got = orient_by_photos(img, release_photos(discogs), disc)
+    if got:
+        return got[0], got[1], 'this release'
+    got = orient_by_photos(img, version_photos(discogs), disc)
+    return (got[0], got[1], 'other versions') if got else None
 
 
 def choices_for(why):
@@ -1769,7 +1823,7 @@ def main():
                 orientation_source = cv2.imread(crop, cv2.IMREAD_UNCHANGED) if render_crop != crop else base
                 got = discogs_orientation(orientation_source, a.discogs, disc) if a.discogs else None
                 if got:
-                    ang_d, nk = got
+                    ang_d, nk, src_ = got
                     check_rotation = ang_d
                     if disc:
                         hh, ww = base.shape[:2]
@@ -1777,7 +1831,7 @@ def main():
                         img = cv2.warpAffine(base, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
                     else:
                         img = cv2.rotate(base, ROTATE[int(ang_d)]) if int(ang_d) else base
-                    result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOED', 'read_upright': [f'Discogs photo ({nk} matching points)']}
+                    result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOED', 'read_upright': [f'Discogs photo ({nk} matching points, {src_})']}
                     result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo').strip()
                 elif upright.get('verdict') == 'LEESBAAR':
                     # feit: andere tekst op dit onderdeel leest duidelijk in één stand
@@ -1786,6 +1840,12 @@ def main():
                         check_rotation = upright.get('rotate_clockwise')
                     result['upright'] = {'rotate_clockwise': upright.get('rotate_clockwise'), 'verdict': 'GOED', 'read_upright': upright.get('read_upright')}
                     result['applied'] = (result.get('applied', '') + ' upright from readable text').strip()
+                elif not disc and (wturn := word_orientation(_R.read_image(base[:, :, :3] if base.ndim == 3 else base))) is not None:
+                    # cd-kopie - feit: echte woorden lezen in precies één stand (You And I: 'You')
+                    img = cv2.rotate(base, ROTATE[wturn]) if wturn else base
+                    check_rotation = wturn
+                    result['upright'] = {'rotate_clockwise': wturn, 'verdict': 'GOED', 'read_upright': ['dictionary words in one orientation only']}
+                    result['applied'] = (result.get('applied', '') + ' upright from words that read in one orientation only').strip()
                 elif not disc and (turn := face_orientation(base)) is not None:
                     # feit: een gezicht staat rechtop (GF boekje: een paginagroot gezicht, geen tekst, geen Discogs-foto)
                     img = cv2.rotate(base, ROTATE[turn]) if turn else base
