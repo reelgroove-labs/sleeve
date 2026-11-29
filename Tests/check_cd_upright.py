@@ -73,4 +73,20 @@ t = R.rect_tilt(img, px_mm=10.0)
 assert t is not None and abs(t + 12.0) < 1.0, t                         # y omhoog: -12°
 assert R.rect_tilt(np.full((600, 600, 3), 140, np.uint8), px_mm=10.0) is None   # niets: geen feit
 
+# test_levelling_allowed: waterpas zetten mag als de stand vaststaat, of als alleen het waterpas zetten twijfel gaf
+# (geen trackregels; of alleen op de titel gezet: Together Alone IT/EMI)
+assert R.levelling_allowed({'verdict': 'GOED'}, [])
+assert R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: label text was read, but no track rows could be levelled'])
+assert R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle'])
+assert not R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: no text could be read clearly'])
+
+# test_version_votes: geen enkele foto haalt 40 punten, maar foto's van verschillende versies zeggen dezelfde kwartslag
+# (GF CDX front: 32 en 59 punten op 0 graden) -> die stand; spreekt een foto het tegen, dan niet
+import numpy as np
+M0 = np.array([[1.0, 0, 0], [0, 1.0, 0]]); M90 = np.array([[0, -1.0, 0], [1.0, 0, 0]])
+assert R.vote_orientation([(32, 0, M0, .3), (25, 5, M0, .2), (8, 2, M90, .01)]) == 0
+assert R.vote_orientation([(32, 0, M0, .3), (28, 5, M90, .2)]) is None          # oneens
+assert R.vote_orientation([(32, 0, M0, .3)]) is None                            # één foto: te weinig
+assert R.vote_orientation([(22, 0, M0, .3), (21, 0, M0, .3)]) is None           # zelfde foto telt één keer
+
 print('Cd-stand: barcode/catalogusnummer als bekende tekst; echte woorden in één stand; foto’s van andere versies.')

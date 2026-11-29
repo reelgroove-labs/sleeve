@@ -87,7 +87,29 @@ if ta.exists():
     r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'cd', '--format', 'cd',
                         '--out', os.path.join(d, 'crop.png')], capture_output=True, text=True)
     res = json.load(open(os.path.join(d, 'crop.png') + '.feiten.json'))
+    # test_stack_ring_kept: standaard alleen het spilgat van 15 mm doorzichtig; de stapelring blijft (André 29 nov)
+    assert abs(res.get('hole_diameter_mm', 0) - 15.2) < .6, res.get('hole_diameter_mm')
+    r2 = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'cd', '--format', 'cd',
+                         '--out', os.path.join(d, 'crop2.png')], capture_output=True, text=True,
+                        env=dict(os.environ, SLEEVE_CD_STACK_RING='remove'))
+    res2 = json.load(open(os.path.join(d, 'crop2.png') + '.feiten.json'))
+    assert res2.get('hole_diameter_mm', 0) > 19, res2.get('hole_diameter_mm')      # keuze: hele doorzichtige midden weg
     assert (res.get('recentred_on_hole_mm') or 0) > .5, {k: res.get(k) for k in ('hole_offset_mm', 'recentred_on_hole_mm', 'why')}
     assert not any('directions more than' in w_ for w_ in res.get('why') or []), res.get('why')
+
+# test_cross_back_whole: de kruisvormige achterkaart (GF CDX back, Scan 4) wordt helemaal uitgesneden, flappen erbij
+s4 = ROOT.parents[1] / 'onderzoek/cd-feiten/gf-superjewel-nl/Scan 4.png'
+if s4.exists():
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    d = tempfile.mkdtemp(); raw = os.path.join(d, 'raw.png')
+    with Image.open(s4) as im:
+        w, h = im.size; dpi = im.info['dpi'][0]; im.convert('RGBA').save(raw)
+    json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(raw + '.scans.json', 'w'))
+    subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'back', '--format', 'cd-superjewel',
+                    '--out', os.path.join(d, 'c.png')], capture_output=True, text=True)
+    with Image.open(os.path.join(d, 'c.png')) as c:
+        mm = sorted(v / dpi * 25.4 for v in c.size)
+    assert mm[1] >= 151.5 and mm[0] >= 130.0, mm
 
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')

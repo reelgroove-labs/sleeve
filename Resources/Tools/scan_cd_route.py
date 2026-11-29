@@ -238,7 +238,7 @@ def cd_version(v):
     return ('cd' in majors or 'cdr' in majors) and 'unofficial' not in (v.get('format') or '').lower()
 
 
-def version_photos(discogs, limit=4):
+def version_photos(discogs, limit=12):
     """Cd-kopie: alle foto's van andere cd-versies van hetzelfde album (Discogs-master), alleen voor de stand.
     Versies kunnen ander drukwerk hebben; daarom telt alleen een duidelijke overeenkomst (orient_by_photos)."""
     import scan_discogs as SD
@@ -294,6 +294,35 @@ def orient_by_photos(img, photos, disc=False):
     return ang, inliers
 
 
+def vote_orientation(found, min_each=20, min_total=50):
+    """Cd-kopie (André 29 nov): bewijs van meerdere Discogs-foto's optellen voor de kwartslag van een hoes. found:
+    [(punten, foto, transformatie, dekking)]. Minstens twee verschillende foto's met elk min_each punten op dezelfde
+    kwartslag, samen min_total, en geen foto met min_each punten op een andere kwartslag. Geeft graden of None."""
+    best = {}
+    for inl, n_, M, cov in found:
+        if float(np.hypot(M[0, 0], M[1, 0])) <= .05 or inl < min_each:
+            continue
+        if n_ not in best or inl > best[n_][0]:
+            best[n_] = (inl, M)
+    votes = {}
+    for inl, M in best.values():
+        q = round((math.degrees(math.atan2(M[1, 0], M[0, 0])) % 360) / 90) * 90 % 360
+        votes.setdefault(q, []).append(inl)
+    if len(votes) != 1:
+        return None
+    (q, inls), = votes.items()
+    return q if len(inls) >= 2 and sum(inls) >= min_total else None
+
+
+def _small_for_match(img):
+    base = img[:, :, :3] if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if img.ndim == 3 and img.shape[2] == 4:
+        a_ = img[:, :, 3:4] / 255.0
+        base = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+    k = 1200 / max(base.shape[:2])
+    return cv2.resize(base, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else base
+
+
 def discogs_orientation(img, discogs, disc=False):
     """Stand uit de foto's van deze release; zegt die niets duidelijk, dan uit de foto's van andere cd-versies
     van hetzelfde album (cd-kopie, idee André 29 nov: GF CDX heeft alleen foto's van 250 px).
@@ -301,8 +330,17 @@ def discogs_orientation(img, discogs, disc=False):
     got = orient_by_photos(img, release_photos(discogs), disc)
     if got:
         return got[0], got[1], 'this release'
-    got = orient_by_photos(img, version_photos(discogs), disc)
-    return (got[0], got[1], 'other versions') if got else None
+    vp = version_photos(discogs)
+    got = orient_by_photos(img, vp, disc)
+    if got:
+        return got[0], got[1], 'other versions'
+    if not disc and vp:
+        import scan_discogs as SD
+        found = SD.matches(_small_for_match(img), vp, with_coverage=True)
+        q = vote_orientation(found)
+        if q is not None:
+            return q, sum(f[0] for f in found if f[0] >= 20), 'several photos of other versions agree'
+    return None
 
 
 def choices_for(why):
@@ -1452,6 +1490,15 @@ def rect_tilt(img, px_mm):
     return 0.0 if abs(t) < .3 else t
 
 
+LEVEL_ONLY_DOUBTS = ('no track rows could be levelled', 'set straight on the title only')
+
+
+def levelling_allowed(upright, why):
+    """Waterpas zetten op tekstregels/kadertje mag als de stand vaststaat, of als de twijfel alleen over het waterpas
+    zetten ging (stand wel gelezen)."""
+    return (upright or {}).get('verdict') == 'GOED' or any(k in w for w in why for k in LEVEL_ONLY_DOUBTS)
+
+
 def maxi_inside(box):
     """Maat (mm) van de binnenkant van een maxi-singlekaart: vierkant met een smalle strook, ±124-136 x 117-124."""
     L, S = max(box), min(box)
@@ -1982,9 +2029,8 @@ def main():
     # kadertje (logo) staat recht. Volgorde: gewone tekst, tekst op een contrastversterkt kanaal (koperen/metallic drukwerk,
     # GF cd), de randen van een kadertje. Ook als de stand van de tekst wel gelezen is maar niet waterpas gezet kon worden.
     up_ = result.get('upright') or {}
-    level_failed = any('no track rows could be levelled' in w_ for w_ in why)
-    if disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
-            (up_.get('verdict') == 'GOED' or level_failed):
+    level_failed = any(k in w_ for w_ in why for k in LEVEL_ONLY_DOUBTS)
+    if disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why):
         flat_ = img[:, :, :3] if img.ndim == 3 and img.shape[2] == 4 else img
         if img.ndim == 3 and img.shape[2] == 4:
             a_ = img[:, :, 3:4] / 255.0
@@ -2002,7 +2048,7 @@ def main():
                 result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.1f}°)').strip()
             result.setdefault('upright', {})['text_tilt_deg'] = tilt
             if level_failed:
-                why[:] = [w_ for w_ in why if 'no track rows could be levelled' not in w_]
+                why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOED'
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):

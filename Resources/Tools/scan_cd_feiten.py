@@ -1459,6 +1459,15 @@ def main():
                 print(f'centre hole: the measured edge lay {off_c / px_mm:.2f} mm off the centre of the disc; the hole is always in the middle: cut at the standard size')
             if fmt.startswith('cd') and not real_edge:
                 hcx = hcy = n / 2
+            # cd-kopie (André 29 nov): standaard blijft de stapelring; alleen het spilgat (15 mm) wordt doorzichtig, op het
+            # gemeten midden van dat gat. Keuze 'zonder stapelring' (SLEEVE_CD_STACK_RING=remove): het hele doorzichtige midden.
+            if fmt.startswith('cd') and os.environ.get('SLEEVE_CD_STACK_RING', 'keep') != 'remove':
+                if not result.get('recentred_on_hole_mm') and hcov >= SEEN and math.hypot(hx - n / 2, hy - n / 2) <= 1.2 * px_mm:
+                    hcx, hcy = float(hx), float(hy)
+                elif not result.get('recentred_on_hole_mm'):
+                    hcx = hcy = n / 2
+                hr = hole_mm / 2 * px_mm
+                result['stack_ring'] = 'kept'
             outline = np.float32([[hcx + hr * math.cos(t), hcy + hr * math.sin(t)] for t in np.linspace(0, 2 * math.pi, 180, endpoint=False)])
             hole = np.zeros((n, n), np.uint8)
             cv2.circle(hole, (int(round(hcx * 16)), int(round(hcy * 16))), int(round((hr + .1 * px_mm) * 16)), 255, -1, cv2.LINE_AA, 4)
@@ -1608,9 +1617,14 @@ def main():
             b0 = next((k for k in range(m_) if not gone(acrop[h_ - 1 - k].mean())), m_)
             l0 = next((k for k in range(m_) if not gone(acrop[:, k].mean())), m_)
             r0 = next((k for k in range(m_) if not gone(acrop[:, w_ - 1 - k].mean())), m_)
+            if NOTCH_MM:
+                t0 = b0 = l0 = r0 = 0                      # cd-kopie: kruisvorm - niet-gescand in de uitsparingen is geen ontbrekende rand
             crop = crop[t0:crop.shape[0] - b0, l0:crop.shape[1] - r0]
             # cd: geen kartonrand; alleen een haarlijn (±0,3 mm) mag eraf, een wit kader blijft
-            crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'))
+            if NOTCH_MM:
+                trimmed = (0, 0, 0, 0)                     # cd-kopie: kruisvorm - de rijen langs de rand zijn grotendeels deksel (uitsparingen), geen randlijn
+            else:
+                crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'))
             trimmed = tuple(x + y for x, y in zip(trimmed, (t0, r0, b0, l0)))
             # Exact raw-to-export geometry for checks after orientation and
             # optional source replacement. Do not infer it from rounded mm.
