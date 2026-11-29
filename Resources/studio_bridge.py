@@ -72,8 +72,17 @@ def release_url(value):
 # Cd apart (plan 2026-11-29-cd-indeling, besluit André): bij formaat cd gaan indeling en uitsnijden naar eigen
 # cd-bestanden en wordt onleesbare invoer omgezet; vinyl loopt hier niet langs.
 CD_TOOLS={'scan_vakken.py':'scan_cd.py','scan_feitenroute.py':'scan_cd_route.py'}
+def release_is_cd(url):
+ try:
+  import scan_release as RI;return RI.info(release_url(url)).get('format')=='cd'
+ except Exception:return False
 def is_cd(req):
- f=str(req.get('format') or '');return f=='cd' or f.startswith('cd-')
+ f=str(req.get('format') or '')
+ if f=='cd' or f.startswith('cd-'):return True
+ if f not in ('','auto'):return False
+ # 'auto' (de app): cd bij een cd-vak, of als de Discogs-release een cd is
+ if any(str(r.get('part') or '') in ('cd','cd1','cd2') for r in req.get('inputs') or []):return True
+ return bool(req.get('discogs')) and release_is_cd(req['discogs'])
 def tool(name,req):
  cd=CD_TOOLS.get(name) if is_cd(req) else None
  return TOOLS/(cd if cd and (TOOLS/cd).exists() else name)

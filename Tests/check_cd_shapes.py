@@ -59,4 +59,12 @@ assert 'verdict' not in r, r
 r = {}; F.missing_part(r, cov, 2.0)
 assert r.get('verdict') == 'FOUT', r                                    # zonder kruisvorm: wél ontbrekend
 
+# test_auto_format_is_cd: de app stuurt vaak format 'auto'; dan is het cd bij een cd-vak of een Discogs-cd
+assert B.is_cd({'format': 'cd'}) and B.is_cd({'format': 'cd-superjewel'}) and not B.is_cd({'format': 'vinyl'})
+assert B.is_cd({'format': 'auto', 'inputs': [{'part': 'front'}, {'part': 'cd'}]})
+assert not B.is_cd({'format': 'auto', 'inputs': [{'part': 'sidea'}]})
+B.release_is_cd = lambda url: url.endswith('/23252102')               # zonder netwerk: Discogs-formaat nagebootst
+assert B.is_cd({'format': 'auto', 'discogs': 'https://www.discogs.com/release/23252102', 'inputs': [{'part': 'unknown'}]})
+assert not B.is_cd({'format': 'auto', 'discogs': 'https://www.discogs.com/release/8664326', 'inputs': [{'part': 'unknown'}]})
+
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')
