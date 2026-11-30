@@ -1,0 +1,92 @@
+"""Stand van cd-onderdelen op feiten (cd-route): barcode/catalogusnummer als bekende tekst, leesbare woorden in
+één stand, foto's van andere versies. (Na 0.5.62, 29 nov 2026)"""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
+import scan_cd_route as R
+
+REL = {'artists': [{'name': 'Anouk'}], 'title': 'Graduated Fool', 'tracklist': [{'title': 'Too Long'}],
+       'labels': [{'name': 'EMI', 'catno': '7243 5811702 8'}, {'name': 'Dino Music', 'catno': 'none'}],
+       'identifiers': [{'type': 'Barcode', 'value': '7 24358 11702 8'}, {'type': 'Matrix / Runout', 'value': 'X 1'}]}
+R.release_data = lambda url: REL
+
+# test_codes_are_known_text: barcode en catalogusnummer van de release tellen als bekende tekst (niet 'none',
+# niet de matrix); niet voor de schijf (rand-tekst draait los)
+w = R.release_words('https://www.discogs.com/release/9911549')
+assert '7 24358 11702 8' in w and '7243 5811702 8' in w and 'none' not in w and 'X 1' not in w, w
+assert '7 24358 11702 8' not in R.release_words('https://www.discogs.com/release/9911549', disc=True)
+
+# test_dictionary_words_one_rotation: echte woorden in precies één stand bepalen de stand
+lines = {0: ['You', '&I', 'tn(DU]t'], 90: ['20'], 180: ['x] tn (D LO tL<', 'AOA'], 270: []}
+assert R.word_orientation(lines) == 0
+assert R.word_orientation({0: ['You'], 180: ['Hello']}) is None          # twee standen met woorden: geen feit
+assert R.word_orientation({0: ['tn', 'LO'], 180: []}) is None            # geen echt woord: geen feit
+
+# test_other_versions_orientation: geeft de release zelf geen duidelijke foto, dan de foto's van andere versies
+import numpy as np, cv2
+rng = np.random.default_rng(1)
+art = cv2.resize((rng.random((60, 60, 3)) * 255).astype(np.uint8), (600, 600), interpolation=cv2.INTER_NEAREST)
+cv2.putText(art, 'ANOUK', (80, 300), cv2.FONT_HERSHEY_SIMPLEX, 4, (255, 255, 255), 12)
+scan = cv2.rotate(art, cv2.ROTATE_90_COUNTERCLOCKWISE)                 # onze scan ligt een kwartslag gedraaid
+assert R.orient_by_photos(scan, [art])[0] == 90
+assert R.orient_by_photos(scan, [cv2.resize(art, (40, 40))]) is None   # te kleine foto: geen feit
+calls = []
+R.release_photos = lambda url: calls.append('release') or [cv2.resize(art, (40, 40))]
+R.version_photos = lambda url: calls.append('versions') or [art]
+got = R.discogs_orientation(scan, 'https://www.discogs.com/release/9911549')
+assert got and got[0] == 90 and calls == ['release', 'versions'] and got[2] == 'other versions', (got, calls)
+
+# test_cd_version_filter: een cd-versie herkennen aan major_formats (Discogs zet 'CD' niet in 'format'); geen bootleg
+assert R.cd_version({'id': 7680168, 'format': 'Album, Copy Protected', 'major_formats': ['CD']})
+assert not R.cd_version({'id': 35991697, 'format': 'Album, Unofficial Release', 'major_formats': ['CD']})
+assert not R.cd_version({'id': 1, 'format': 'LP, Album', 'major_formats': ['Vinyl']})
+
+# test_disc_text_tilt: de rechte tekstregels op een cd-label liggen horizontaal; hun gezamenlijke hoek is de scheefstand
+# (Pretending As Always: ANOUK, titel, ISRC allemaal ±-4,3°). Te weinig of oneens: geen feit.
+rows = [('ANOUK', -4.3, .30), ('Pretending As Always 3:50', -4.7, .25), ('Written by Anouk', -4.3, .30),
+        ('ISRC: NL-XA9-13-00002', -4.1, .15), ('rand', 12.0, .40)]
+assert abs(R.disc_text_tilt(rows) + 4.3) < .3, R.disc_text_tilt(rows)
+assert R.disc_text_tilt([('A', -4.3, .3), ('B', 3.0, .3), ('C', 0.0, .3)]) is None        # oneens
+assert R.disc_text_tilt([('A', -4.3, .3), ('B', -4.2, .3)]) is None                       # te weinig regels
+assert R.disc_text_tilt([('A', .1, .3), ('B', 0, .3), ('C', -.1, .3)]) == 0.0             # al recht: niets doen
+# Feet On The Ground NL: hele label op +48,8° (Discogs-foto zelf scheef); rand-tekst (-27°) telt niet mee
+fotg = [('NICKY', 49.2, .18), ('MERO', 50.5, .17), ('rand', -27.1, .24), ('Feet On The Ground', 48.4, .28),
+        ('Written by', 48.7, .46), ('ISRC', 48.5, .2), ('UPC', 49.1, .18), ('(c) 2014', 48.9, .42)]
+assert abs(R.disc_text_tilt(fotg) - 48.8) < .3, R.disc_text_tilt(fotg)
+# Hold Me: 4 van 7 regels op ±3°, de rand-tekst (57°) en de grootste regel (-0,7°) wijken af: wel een feit
+hold = [('rand', 57.1, .45), ('ANOUK', 3.1, .42), ('UNIVERSAL MUSIC', 3.3, .12), ('Hold Me 3:52', -0.7, .17),
+        ('Written', 1.4, .25), ('Published by', 3.1, .43), ('(c) 2015', 3.0, .52)]
+assert abs(R.disc_text_tilt(hold) - 3.1) < .3, R.disc_text_tilt(hold)
+
+# test_short_lines_tilt: op een contrastversterkt kanaal leest Vision alleen korte regels (GF cd, koperen tekst naast het
+# Copy Control-logo, ±-13°): korte regels tellen dan mee, maar er moeten er minstens 4 het eens zijn
+gf = [('Thrp: Cooy', -14.0, .049), ('CREN L E', -13.2, .077), ('a thade', -13.7, .079), ('Pevandursed', -12.5, .066),
+      ('moer', -11.3, .065), ('ir etr', -7.9, .091), ('K', 0.0, .031)]
+assert R.disc_text_tilt(gf) is None                                     # gewone eis: te kort
+assert abs(R.disc_text_tilt(gf, min_width=.04, min_agree=4) + 13.2) < .6, R.disc_text_tilt(gf, min_width=.04, min_agree=4)
+
+# test_rectangle_tilt: zonder bruikbare tekst geeft een gedrukt kadertje (dino music-logo) de scheefstand
+img = np.full((1200, 1200, 3), 140, np.uint8)
+box = cv2.boxPoints(((600, 800), (240, 90), 12.0)).astype(np.int32)   # 12° met de klok mee (beeldcoördinaten)
+cv2.fillPoly(img, [box], (60, 90, 200))
+t = R.rect_tilt(img, px_mm=10.0)
+assert t is not None and abs(t + 12.0) < 1.0, t                         # y omhoog: -12°
+assert R.rect_tilt(np.full((600, 600, 3), 140, np.uint8), px_mm=10.0) is None   # niets: geen feit
+
+# test_levelling_allowed: waterpas zetten mag als de stand vaststaat, of als alleen het waterpas zetten twijfel gaf
+# (geen trackregels; of alleen op de titel gezet: Together Alone IT/EMI)
+assert R.levelling_allowed({'verdict': 'GOED'}, [])
+assert R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: label text was read, but no track rows could be levelled'])
+assert R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle'])
+assert not R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: no text could be read clearly'])
+
+# test_version_votes: geen enkele foto haalt 40 punten, maar foto's van verschillende versies zeggen dezelfde kwartslag
+# (GF CDX front: 32 en 59 punten op 0 graden) -> die stand; spreekt een foto het tegen, dan niet
+import numpy as np
+M0 = np.array([[1.0, 0, 0], [0, 1.0, 0]]); M90 = np.array([[0, -1.0, 0], [1.0, 0, 0]])
+assert R.vote_orientation([(32, 0, M0, .3), (25, 5, M0, .2), (8, 2, M90, .01)]) == 0
+assert R.vote_orientation([(32, 0, M0, .3), (28, 5, M90, .2)]) is None          # oneens
+assert R.vote_orientation([(32, 0, M0, .3)]) is None                            # één foto: te weinig
+assert R.vote_orientation([(22, 0, M0, .3), (21, 0, M0, .3)]) is None           # zelfde foto telt één keer
+
+print('Cd-stand: barcode/catalogusnummer als bekende tekst; echte woorden in één stand; foto’s van andere versies.')

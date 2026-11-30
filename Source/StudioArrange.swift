@@ -12,7 +12,7 @@ struct ScanSlot: Identifiable, Hashable {
 }
 
 /// Onderdelen die je als vak kunt kiezen, in de volgorde van een uitgave.
-let slotParts = ["front","back","inside","insert","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","unknown"]
+let slotParts = ["front","back","inside","insert","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker"] + cdParts + ["unknown"]
 
 extension StudioModel {
     /// Scans die (nog) in geen vak zitten; referenties tellen niet mee.

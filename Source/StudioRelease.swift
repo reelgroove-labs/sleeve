@@ -11,7 +11,7 @@ struct ReleaseInfo: Codable, Equatable {
 }
 
 let packagingChoices:[(String,String)] = [("jewel","Jewel case"),("slimjewel","Slim jewel case"),("superjewel","Super Jewel Box"),
-                                          ("digipak","Digipak"),("cardsleeve","Cardboard sleeve"),("sleeve","Sleeve (vinyl)"),("gatefold","Gatefold sleeve (vinyl)"),("unknown","Other / unknown")]
+                                          ("digipak","Digipak"),("digisleeve","Digisleeve"),("cardsleeve","Cardboard sleeve"),("sleeve","Sleeve (vinyl)"),("gatefold","Gatefold sleeve (vinyl)"),("unknown","Other / unknown")]
 
 extension StudioModel {
     private var releaseMemoryURL:URL? { inputs.first.map{$0.url.deletingLastPathComponent().appendingPathComponent(".sleeve-release.json")} }

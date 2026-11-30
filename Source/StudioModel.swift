@@ -9,9 +9,19 @@ func durationText(_ interval:TimeInterval)->String {
     return hours>0 ? String(format:"%d:%02d:%02d",hours,(seconds/60)%60,seconds%60) : String(format:"%d:%02d",seconds/60,seconds%60)
 }
 let supportedExtensions: Set<String> = ["png","jpg","jpeg","tif","tiff","bmp","webp"]
-let partChoices = ["unknown","front","back","inside","insert","insert_left","insert_right","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","labela","labelb","labelc","labeld"]
+// cd-namen (plan 2026-11-29-cd-indeling, Documentation/CD-VERPAKKINGEN.md); vinyl gebruikt ze niet
+let cdParts = ["tray","outside","spine","obi","innersleeve","poster","slipcasefront","slipcaseback"]
+    + (1...12).map{String(format:"booklet_%02d",$0)} + (1...6).map{String(format:"extra_%02d",$0)} + (1...4).map{String(format:"inside_%02d",$0)}
+let partChoices = ["unknown","front","back","inside","insert","insert_left","insert_right","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","labela","labelb","labelc","labeld"] + cdParts
 func partLabel(_ value: String) -> String {
-    ["unknown":"Unassigned","front":"Front","back":"Back","inside":"Inside","insert":"Insert","insert_left":"Insert Left","insert_right":"Insert Right","inlay":"Inlay","sidea":"Side A","sideb":"Side B","sidec":"Side C","sided":"Side D","cd":"CD","cd1":"CD 1","cd2":"CD 2","sticker":"Sticker","labela":"Label A","labelb":"Label B","labelc":"Label C","labeld":"Label D"][value] ?? value
+    ["unknown":"Unassigned","front":"Front","back":"Back","inside":"Inside","insert":"Insert","insert_left":"Insert Left","insert_right":"Insert Right","inlay":"Inlay","sidea":"Side A","sideb":"Side B","sidec":"Side C","sided":"Side D","cd":"CD","cd1":"CD 1","cd2":"CD 2","sticker":"Sticker","labela":"Label A","labelb":"Label B","labelc":"Label C","labeld":"Label D","tray":"Tray","outside":"Outside","spine":"Spine","obi":"Obi","innersleeve":"Inner Sleeve","poster":"Poster","slipcasefront":"Slipcase Front","slipcaseback":"Slipcase Back"][value]
+        ?? numberedPartLabel(value) ?? value
+}
+func numberedPartLabel(_ value: String) -> String? {
+    for (stem,label) in [("booklet_","Booklet "),("extra_","Extra "),("inside_","Inside ")] where value.hasPrefix(stem) {
+        return label + value.dropFirst(stem.count)
+    }
+    return nil
 }
 enum WorkMode: String, CaseIterable, Identifiable, Codable {
     case scans = "Scans verwerken", colour = "Kleur aanpassen", names = "Namen aanpassen"
@@ -100,6 +110,8 @@ final class PipeReader: @unchecked Sendable {
     @Published var useNames = true
     // Sleeve 0.5.60: eigen naamsjabloon (onderdelen met _), bewaard tussen sessies; leeg of standaard = collectieschema
     static let defaultNameTemplate = "year_title_format_label_country_variant_part"
+    // cd: standaard blijft de stapelring (alleen het spilgat van 15 mm doorzichtig); aan = het hele doorzichtige midden weg (André 29 nov)
+    @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}
     @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}
     @Published var useStand = true
     @Published var enlargeLabel = true    // user-approved default; stored projects keep their setting
@@ -382,7 +394,7 @@ final class PipeReader: @unchecked Sendable {
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
             else if ["scan","namesApply","manualCrop"].contains(action) {outputs=[];showResults=false}
             let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
-            var env=ProcessInfo.processInfo.environment;env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LICHTKOLOM"]=resources.appendingPathComponent("Tools/scanner-lichtkolom.json").path}else{env.removeValue(forKey:"SLEEVE_LICHTKOLOM")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};p.environment=env
+            var env=ProcessInfo.processInfo.environment;env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LICHTKOLOM"]=resources.appendingPathComponent("Tools/scanner-lichtkolom.json").path}else{env.removeValue(forKey:"SLEEVE_LICHTKOLOM")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
             let pipe=Pipe();p.standardOutput=pipe;p.standardError=pipe;let token=UUID();currentToken=token
             let lineReader=PipeReader{[weak self] event in
                 DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.receive(event)}

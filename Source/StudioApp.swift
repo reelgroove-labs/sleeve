@@ -269,6 +269,10 @@ struct StudioView: View {
                     Toggle(isOn:$model.lightCorrection){VStack(alignment:.leading,spacing:2){Text("Transparent vinyl");Text("Turns on light correction: no scanner stripes or darker patches on clear vinyl. Covers are not changed.").font(.caption).foregroundStyle(.secondary)}}
                     Toggle(isOn:$model.enlargeLabel){VStack(alignment:.leading,spacing:2){Text("Enlarge paper label by 1 mm");Text("Retouch: covers the old label edge (+2 mm diameter, centre hole kept). Off keeps the measured size.").font(.caption).foregroundStyle(.secondary)}}
                 }
+                if model.mediaFormat != "vinyl" {
+                    Text("CD").font(.system(size:12,weight:.semibold))
+                    Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 15 mm centre hole is transparent and the clear ring stays as scanned. On: the whole clear centre is transparent.").font(.caption).foregroundStyle(.secondary)}}
+                }
                 Text("Processing").font(.system(size:12,weight:.semibold))
                 Toggle("Rotate cover and record correctly",isOn:$model.useStand)
                 Text("File names").font(.system(size:12,weight:.semibold))

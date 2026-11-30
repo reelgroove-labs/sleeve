@@ -11,6 +11,9 @@ except ImportError:
 sys.path.insert(0,str(TOOLS))
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
 EXTS={'.png','.jpg','.jpeg','.tif','.tiff','.bmp','.webp'}
+# cd-namen (plan 2026-11-29-cd-indeling, Documentation/CD-VERPAKKINGEN.md); vinyl gebruikt ze niet
+CD_PARTS={'tray','outside','spine','obi','innersleeve','poster','slipcasefront','slipcaseback'}|{f'{p}_{n:02d}' for p in ('booklet','extra','inside') for n in range(1,41)}
+PARTS|=CD_PARTS
 EVENT_STREAM=sys.stdout
 CHECKING_AFTER_PROCESS=False
 PENDING_COMPLETION=None
@@ -65,6 +68,33 @@ def release_url(value):
  if p.scheme not in ('http','https') or p.hostname not in ('discogs.com','www.discogs.com') or not re.search(r'/(release|master)/\d+',p.path):
   raise ValueError('Enter the Discogs link of the right release.')
  return value.strip()
+
+# Cd apart (plan 2026-11-29-cd-indeling, besluit André): bij formaat cd gaan indeling en uitsnijden naar eigen
+# cd-bestanden en wordt onleesbare invoer omgezet; vinyl loopt hier niet langs.
+CD_TOOLS={'scan_vakken.py':'scan_cd.py','scan_feitenroute.py':'scan_cd_route.py'}
+def release_is_cd(url):
+ try:
+  import scan_release as RI;return RI.info(release_url(url)).get('format')=='cd'
+ except Exception:return False
+def is_cd(req):
+ f=str(req.get('format') or '')
+ if f=='cd' or f.startswith('cd-'):return True
+ if f not in ('','auto'):return False
+ # 'auto' (de app): cd bij een cd-vak, of als de Discogs-release een cd is
+ if any(str(r.get('part') or '') in ('cd','cd1','cd2') for r in req.get('inputs') or []):return True
+ return bool(req.get('discogs')) and release_is_cd(req['discogs'])
+def tool(name,req):
+ cd=CD_TOOLS.get(name) if is_cd(req) else None
+ return TOOLS/(cd if cd and (TOOLS/cd).exists() else name)
+def cd_readable(paths):
+ import scan_cd_input
+ cache=Path.home()/'Library/Caches/com.repriselabs.Sleeve/cd-input';cache.mkdir(parents=True,exist_ok=True)
+ out={}
+ for p in paths:
+  use=scan_cd_input.readable(p,str(cache))[0]
+  if Path(use).suffix.lower() not in EXTS:use=scan_cd_input.png_copy(p,str(cache))   # psd e.d.: alleen bij cd
+  out[p]=use
+ return out
 
 def inputs(req):
  rows=req.get('inputs',[])
@@ -204,9 +234,10 @@ def release_format(req,parts):
  pk=req.get('packaging') or ''
  if pk in ('','auto') and req.get('discogs'):
   try:
-   import scan_release as RI;pk=RI.info(release_url(req['discogs'])).get('packaging','')
+   if is_cd(req):import scan_cd;pk=scan_cd.release_packaging(release_url(req['discogs']))   # cd: eigen verpakkingsfeiten
+   else:import scan_release as RI;pk=RI.info(release_url(req['discogs'])).get('packaging','')
   except Exception as e:emit('log',message=f'Packaging not read from Discogs: {e}')
- if pk in ('slimjewel','superjewel','digipak','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
+ if pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
  return fmt
 
 def run_facts(output):
@@ -252,7 +283,7 @@ def same_record_size(by_part):
 
 def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
  """Eén onderdeel door de feitenroute (scan_feitenroute.py); geeft de uitkomst."""
- cmd=[sys.executable,str(TOOLS/'scan_feitenroute.py'),'--part',part,'--out',str(output),'--work',str(work),*files]
+ cmd=[sys.executable,str(tool('scan_feitenroute.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
  if req.get('variant'):cmd+=['--variant',req['variant']]
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
@@ -873,12 +904,15 @@ def main():
   if not files:emit('complete',message='Drag the scans into the slots.');return
   emit('status',message='Sorting the scans into stacks: overlap, barcode, Discogs cover photo, record rim…')
   fmt_=str(req.get('format') or '');fmt_=fmt_ if fmt_ in ('cd','vinyl') else ''
-  cmd=[sys.executable,str(TOOLS/'scan_vakken.py'),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*files]
+  use={p:p for p in files}
+  if is_cd(req):use=cd_readable(files)
+  cmd=[sys.executable,str(tool('scan_vakken.py',req)),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*use.values()]
   try:out=subprocess.run(cmd,capture_output=True,text=True,timeout=120+45*len(files))
   except subprocess.TimeoutExpired:emit('complete',message='Looking for facts took too long. Drag the scans into the slots.');return
   try:res=json.loads(out.stdout.strip().splitlines()[-1])
   except (ValueError,IndexError):emit('complete',message='No slots filled in. Drag the scans into the slots.');return
-  groups=res.get('groups',[]);emit('groups',groups=groups)
+  back={v:k for k,v in use.items()}
+  groups=[dict(g,files=[back.get(f,f) for f in g.get('files',[])]) for g in res.get('groups',[])];emit('groups',groups=groups)
   named=sum(g['part']!='unknown' for g in groups);loose=len(files)-sum(len(g['files']) for g in groups)
   msg=(f"{len(groups)} slots made: {named} named on facts" + (f", {len(groups)-named} to name (choose the part)" if len(groups)>named else '') + (f"; {loose} scans could not be read" if loose>0 else '') + '. Check them before processing.') if groups else 'No stacks made. Drag the scans into the slots.'
   emit('complete',message=msg);return
@@ -894,6 +928,9 @@ def main():
   info['thumbs']=thumbs
   emit('releaseInfo',info=info);emit('complete',message='Release loaded. Check the details.');return
  if action=='references':reference_photos(req,work);emit('complete',message='Reference photos loaded. Choose the right photo.');return
+ if is_cd(req) and action in ('scan','manualCrop'):
+  use=cd_readable([str(Path(r['path']).expanduser().resolve()) for r in req.get('inputs',[])])
+  req=dict(req,inputs=[dict(r,path=use[str(Path(r['path']).expanduser().resolve())]) for r in req.get('inputs',[])])
  rows=inputs(req)
  CHECKING_AFTER_PROCESS=action in ('scan','colour','namesApply','manualCrop')
  if action=='scan':scan(req,rows,work)
