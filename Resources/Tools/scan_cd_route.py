@@ -1576,6 +1576,18 @@ def levelling_allowed(upright, why):
     return (upright or {}).get('verdict') == 'GOED' or any(k in w for w in why for k in LEVEL_ONLY_DOUBTS)
 
 
+def rotate_keep_all(img, deg):
+    """Draai een kaart om haar midden zonder iets af te snijden: het canvas groeit mee (André 2 dec: bij rechtzetten vielen
+    de vier kaarthoeken net buiten het beeld). Wat buiten de kaart valt is doorzichtig. cv2-hoek: positief = linksom."""
+    src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+    h, w = src.shape[:2]
+    c, s_ = abs(math.cos(math.radians(deg))), abs(math.sin(math.radians(deg)))
+    W, H = int(math.ceil(w * c + h * s_)), int(math.ceil(w * s_ + h * c))
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    M[0, 2] += (W - w) / 2; M[1, 2] += (H - h) / 2
+    return cv2.warpAffine(src, M, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0))
+
+
 def level_card(img, rows, min_agree=5):
     """Cd-kopie (André 2 dec): de rechte tekstregels op een kaart liggen horizontaal. Zijn minstens min_agree lange regels
     het eens over een kleine scheefstand (0,15-3 graden), dan de kaart daarop rechtzetten; de hoeken die daarbij buiten
@@ -1591,10 +1603,7 @@ def level_card(img, rows, min_agree=5):
     t = round(statistics.median(agree), 1)
     if abs(t) < .15:
         return img, 0.0
-    src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
-    h, w = src.shape[:2]
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), -t, 1.0)
-    return cv2.warpAffine(src, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0)), t
+    return rotate_keep_all(img, -t), t
 
 
 def frame_tilt(img, min_frac=.4):
@@ -1631,10 +1640,7 @@ def level_on_frame(img):
     t = frame_tilt(img)
     if t is None or abs(t) < .15:
         return img, 0.0
-    src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
-    h, w = src.shape[:2]
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), t, 1.0)
-    return cv2.warpAffine(src, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0)), t
+    return rotate_keep_all(img, t), t
 
 
 def maxi_inside(box):

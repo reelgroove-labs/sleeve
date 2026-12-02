@@ -124,3 +124,9 @@ assert _R.title_lines(['direction from the title (2 lines)', 'level: largest tex
 assert _R.title_lines(['direction from the title (1 lines)', 'title only']) == 1
 assert _R.title_lines(['level: none']) == 0
 print('Cd-stand op artiest en titel.')
+
+# rechtzetten snijdt geen karton af: alle ondoorzichtige pixels blijven (André 2 dec)
+_card = _np.full((400, 300, 3), 200, _np.uint8)
+_r = _R.rotate_keep_all(_card, 0.5)
+assert _r.shape[0] > 400 and _r.shape[1] > 300 and abs(int((_r[:, :, 3] > 127).sum()) - 120000) < 1500, (_r.shape, int((_r[:, :, 3] > 127).sum()))
+print('Rechtzetten houdt de hele kaart.')

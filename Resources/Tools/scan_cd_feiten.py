@@ -679,6 +679,9 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
     return (edge(False, L, T, B, +1), edge(True, T, L, R, +1), edge(False, R, T, B, -1), edge(True, B, L, R, -1))
 
 
+HOLE_DARK = 12.0   # cd: zoveel (L, 0-255) donkerder dan de ring is schaduw langs de gatwand
+
+
 def hole_shadow(crop, cx, cy, hr, px_mm, reach_mm=1.0):
     """Cd-kopie (André 2 dec): langs de wand van het spilgat valt schaduw van de scannerdeksel; die hoort niet bij de schijf.
     Donkere pixels in een ring van reach_mm buiten het gat, die aan het gat vastzitten en duidelijk donkerder zijn dan het
@@ -692,6 +695,10 @@ def hole_shadow(crop, cx, cy, hr, px_mm, reach_mm=1.0):
     ref = float(np.median(L[ref_zone]))
     # per richting hoe diep de schaduw vanaf de gatrand reikt; over de richtingen gladgestreken (één ruisende pixel maakt
     # geen rafel), en dan een vloeiende rand
+    al_ = crop[:, :, 3] if crop.shape[2] == 4 else None
+    if al_ is not None:
+        ref = float(np.median(L[ref_zone & (al_ > 200)])) if (ref_zone & (al_ > 200)).sum() > 50 else ref
+        L = np.where(al_ > 200, L, ref)                     # doorzichtig telt niet mee in het gladstrijken
     G = cv2.GaussianBlur(L, (0, 0), max(1.0, .08 * px_mm))
     n_ang = 360; depth = np.zeros(n_ang)
     steps = np.arange(0, reach_mm * px_mm, 0.5)
@@ -700,7 +707,12 @@ def hole_shadow(crop, cx, cy, hr, px_mm, reach_mm=1.0):
         xs = np.clip((cx + (hr + steps) * math.cos(t)).astype(int), 0, w - 1)
         ys = np.clip((cy + (hr + steps) * math.sin(t)).astype(int), 0, h - 1)
         v = G[ys, xs]; m = 0
-        while m < len(v) and v[m] < ref - 25:
+        # vanaf de eerste ondoorzichtige pixel tellen (André 2 dec: het witte, al doorzichtige gat zelf stopte de telling
+        # meteen; er bleef rondom een donkere band van 0,1-0,3 mm staan, L 195 tegen 220 op de ring)
+        if al_ is not None:
+            while m < len(v) and al_[ys[m], xs[m]] <= 200:
+                m += 1
+        while m < len(v) and v[m] < ref - HOLE_DARK:
             m += 1
         depth[k] = steps[m - 1] + 0.5 if m else 0.0
     pad = np.r_[depth[-7:], depth, depth[:7]]

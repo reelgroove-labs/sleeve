@@ -164,3 +164,12 @@ _lid = _np.array([238, 128, 128], _np.float32)
 _big = F.corner_notches(_img, _lid, 10.0); _small = F.corner_notches(_img, _lid, 10.0, max_mm=3.0)
 assert _small.sum() < _big.sum() and not _small[100:, :].any(), (_big.sum(), _small.sum())
 print('Licht kader blijft staan zonder flapje.')
+
+# donkere band langs een al doorzichtig gat (wit, alpha 0) wordt gevonden (André 2 dec: stapelrand te donker)
+_n = 400; _px = 10.0; _yy, _xx = _np.mgrid[:_n, :_n]; _rr = _np.hypot(_yy - 200, _xx - 200)
+_c = _np.full((_n, _n, 4), 255, _np.uint8); _c[..., :3] = 225
+_c[_rr < 75] = (255, 255, 255, 0)                                       # gat: doorzichtig wit
+_c[(_rr >= 75) & (_rr < 77), :3] = 190                                  # 0,2 mm donkere band
+_m = F.hole_shadow(_c, 200, 200, 75, _px)
+assert _m[(_rr >= 75.5) & (_rr < 76.5)].mean() > .9 and not _m[_rr > 80].any(), _m.sum()
+print('Donkere band langs het gat op feiten.')
