@@ -41,6 +41,7 @@ import AppKit
                 Button("Sleeve Help") {model.helpTopic=nil;model.panel = .help}.keyboardShortcut("?")
             }
         }
+        Settings { StudioDiscogsSettings() }
     }
 }
 let studioInk = Color(red:0.15,green:0.20,blue:0.20)

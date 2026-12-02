@@ -10,7 +10,7 @@ reden om een onderdeel te laten mislukken: even wachten en opnieuw.
 
 De map: SLEEVE_NET_CACHE (de bridge zet die op de taakmap), anders een map in de tijdelijke map.
 """
-import hashlib, os, subprocess, tempfile, time, urllib.error, urllib.request
+import hashlib, os, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 UA = 'Sleeve/0.3.1'
 TTL = 3600                       # zo lang (s) geldt een opgehaald antwoord
@@ -60,8 +60,14 @@ def _write_cache(url, data):
 def _once(url):
     """Eén poging. Geeft (data, None) of (None, seconden wachten) bij 'probeer het zo weer';
     een andere fout komt als uitzondering."""
+    address = urllib.parse.urlsplit(url)
+    token = os.environ.get('SLEEVE_DISCOGS_TOKEN', '').strip()
+    authenticate = token and address.scheme == 'https' and address.netloc == 'api.discogs.com'
+    request = urllib.request.Request(url, headers={'User-Agent': UA})
+    if authenticate:
+        request.add_unredirected_header('Authorization', f'Discogs token={token}')
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': UA}), timeout=8) as r:
+        with urllib.request.urlopen(request, timeout=8) as r:
             return r.read(), None
     except urllib.error.HTTPError as error:
         if error.code == 429 or 500 <= error.code < 600:
@@ -70,9 +76,13 @@ def _once(url):
             except (TypeError, ValueError):
                 wait = 0
             return None, min(max(wait, 0), 30)
+        if error.code == 401 and address.netloc == 'api.discogs.com':
+            raise RuntimeError('Discogs requires a valid token. Check Sleeve Settings.') from error
         raise RuntimeError(f'fetch failed ({error.code}): {url}') from error
     except Exception as error:
         if getattr(getattr(error, 'reason', error), 'errno', None) in (13, 51, 64, 65):
+            raise RuntimeError(NO_CONNECTION) from error
+        if authenticate:
             raise RuntimeError(NO_CONNECTION) from error
         # lukt het niet met Python (bv. geen certificaten op deze Mac), dan met curl
         r = subprocess.run(['curl', '-sSL', '-A', UA, '--connect-timeout', '8', '--max-time', '20',

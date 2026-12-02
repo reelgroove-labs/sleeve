@@ -1,3 +1,8 @@
+# 0.5.64 — Discogs token
+
+- **Discogs requires a token.** Since December 2026 the Discogs API answers HTTP 401 ("You must authenticate") without one, so the cover photo, barcode, packaging and tracklist could not be fetched. Sleeve › Settings… now has a field for a personal access token (Discogs › Settings › Developers); it is kept in the macOS Keychain and passed to the processing only for api.discogs.com. Without a valid token Sleeve says so ("Discogs requires a valid token. Check Sleeve Settings.").
+- Taken over from Codex's work (branch `codex-20261202`), only this part; nothing else from that branch.
+
 # 0.5.63 — CD details: level labels, stacking ring, maxi-single, super jewel (vinyl unchanged)
 
 All in the CD files; vinyl uses the same files as before.
