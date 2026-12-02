@@ -1591,7 +1591,7 @@ def main():
             edge_off = result.get('directions_on_circle', 0) < result.get('directions_measured', 0)
             if not edge_off and fmt.startswith('cd') and real_edge and hcov >= SEEN and off_h > 0.5 * px_mm:
                 result['print_off_hole_mm'] = round(off_h / px_mm, 2)
-                print(f'centre hole: {result["print_off_hole_mm"]} mm off the centre of the print, which is round in every direction: the print is off-centre; cut kept on the print')
+                print(f'centre hole: {result["print_off_hole_mm"]} mm off the centre of the disc, which is round in every direction: a CD is concentric; cut and hole kept on the disc centre')
             if edge_off and fmt.startswith('cd') and real_edge and hcov >= SEEN and off_h > 0.5 * px_mm and not a.cut_circle:
                 X0_, Y0_ = X, Y
                 X, Y = X + (hx - n / 2), Y + (hy - n / 2)
@@ -1629,7 +1629,12 @@ def main():
             # cd-kopie (André 29 nov): standaard blijft de stapelring; alleen het spilgat (15 mm) wordt doorzichtig, op het
             # gemeten midden van dat gat. Keuze 'zonder stapelring' (SLEEVE_CD_STACK_RING=remove): het hele doorzichtige midden.
             if fmt.startswith('cd') and os.environ.get('SLEEVE_CD_STACK_RING', 'keep') != 'remove':
-                if not result.get('recentred_on_hole_mm') and hcov >= SEEN and math.hypot(hx - n / 2, hy - n / 2) <= 1.2 * px_mm:
+                # Feit: een cd is concentrisch. Is de schijfrand in elke richting rond gemeten (print_off_hole_mm) en ligt het
+                # gemeten gat er toch naast, dan trok een schaduw aan de gatrand de meting weg (Together Alone EMI, Graduated Fool:
+                # 1,08 mm, beide naar rechtsboven, het licht van de scanner): het gat zit in het midden van de schijf.
+                if result.get('print_off_hole_mm'):
+                    hcx = hcy = n / 2
+                elif not result.get('recentred_on_hole_mm') and hcov >= SEEN and math.hypot(hx - n / 2, hy - n / 2) <= 1.2 * px_mm:
                     hcx, hcy = float(hx), float(hy)
                 elif not result.get('recentred_on_hole_mm'):
                     hcx = hcy = n / 2
