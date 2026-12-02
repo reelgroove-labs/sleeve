@@ -89,4 +89,14 @@ assert R.vote_orientation([(32, 0, M0, .3), (28, 5, M90, .2)]) is None          
 assert R.vote_orientation([(32, 0, M0, .3)]) is None                            # één foto: te weinig
 assert R.vote_orientation([(22, 0, M0, .3), (21, 0, M0, .3)]) is None           # zelfde foto telt één keer
 
+# test_card_level: een kaart met vijf lange regels op -0,4° wordt 0,4° gedraaid, met doorzichtige hoeken; recht = niets
+import numpy as np, cv2
+card = np.full((400, 500, 3), 230, np.uint8)
+rows = [('regel', -0.4, .5)] * 6
+out, t = R.level_card(card, rows)
+assert t == -0.4 and out.shape[2] == 4 and out[0, 0, 3] == 0 and out[200, 250, 3] == 255, (t, out.shape)
+same, t0 = R.level_card(card, [('regel', 0.05, .5)] * 6)
+assert t0 == 0.0 and same is card
+assert R.level_card(card, [('regel', -0.4, .5)] * 3)[1] == 0.0                     # te weinig regels: niets
+
 print('Cd-stand: barcode/catalogusnummer als bekende tekst; echte woorden in één stand; foto’s van andere versies.')

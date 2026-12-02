@@ -1499,6 +1499,27 @@ def levelling_allowed(upright, why):
     return (upright or {}).get('verdict') == 'GOED' or any(k in w for w in why for k in LEVEL_ONLY_DOUBTS)
 
 
+def level_card(img, rows, min_agree=5):
+    """Cd-kopie (André 2 dec): de rechte tekstregels op een kaart liggen horizontaal. Zijn minstens min_agree lange regels
+    het eens over een kleine scheefstand (0,15-3 graden), dan de kaart daarop rechtzetten; de hoeken die daarbij buiten
+    het beeld vallen worden doorzichtig. Geeft (beeld, graden); 0.0 = niets gedaan."""
+    import statistics
+    kept = [a for _, a, w in rows if w >= .15 and abs(a) <= 3]
+    if len(kept) < min_agree:
+        return img, 0.0
+    m = statistics.median(kept)
+    agree = [a for a in kept if abs(a - m) <= .5]
+    if len(agree) < min_agree or len(agree) < .6 * len(kept):
+        return img, 0.0
+    t = round(statistics.median(agree), 1)
+    if abs(t) < .15:
+        return img, 0.0
+    src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+    h, w = src.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), -t, 1.0)
+    return cv2.warpAffine(src, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0)), t
+
+
 def maxi_inside(box):
     """Maat (mm) van de binnenkant van een maxi-singlekaart: vierkant met een smalle strook, ±124-136 x 117-124."""
     L, S = max(box), min(box)
@@ -2050,6 +2071,18 @@ def main():
             if level_failed:
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOED'
+    # cd-kopie - kaart waterpas op haar tekstregels (André 2 dec: inserts 0,4 graden scheef)
+    if not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
+            (result.get('upright') or {}).get('verdict') == 'GOED':
+        flat_ = img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        img2, ctilt = level_card(img, text_rows(flat_))
+        if ctilt:
+            img = img2
+            result['upright']['card_tilt_deg'] = ctilt
+            result['applied'] = (result.get('applied', '') + f' card levelled on its text lines ({ctilt:+.1f}°)').strip()
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)
