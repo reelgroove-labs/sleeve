@@ -18,6 +18,9 @@ FIX = ROOT / 'Tests' / 'fixtures' / 'cd_antwoordblad.json'
 ENV = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONDONTWRITEBYTECODE='1', OPENBLAS_NUM_THREADS='1',
            OMP_NUM_THREADS='2', VECLIB_MAXIMUM_THREADS='1')
 ENV.pop('SLEEVE_LICHTKOLOM', None)
+_TOKEN = os.path.expanduser('~/Library/Application Support/com.repriselabs.Sleeve/discogs-token')
+if os.path.exists(_TOKEN) and not ENV.get('SLEEVE_DISCOGS_TOKEN'):          # zoals de app (Sleeve 0.5.64): Discogs eist een token
+    ENV['SLEEVE_DISCOGS_TOKEN'] = open(_TOKEN).read().strip()
 
 
 def events(log):

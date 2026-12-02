@@ -1,42 +1,46 @@
-import Security
 import SwiftUI
 
+// Discogs-token (André 2 dec 2026): in een eigen bestand, alleen leesbaar voor de gebruiker (600), niet in de sleutelhanger.
+// De app is ad-hoc ondertekend; de sleutelhanger vroeg daardoor na elke build en bij elke verwerkingsstap opnieuw om het
+// wachtwoord. Het token is alleen om Discogs te lezen.
 enum StudioDiscogsCredential {
-    private static let key: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.repriselabs.Sleeve.Discogs",
-        kSecAttrAccount as String: "API token"
-    ]
+    static var file: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("com.repriselabs.Sleeve", isDirectory: true).appendingPathComponent("discogs-token")
+    }
+
+    static func token() -> String? {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
 
     static func environment() -> [String: String] {
         var values = ProcessInfo.processInfo.environment
-        var query = key
-        query[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-           let data = result as? Data {
-            values["SLEEVE_DISCOGS_TOKEN"] = String(data: data, encoding: .utf8)
-        }
+        if let value = token() { values["SLEEVE_DISCOGS_TOKEN"] = value }
         return values
     }
 
-    static func save(_ token: String) -> OSStatus {
-        let data = Data(token.utf8)
-        let attributes = [kSecValueData as String: data]
-        let status = SecItemUpdate(key as CFDictionary, attributes as CFDictionary)
-        guard status == errSecItemNotFound else { return status }
-        return SecItemAdd(key.merging(attributes) { _, value in value } as CFDictionary, nil)
+    static func save(_ token: String) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(token.utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return true
+        } catch { return false }
     }
 
-    static func remove() -> OSStatus {
-        let status = SecItemDelete(key as CFDictionary)
-        return status == errSecItemNotFound ? errSecSuccess : status
+    static func remove() -> Bool {
+        do {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            return true
+        } catch { return false }
     }
 }
 
 struct StudioDiscogsSettings: View {
     @State private var token = ""
-    @State private var status = ""
+    @State private var status = StudioDiscogsCredential.token() == nil ? "No token saved." : "A token is saved."
 
     var body: some View {
         Form {
@@ -44,16 +48,15 @@ struct StudioDiscogsSettings: View {
             SecureField("Personal access token", text: $token)
             HStack {
                 Button("Save Token") {
-                    let result = StudioDiscogsCredential.save(token.trimmingCharacters(in: .whitespacesAndNewlines))
-                    if result == errSecSuccess { token = "" }
-                    status = result == errSecSuccess ? "Saved in Keychain." : "Couldn't save the token in Keychain (\(result))."
+                    let ok = StudioDiscogsCredential.save(token.trimmingCharacters(in: .whitespacesAndNewlines))
+                    if ok { token = "" }
+                    status = ok ? "Saved (only readable by you)." : "Couldn't save the token."
                 }.disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Remove Token") {
-                    let result = StudioDiscogsCredential.remove()
-                    status = result == errSecSuccess ? "Token removed." : "Couldn't remove the token from Keychain (\(result))."
+                    status = StudioDiscogsCredential.remove() ? "Token removed." : "Couldn't remove the token."
                 }
             }
-            if !status.isEmpty { Text(status) }
+            Text(status)
         }.padding(24).frame(width: 440)
     }
 }

@@ -1,3 +1,7 @@
+# 0.5.65 — Discogs token without Keychain prompts
+
+- **No more password prompts.** The Discogs token is kept in `~/Library/Application Support/com.repriselabs.Sleeve/discogs-token`, readable only by you (permissions 600), instead of the Keychain. The app is signed ad hoc, so the Keychain asked again after every build and for every processing step. The token only reads Discogs.
+
 # 0.5.64 — Discogs token
 
 - **Discogs requires a token.** Since December 2026 the Discogs API answers HTTP 401 ("You must authenticate") without one, so the cover photo, barcode, packaging and tracklist could not be fetched. Sleeve › Settings… now has a field for a personal access token (Discogs › Settings › Developers); it is kept in the macOS Keychain and passed to the processing only for api.discogs.com. Without a valid token Sleeve says so ("Discogs requires a valid token. Check Sleeve Settings.").
