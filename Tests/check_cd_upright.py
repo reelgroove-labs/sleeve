@@ -100,3 +100,27 @@ assert t0 == 0.0 and same is card
 assert R.level_card(card, [('regel', -0.4, .5)] * 3)[1] == 0.0                     # te weinig regels: niets
 
 print('Cd-stand: barcode/catalogusnummer als bekende tekst; echte woorden in één stand; foto’s van andere versies.')
+
+# maxi-single-voorkant: de flapjesrand omsluit de vierkante rand en is ruim 20 mm breder (Together Alone IT, 2 dec)
+import scan_cd_route as _R
+assert _R.maxi_front_encloses([39.0, 0.5, 123.0, 122.0], [4.0, 1.0, 158.5, 120.5])
+assert not _R.maxi_front_encloses([4.0, 1.0, 120.5, 121.0], None)
+assert not _R.maxi_front_encloses([39.0, 0.5, 123.0, 122.0], [60.0, 1.0, 158.5, 120.5])   # omsluit niet
+assert not _R.maxi_front_encloses([1.0, 1.0, 119.5, 120.0], [1.0, 1.0, 130.0, 120.0])      # niet 20 mm breder
+print('Maxi-voorkant met flapje op feiten.')
+
+# kaart recht op de rechte lijnen van een gedrukt kader (New Day-front, 2 dec): draai een kader 0,6 graden, zet het terug
+import numpy as _np, cv2 as _cv2
+_k = _np.full((1000, 1000, 3), 230, _np.uint8); _cv2.rectangle(_k, (120, 120), (880, 880), (60, 60, 200), 6)
+_M = _cv2.getRotationMatrix2D((500, 500), 0.6, 1.0); _s = _cv2.warpAffine(_k, _M, (1000, 1000), borderValue=(230, 230, 230))
+_t = _R.frame_tilt(_s); assert _t is not None and abs(abs(_t) - .6) < .15, _t
+_b, _t2 = _R.level_on_frame(_s); _r = _R.frame_tilt(_b[:, :, :3])
+assert _r is None or abs(_r) < .15, _r
+assert _R.frame_tilt(_k) is None or abs(_R.frame_tilt(_k)) < .15
+print('Kaart recht op een gedrukt kader.')
+
+# artiest en titel (twee regels) bepalen de stand van een cd zonder tracklist (Together Alone EMI-album, 2 dec)
+assert _R.title_lines(['direction from the title (2 lines)', 'level: largest text', 'title only']) == 2
+assert _R.title_lines(['direction from the title (1 lines)', 'title only']) == 1
+assert _R.title_lines(['level: none']) == 0
+print('Cd-stand op artiest en titel.')

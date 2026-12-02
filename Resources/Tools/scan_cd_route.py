@@ -377,17 +377,29 @@ def print_outside(raw, facts):
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
     L = lab[:, :, 0] * 100 / 255; C = np.hypot(lab[:, :, 1] - 128, lab[:, :, 2] - 128)
     lid = (L > 85) & (C < 10)
-    back = backing_mask(L, lab, pm)                        # ook een donker of gekleurd vel achter het onderdeel is geen drukwerk
-    if back is not None:
-        lid |= back[0]
     x, y, w, h = (facts.get('precise_mm') or facts.get('box_mm'))[:4]
     H, W = lid.shape; m = int(.3 * pm)
     x0, y0, x1, y1 = int(x * pm), int(y * pm), int((x + w) * pm), int((y + h) * pm)
+    # feit (André 2 dec, Dominique-front): ligt de snede aan alle vier kanten minder dan 1 mm van de beeldrand, dan past
+    # daar geen vel achter het onderdeel; donker drukwerk in die stroken is kaartje (zwart buiten het gele kader)
+    thin = max(x0, y0, W - x1, H - y1) < pm
+    back = None if thin else backing_mask(L, lab, pm)      # ook een donker of gekleurd vel achter het onderdeel is geen drukwerk
+    if back is not None:
+        lid |= back[0]
     bands = [lid[y0:y1, :max(0, x0 - 1)], lid[y0:y1, min(W, x1 + 1):], lid[:max(0, y0 - 1), x0:x1], lid[min(H, y1 + 1):, x0:x1]]
     for b in bands:
         if b.size and min(b.shape) >= m and (~b).mean() > .5:
             return True
     return False
+
+
+def maxi_front_encloses(sq, m, tol=2.0):
+    """Feit: de flapjesrand omsluit de vierkante rand (binnen tol mm) en is minstens 20 mm langer aan één kant."""
+    if not m or len(m) < 4 or not sq or len(sq) < 4:
+        return False
+    sx, sy, sw, sh = sq[:4]; mx, my, mw, mh = m[:4]
+    inside = mx <= sx + tol and my <= sy + tol and mx + mw >= sx + sw - tol and my + mh >= sy + sh - tol
+    return inside and max(mw, mh) >= max(sw, sh) + 20
 
 
 def colour_extent(raw, dpi, cut, fmt, part):
@@ -1490,6 +1502,71 @@ def rect_tilt(img, px_mm):
     return 0.0 if abs(t) < .3 else t
 
 
+def marked_frame_tilt(img):
+    """Overgenomen van Codex (codex-20261202, André 2 dec: GF CDX-cd). Laatste terugval als de tekst wel gelezen is maar niet
+    waterpas kon: twee gelijke ronde drukstippen op dezelfde straal geven de liggende as, alleen als evenwijdige randen in het
+    drukwerk die hoek bevestigen. Anders None."""
+    size = 1200
+    grey = cv2.cvtColor(cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    soft = cv2.GaussianBlur(grey, (0, 0), 1)
+    background = cv2.GaussianBlur(grey, (0, 0), 11)
+    mask = (cv2.subtract(background, soft) > 8).astype(np.uint8)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    centre = np.full(2, size / 2)
+    dots = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        point = np.array([x + w / 2, y + h / 2])
+        if (9 <= min(w, h) <= max(w, h) <= 22 and .8 < w / h < 1.25
+                and .6 < cv2.contourArea(contour) / (w * h) < .87
+                and .41 * size < np.linalg.norm(point - centre) < .48 * size):
+            dots.append((point, w * h))
+    if len(dots) != 2:
+        return None
+    (left, area_left), (right, area_right) = sorted(dots, key=lambda dot: dot[0][0])
+    midpoint = (left + right) / 2
+    delta = right - left
+    span = np.linalg.norm(delta)
+    if (span < .65 * size or min(area_left, area_right) < .7 * max(area_left, area_right)
+            or abs(np.linalg.norm(left - centre) - np.linalg.norm(right - centre)) > .012 * size):
+        return None
+    angle = math.degrees(math.atan2(delta[1], delta[0]))
+    if abs(angle) > 45:
+        return None
+    axis = delta / span
+    normal = np.array([-axis[1], axis[0]])
+    lines = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(
+        cv2.normalize(soft, None, 0, 255, cv2.NORM_MINMAX))[0]
+    if lines is None:
+        return None
+    edges = []
+    for segment in lines.reshape(-1, 2, 2):
+        direction = segment[1] - segment[0]
+        length = np.linalg.norm(direction)
+        line_angle = (math.degrees(math.atan2(direction[1], direction[0])) + 90) % 180 - 90
+        along = np.sort((segment - midpoint) @ axis)
+        across = float((segment.mean(axis=0) - midpoint) @ normal)
+        if (.013 * size <= length <= .13 * size and abs(line_angle - angle) <= 2
+                and abs(along.mean()) < .18 * size and abs(across) < .19 * size
+                and np.linalg.norm(segment.mean(axis=0) - centre) < .43 * size):
+            edges.append((*along, across))
+    for i, (start, end, height) in enumerate(edges):
+        for other_start, other_end, other_height in edges[i + 1:]:
+            if (.009 * size <= abs(height - other_height) <= .035 * size
+                    and min(end, other_end) - max(start, other_start) >= .008 * size):
+                return 0.0 if abs(angle) < .3 else round(-angle, 1)
+    return None
+
+
+def title_lines(hits):
+    """Aantal regels (artiest/titel) waarop de leesrichting van de titel rust: 'direction from the title (2 lines)' -> 2."""
+    for h in hits or []:
+        m = re.match(r'direction from the title \((\d+) lines?\)', h)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
 LEVEL_ONLY_DOUBTS = ('no track rows could be levelled', 'set straight on the title only')
 
 
@@ -1517,6 +1594,46 @@ def level_card(img, rows, min_agree=5):
     src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
     h, w = src.shape[:2]
     M = cv2.getRotationMatrix2D((w / 2, h / 2), -t, 1.0)
+    return cv2.warpAffine(src, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0)), t
+
+
+def frame_tilt(img, min_frac=.4):
+    """Cd-kopie (André 2 dec, New Day-front): lange rechte lijnen in het drukwerk (een gedrukt kader) liggen recht. Graden
+    (beeldcoördinaten, y omlaag) waarover de kaart scheef staat, als liggende en staande lijnen (elk minstens min_frac van
+    de zijde, niet op de snede zelf) het eens zijn binnen 0,3 graden; anders None."""
+    import statistics
+    g = img[:, :, :3] if img.ndim == 3 else img
+    if img.ndim == 3 and img.shape[2] == 4:
+        a_ = img[:, :, 3:4] / 255.0
+        g = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+    k = 1200.0 / max(g.shape[:2])
+    sm = cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else g
+    gray = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY) if sm.ndim == 3 else sm
+    e = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 40, 120)
+    h, w = e.shape; m = int(.02 * max(h, w))
+    e[:m] = e[-m:] = 0; e[:, :m] = e[:, -m:] = 0              # de snede zelf telt niet
+    lines = cv2.HoughLines(e, 1, np.pi / 3600, int(min_frac * min(h, w)))
+    hor, ver = [], []
+    for r_, th_ in (lines[:40, 0] if lines is not None else []):
+        d = math.degrees(th_)
+        if abs(d - 90) <= 3:
+            hor.append(d - 90)                                 # liggende lijn: hoek van de lijn (y omlaag)
+        elif d <= 3 or d >= 177:
+            ver.append(d - 180 if d > 90 else d)               # staande lijn: dezelfde draairichting
+    if not hor or not ver:
+        return None
+    th, tv = statistics.median(hor), statistics.median(ver)
+    return round((th + tv) / 2, 2) if abs(th - tv) <= .3 else None
+
+
+def level_on_frame(img):
+    """Zet de kaart recht op frame_tilt (0,15-3 graden); hoeken buiten het beeld worden doorzichtig. (beeld, graden)."""
+    t = frame_tilt(img)
+    if t is None or abs(t) < .15:
+        return img, 0.0
+    src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+    h, w = src.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), t, 1.0)
     return cv2.warpAffine(src, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0)), t
 
 
@@ -1813,6 +1930,24 @@ def main():
         # vierkante delen zoeken al zelf tot 131 mm (buitenste rand); alleen als niets gevonden is
         # de andere maten proberen. Niet-vierkante delen (achterkaart 150 mm) wel altijd vergelijken.
         if first and SF.SHAPES['cd'][feit_part][3]:
+            # feit (André 2 dec): een maxi-single-voorkant heeft een flapje met de tracklist (±160 x 121). Vindt de
+            # flapjesmaat een rand die de vierkante rand omsluit en minstens 20 mm breder is, dan is dat de echte rand.
+            sq = (facts.get('precise_mm') or facts.get('box_mm')) if feit_part == 'front' else None
+            if sq and len(sq) >= 4:
+                os.replace(crop, crop + '.square.png'); os.replace(crop + '.feiten.json', crop + '.square.json')
+                step('measuring as a maxi-single front with a flap')
+                subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True)
+                try:
+                    f2 = json.load(open(crop + '.feiten.json'))
+                except (OSError, ValueError):
+                    f2 = None
+                m = (f2 or {}).get('precise_mm') or (f2 or {}).get('box_mm')
+                if f2 and f2.get('verdict') != 'FOUT' and maxi_front_encloses(sq, m):
+                    facts, fmt = f2, 'cd-maxi'
+                    result['applied'] = (result.get('applied', '') + ' measured as a maxi-single front with its tracklist flap').strip()
+                    os.remove(crop + '.square.png'); os.remove(crop + '.square.json')
+                else:
+                    os.replace(crop + '.square.png', crop); os.replace(crop + '.square.json', crop + '.feiten.json')
             first = 'keep'
         if first and first != 'keep':
             os.replace(crop, crop + '.jewel.png'); os.replace(crop + '.feiten.json', crop + '.jewel.json')
@@ -1997,6 +2132,11 @@ def main():
                 img = cv2.rotate(shown, ROTATE[decision['rotate']]) if decision['rotate'] else shown
                 check_rotation = (check_rotation or 0) + decision['rotate']
                 result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
+            elif title_only and title_lines(upright.get('read_upright')) >= 2 and disc:
+                # cd-kopie (André 2 dec, Together Alone EMI-album): lezen artiest en titel (twee of meer regels) dezelfde richting,
+                # dan is dat de stand van de cd; geen tracklist nodig
+                result['applied'] = (result.get('applied', '') + ' set upright on the artist and title').strip()
+                result['upright']['verdict'] = 'GOED'
             elif title_only:
                 why.append('which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle')
             else:
@@ -2061,6 +2201,8 @@ def main():
             tilt, how = disc_text_tilt(enhanced_text_rows(flat_), min_width=.04, min_agree=4), 'its text lines (contrast enhanced)'
         if tilt is None and dpi:
             tilt, how = rect_tilt(flat_, float(dpi) / 25.4), 'a printed frame (logo)'
+        if tilt is None and level_failed:
+            tilt, how = marked_frame_tilt(flat_), 'two print marks confirmed by parallel artwork edges'
         if tilt is not None:
             if tilt:
                 hh, ww = img.shape[:2]
@@ -2071,6 +2213,21 @@ def main():
             if level_failed:
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOED'
+    elif disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
+        # Stand niet zeker (tekst niet duidelijk gelezen), maar twee gelijke drukstippen met evenwijdige randen geven wel de
+        # liggende as (GF CDX-cd, André 2 dec). Alleen waterpas zetten (hooguit 45 graden, nooit omkeren); de twijfel over de
+        # stand blijft staan.
+        flat_ = img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        tilt = marked_frame_tilt(flat_)
+        if tilt:
+            hh, ww = img.shape[:2]
+            Rm = cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0)
+            img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+            result['applied'] = (result.get('applied', '') + f' label levelled on two print marks confirmed by parallel artwork edges ({tilt:+.1f}°)').strip()
+            result.setdefault('upright', {})['text_tilt_deg'] = tilt
     # cd-kopie - kaart waterpas op haar tekstregels (André 2 dec: inserts 0,4 graden scheef)
     if not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
             (result.get('upright') or {}).get('verdict') == 'GOED':
@@ -2083,6 +2240,12 @@ def main():
             img = img2
             result['upright']['card_tilt_deg'] = ctilt
             result['applied'] = (result.get('applied', '') + f' card levelled on its text lines ({ctilt:+.1f}°)').strip()
+        else:
+            img2, ftilt = level_on_frame(img)
+            if ftilt:
+                img = img2
+                result['upright']['card_tilt_deg'] = ftilt
+                result['applied'] = (result.get('applied', '') + f' card levelled on the straight lines of its print ({ftilt:+.2f}°)').strip()
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)

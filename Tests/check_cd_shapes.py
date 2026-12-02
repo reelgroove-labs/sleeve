@@ -148,3 +148,19 @@ assert m[(r >= 75) & (r < 80) & (ang > .2) & (ang < 1.8)].mean() > .9, m.sum()
 assert not m[(r > 90)].any()                                          # de ring zelf blijft
 
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')
+
+# ongescand stuk in een hoekuitsparing (deksel) is geen ontbrekend karton; daarbuiten telt de 1 mm2-drempel (TA IT, 2 dec)
+import numpy as _np
+_n = _np.zeros((200, 400), bool); _n[:40, :100] = True                 # uitsparing linksboven, px_mm = 10
+_g = _np.zeros((100, 200), bool); _g[:15, :45] = True                  # gat op halve resolutie, geheel in de uitsparing
+assert F.gap_in_notch(_g, _n, 10.0)
+_g2 = _g.copy(); _g2[:3, 50:200] = True                               # plus 6 x 300 px = 18 mm2 karton langs de rand
+assert not F.gap_in_notch(_g2, _n, 10.0)
+print('Ongescand stuk in een uitsparing op feiten.')
+
+# een licht kader langs de rand van een gewoon kaartje is drukwerk, geen uitsparing: zonder flapje hooguit 3 mm hoek (Feet UK, 2 dec)
+_img = _np.full((600, 600, 3), 40, _np.uint8); _img[:, :] = (40, 30, 120); _img[:100, :120] = 238   # licht vlak in de hoek, groter dan een afgeronde hoek
+_lid = _np.array([238, 128, 128], _np.float32)
+_big = F.corner_notches(_img, _lid, 10.0); _small = F.corner_notches(_img, _lid, 10.0, max_mm=3.0)
+assert _small.sum() < _big.sum() and not _small[100:, :].any(), (_big.sum(), _small.sum())
+print('Licht kader blijft staan zonder flapje.')
