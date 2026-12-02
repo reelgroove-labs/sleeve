@@ -123,4 +123,28 @@ assert m[:40, :30].all() and m[-40:, :30].all() and not m[100:500, 100:500].any(
 white = np.full((600, 600, 3), 235, np.uint8)
 assert not F.corner_notches(white, lid, 10.0).any()                      # hele kaart dekselkleur: niets weghalen
 
+# test_dark_rim_trimmed: een donker randje aan één kant van de snede (snede net niet concentrisch met de schijfrand) wordt
+# weggesneden met een iets kleinere cirkel; zonder randje verandert er niets (Places To Go, Hold Me, Together Alone IT)
+n = 1200; px = 10.0
+img = np.zeros((n, n, 4), np.uint8); img[:, :, :3] = 225
+yy, xx = np.mgrid[:n, :n]; r = np.hypot(yy - n / 2, xx - n / 2)
+img[:, :, 3] = np.where(r <= n / 2 - 1, 255, 0)
+ang = np.arctan2(yy - n / 2, xx - n / 2)
+img[(r > n / 2 - 1 - 5) & (np.abs(ang) < 1.0) & (r <= n / 2 - 1), :3] = 120      # 0,5 mm donker aan de rechterkant
+shrink = F.dark_rim_shrink(img, px)
+assert .45 <= shrink <= .7, shrink
+clean = img.copy(); clean[:, :, :3] = 225
+assert F.dark_rim_shrink(clean, px) == 0.0
+
+# test_hole_shadow: de donkere schaduw langs de wand van het spilgat (scannerdeksel, geen schijf) wordt doorzichtig,
+# de lichte stapelring erbuiten blijft (André 2 dec: alleen spilgat, maar zonder schaduw)
+n = 600; px = 10.0
+img = np.zeros((n, n, 4), np.uint8); img[:, :, :3] = 215; img[:, :, 3] = 255
+yy, xx = np.mgrid[:n, :n]; r = np.hypot(yy - n / 2, xx - n / 2); ang = np.arctan2(yy - n / 2, xx - n / 2)
+img[r < 75, 3] = 0                                                    # gat 15 mm
+img[(r >= 75) & (r < 80) & (ang > 0) & (ang < 2.0), :3] = 110          # schaduw 0,5 mm aan één kant
+m = F.hole_shadow(img, n / 2, n / 2, 75, px)
+assert m[(r >= 75) & (r < 80) & (ang > .2) & (ang < 1.8)].mean() > .9, m.sum()
+assert not m[(r > 90)].any()                                          # de ring zelf blijft
+
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')

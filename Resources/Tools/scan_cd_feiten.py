@@ -677,6 +677,76 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
     return (edge(False, L, T, B, +1), edge(True, T, L, R, +1), edge(False, R, T, B, -1), edge(True, B, L, R, -1))
 
 
+def hole_shadow(crop, cx, cy, hr, px_mm, reach_mm=1.0):
+    """Cd-kopie (André 2 dec): langs de wand van het spilgat valt schaduw van de scannerdeksel; die hoort niet bij de schijf.
+    Donkere pixels in een ring van reach_mm buiten het gat, die aan het gat vastzitten en duidelijk donkerder zijn dan het
+    plastic net daarbuiten, worden doorzichtig. Geeft een masker."""
+    h, w = crop.shape[:2]
+    yy, xx = np.mgrid[:h, :w]; r = np.hypot(yy - cy, xx - cx)
+    L = cv2.cvtColor(crop[:, :, :3], cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+    ref_zone = (r >= hr + (reach_mm + .5) * px_mm) & (r < hr + (reach_mm + 1.5) * px_mm)
+    if ref_zone.sum() < 50:
+        return np.zeros((h, w), bool)
+    ref = float(np.median(L[ref_zone]))
+    # per richting hoe diep de schaduw vanaf de gatrand reikt; over de richtingen gladgestreken (één ruisende pixel maakt
+    # geen rafel), en dan een vloeiende rand
+    G = cv2.GaussianBlur(L, (0, 0), max(1.0, .08 * px_mm))
+    n_ang = 360; depth = np.zeros(n_ang)
+    steps = np.arange(0, reach_mm * px_mm, 0.5)
+    for k in range(n_ang):
+        t = 2 * math.pi * k / n_ang
+        xs = np.clip((cx + (hr + steps) * math.cos(t)).astype(int), 0, w - 1)
+        ys = np.clip((cy + (hr + steps) * math.sin(t)).astype(int), 0, h - 1)
+        v = G[ys, xs]; m = 0
+        while m < len(v) and v[m] < ref - 25:
+            m += 1
+        depth[k] = steps[m - 1] + 0.5 if m else 0.0
+    pad = np.r_[depth[-7:], depth, depth[:7]]
+    depth = np.array([np.median(pad[k:k + 15]) for k in range(n_ang)])
+    if depth.max() <= 0:
+        return np.zeros((h, w), bool)
+    # gat + schaduw samen: een vloeiende cirkel door de buitengrens (de schaduw is een sikkel: de deksel schaduwt schuin
+    # tegen de wand van het gat), nooit kleiner dan het gat zelf
+    t = 2 * np.pi * np.arange(n_ang) / n_ang
+    px_ = cx + (hr + depth) * np.cos(t); py_ = cy + (hr + depth) * np.sin(t)
+    A = np.c_[px_, py_, np.ones(n_ang)]; D, E, Fq = np.linalg.lstsq(A, -(px_ ** 2 + py_ ** 2), rcond=None)[0]
+    fx, fy = -D / 2, -E / 2; fr = math.sqrt(max(D * D / 4 + E * E / 4 - Fq, 0))
+    if math.hypot(fx - cx, fy - cy) > reach_mm * px_mm or fr > hr + reach_mm * px_mm:
+        return np.zeros((h, w), bool)                      # geen sikkel rond het gat: niets doen
+    return (np.hypot(yy - fy, xx - fx) < fr) & (r >= hr - 1)
+
+
+def dark_rim_shrink(crop, px_mm, max_mm=0.8):
+    """Cd-kopie (André 2 dec): de donkere rand van de schijf hoort niet bij het bedrukte vlak. Per richting (144) hoe ver
+    vanaf de snede naar binnen het beeld donkerder is dan het vlak 2-3 mm binnen de snede; de breedste strook (90e
+    percentiel) is hoeveel de snede kleiner moet. Hooguit max_mm; meer is geen randje meer. Geeft mm (0.0 = niets)."""
+    h, w = crop.shape[:2]
+    L = cv2.GaussianBlur(cv2.cvtColor(crop[:, :, :3], cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32), (0, 0), 1)
+    a = crop[:, :, 3] if crop.shape[2] == 4 else np.full((h, w), 255, np.uint8)
+    cy, cx, R = h / 2, w / 2, min(h, w) / 2
+    widths = []
+    for t in np.linspace(0, 2 * np.pi, 144, endpoint=False):
+        rs = np.arange(R - 3 * px_mm, R - 1, 0.5)
+        xs = np.clip((cx + rs * np.cos(t)).astype(int), 0, w - 1); ys = np.clip((cy + rs * np.sin(t)).astype(int), 0, h - 1)
+        ok = a[ys, xs] > 200; v = L[ys, xs]
+        if ok.sum() < 10:
+            continue
+        ref = float(np.median(v[:max(4, int(2 * px_mm))]))
+        j = len(v) - 1
+        while j >= 0 and not ok[j]:                    # al doorzichtig (buiten de snede): telt niet als rand
+            j -= 1
+        k = 0
+        while j >= 0 and v[j] < ref - 18:
+            k += 1; j -= 1
+        widths.append(k * 0.5 / px_mm)
+    if not widths:
+        return 0.0
+    p90 = float(np.percentile(widths, 90))
+    if p90 < 0.1 or p90 > max_mm:
+        return 0.0
+    return round(p90 + 0.05, 2)
+
+
 def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25):
     """Cd-kopie (André 29 nov): stukken scannerdeksel die vanuit een hoek de uitgesneden kaart in steken (uitsparing aan het
     eind van een flapje, hoeken van de kruisvorm) horen niet bij de kaart. Geeft een masker (True = doorzichtig maken).
@@ -1688,6 +1758,25 @@ def main():
             crop = swap_pixels(a.pixels, full_bgr.shape, crop, shape, result,
                                disc=(locals().get('x0g'), locals().get('y0g'), locals().get('n2')) if F > 1.0 else (locals().get('x0f'), locals().get('y0f'), locals().get('n')),
                                rect=None if shape == 'disc' else (ang, T * F, B * F, L * F, Rr * F, locals().get('trimmed', (0, 0, 0, 0)) if shape != 'disc' else None))
+        if shape == 'disc' and fmt.startswith('cd') and crop.ndim == 3 and crop.shape[2] == 4 and result.get('stack_ring') == 'kept':
+            hh_, ww_ = crop.shape[:2]; pmm = px_mm * F
+            yy_, xx_ = np.mgrid[:hh_, :ww_]; inner_ = (np.hypot(yy_ - hh_ / 2, xx_ - ww_ / 2) < 12 * pmm) & (crop[:, :, 3] == 0)
+            if inner_.sum() > 10:
+                hy_, hx_ = np.nonzero(inner_); hr_ = math.sqrt(inner_.sum() / math.pi)
+                sh_ = hole_shadow(crop, float(hx_.mean()), float(hy_.mean()), hr_, pmm)
+                if sh_.any():
+                    crop[sh_, 3] = 0; crop[sh_, :3] = 255
+                    result['hole_shadow_mm2'] = round(float(sh_.sum()) / pmm ** 2, 2)
+                    print('shadow in the spindle hole made transparent:', result['hole_shadow_mm2'], 'mm2')
+        if shape == 'disc' and fmt.startswith('cd') and crop.ndim == 3 and crop.shape[2] == 4:
+            shrink = dark_rim_shrink(crop, px_mm * F)
+            if shrink:
+                hh_, ww_ = crop.shape[:2]
+                ring2 = soft_disc(min(hh_, ww_), min(hh_, ww_) / 2 - shrink * px_mm * F)
+                crop[:, :, 3] = np.minimum(crop[:, :, 3], ring2[:hh_, :ww_])
+                result['dark_rim_trimmed_mm'] = shrink
+                result['cut_diameter_mm'] = round(result.get('cut_diameter_mm', 0) - 2 * shrink, 2)
+                print('dark disc rim trimmed:', shrink, 'mm')
         if shape == 'disc' and crop.ndim == 3 and crop.shape[2] == 4:
             # Wat buiten de cirkel en in het gat doorzichtig is, bevat geen scan: geen kleur van het deksel of het vel meedragen
             # (een paars vel liet het gat en de hoeken paars zien in een programma dat transparantie niet toont).
