@@ -36,6 +36,9 @@ MAXI_INSIDE = ((124, 138), (115, 128))  # binnenkant van die kaart: vierkant + s
 COVER_MIN = 40                    # overeenkomsten met de Discogs-hoesfoto (zoals scan_vakken)
 COVER_SIZE = 0.10                 # de hoesfoto beslaat de maat van het kaartje op ±10%
 GLASS_MIN = 175                   # korte zijde (mm) groter dan elk cd-onderdeel: een scan van de hele glasplaat
+SHADOW_AB = 3.0                   # schaduw op de klep: a, b hooguit zoveel van het klepmodel (OpenCV-Lab, 8 bit)
+SHADOW_L_MIN = 100                # donkerder dan dit is drukwerk, geen schaduw op een lichte klep
+SHADOW_MIN_MM, SHADOW_MAX_MM = 0.3, 5.0
 NO_FACT = 'no fact for this part yet: choose it'
 
 
@@ -303,12 +306,58 @@ def card_box_on_glass(a, ppm, angle=None):
             return fallback
         thr = max(np.median(prof[band]) * 3.0, np.percentile(prof, 50) * 3.0, 1.5)
         return next((i for i in band if prof[i] >= thr), fallback)
-    L = edge(colp, x0 + inset, x0 - reach, -1, x0); R = edge(colp, x1 - inset, x1 + reach, 1, x1)
-    T = edge(rowp, y0 + inset, y0 - reach, -1, y0); B = edge(rowp, y1 - inset, y1 + reach, 1, y1)
+    # Feit (maxi, André 3 dec): het flapje (±36 mm van ±157) is 1-2 mm smaller dan het hoofdpaneel. Over de hele lengte
+    # gemiddeld kan die binnenste rand al sterk genoeg zijn (Hail-binnenkant: kaart 118,5 i.p.v. 120,5 mm). Per zijde in
+    # 8 stroken meten; de rand van het hoofdpaneel ligt in de meeste stroken, dus de mediaan.
+    sx = np.abs(cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3))[y0:y1 + 1]
+    sy = np.abs(cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3))[:, x0:x1 + 1]
+
+    def edge8(sob, ax, start, stop, step, fallback):
+        e_ = [edge(p_.mean(ax), start, stop, step, None) for p_ in np.array_split(sob, 8, axis=ax)]
+        e_ = [v_ for v_ in e_ if v_ is not None]
+        return int(round(float(np.median(e_)))) if e_ else edge((sob.mean(ax)), start, stop, step, fallback)
+    L = edge8(sx, 0, x0 + inset, x0 - reach, -1, x0); R = edge8(sx, 0, x1 - inset, x1 + reach, 1, x1)
+    T = edge8(sy, 1, y0 + inset, y0 - reach, -1, y0); B = edge8(sy, 1, y1 - inset, y1 + reach, 1, y1)
+    # Feit: een dik kaartje tilt de klep op; langs een zijde valt dan een schaduw op de klep (Graduated Fool promo,
+    # Girl: 1,5-3,7 mm rechts). Die schaduw heeft de kleur van de klep (a, b gelijk aan het klepmodel), is donkerder
+    # en wordt naar het papier toe steeds donkerder. Het papier begint waar die band ophoudt: de kleur wijkt af,
+    # het wordt weer lichter, of er volgt een harde sprong naar donker drukwerk. Die band is klep, geen papier.
+    rl = cv2.warpAffine(lab, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
+    rm = cv2.warpAffine(model, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
+
+    def shadow(pos, step, horiz):
+        lo, hi = (T, B) if horiz else (L, R)
+        q = (hi - lo) // 4
+        if q < 5:
+            return 0
+        k, lmin, far, first = 0, 1e9, int(SHADOW_MAX_MM * ppm), 0.0
+        while k < far:
+            i = pos + step * (k + 1)               # vanaf de buitenrand naar binnen
+            if not (0 <= i < (w if horiz else h)):
+                return 0
+            sl = (slice(lo + q, hi - q), i) if horiz else (i, slice(lo + q, hi - q))
+            px, md = np.median(rl[sl], 0), np.median(rm[sl], 0)
+            # op een smalle uitsnede trekt de schaduw het klepmodel mee (GF promo insert: model L omlaag, b +3 aan de rand):
+            # licht van de lichtste van model en klep-rand, tint van de klep-rand (de klep is overal even kleurloos)
+            mL = max(float(md[0]), float(lid[0]))
+            if (np.hypot(px[1] - lid[1], px[2] - lid[2]) > SHADOW_AB or px[0] > mL - 4
+                    or px[0] > lmin + 3 or px[0] < SHADOW_L_MIN):
+                break
+            if k == 0:
+                first = float(px[0])
+            lmin = min(lmin, px[0]); k += 1
+        # een schaduwband wordt echt donkerder; egaal grijs papier niet
+        if k and first - lmin < 10:
+            return 0
+        return k if int(SHADOW_MIN_MM * ppm) <= k < far else 0   # geen einde gevonden: geen schaduwband
+    sh = {'l': shadow(L, 1, True), 'r': shadow(R, -1, True), 't': shadow(T, 1, False), 'b': shadow(B, -1, False)}
+    L += sh['l']; R -= sh['r']; T += sh['t']; B -= sh['b']
     W, H = (R - L) / ppm, (B - T) / ppm
     Mi = cv2.invertAffineTransform(M)                 # de rechthoek terug naar de scan (niet rechtgezet)
     c = np.array([[L, T, 1], [R, T, 1], [R, B, 1], [L, B, 1]], np.float32) @ Mi.T
-    return max(W, H), min(W, H), (float(c[:, 0].min()), float(c[:, 1].min()), float(c[:, 0].max()), float(c[:, 1].max()))
+    # vierde: per zijde (l, t, r, b) de schaduwband in mm die als klep is weggelaten (op het rechtgezette beeld)
+    return (max(W, H), min(W, H), (float(c[:, 0].min()), float(c[:, 1].min()), float(c[:, 0].max()), float(c[:, 1].max())),
+            {k: round(v / ppm, 2) for k, v in sh.items()}, float(ang))   # vijfde: de hoek van het papier (graden, getRotationMatrix2D)
 
 
 def card_on_glass(a, ppm):

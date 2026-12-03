@@ -673,6 +673,21 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
             pts = np.array([edge(horizontal, pos, c0, c1, inward, True) for c0, c1 in zip(cuts[:-1], cuts[1:])], float)
             fit = np.polyfit(mids, pts, 1); resid = np.abs(pts - np.polyval(fit, mids))
             keep = resid <= max(2.0, np.median(resid) * 3)
+            if os.environ.get('SLEEVE_CARD_MM') and np.isfinite(pts).all():
+                # Feit (André 3 dec, maxi-flapje): de snede is recht, maar een flapje dat smaller is dan het hoofdpaneel
+                # ligt als een tweede, evenwijdige lijn 1-2 mm binnen de rand. Eén lijn door alle stukken staat dan scheef
+                # (Everything, Hail: ±0,5 graden). De rand is de lijn waar de meeste stukken op liggen (binnen 0,2 mm).
+                tol = max(1.0, 0.2 * reach / 3.0)        # reach = 3 mm
+                best = None
+                for p_ in range(len(pts)):
+                    for q_ in range(p_ + 1, len(pts)):
+                        b_ = (pts[q_] - pts[p_]) / (mids[q_] - mids[p_]); a_ = pts[p_] - b_ * mids[p_]
+                        inl = np.abs(pts - (a_ + b_ * mids)) <= tol
+                        sc = (int(inl.sum()), -float(np.abs(pts - (a_ + b_ * mids))[inl].sum()))
+                        if best is None or sc > best[0]:
+                            best = (sc, inl)
+                if best and best[0][0] >= 5:
+                    keep = best[1]
             if keep.sum() >= 5:
                 fit = np.polyfit(mids[keep], pts[keep], 1)
             # vertikale zijde: x = a + b*y ; horizontale zijde: y = a + b*x. Zelfde draairichting: b_h = -b_v
@@ -761,6 +776,92 @@ def dark_rim_shrink(crop, px_mm, max_mm=0.8):
     if p90 < 0.1 or p90 > max_mm:
         return 0.0
     return round(p90 + 0.05, 2)
+
+
+def lid_outline(full, L, T, R, B, px_mm, out_mm=3.0, in_mm=4.0, min_mm=0.25):
+    """Cd, scan van de hele glasplaat (André 3 dec, maxi-flapje): per lijn langs elke zijde vanuit de klep naar binnen lopen;
+    de eerste rand is de snede van het papier. De klep heeft geen randen, dus wat ervoor ligt is klep, ook wit op wit.
+    Een flapje dat smaller is dan het hoofdpaneel en de V-inkeping bij de vouw liggen zo binnen het rechte kader.
+    Geeft per zijde (t, r, b, l) een array: px (lage resolutie) die vanaf de kaderrand klep zijn, 0 waar het papier
+    tot aan het kader loopt."""
+    # zelfde vervaging in mm op elke resolutie (0,8 px bij 300 dpi): op 600 dpi geeft het raster anders valse 'snedes'
+    g = cv2.GaussianBlur(cv2.cvtColor(full[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 0.8 * max(1.0, px_mm / 11.811))
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3); gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+    H, W = g.shape
+    o, i = int(out_mm * px_mm), int(in_mm * px_mm)
+    L, T, R, B = int(round(L)), int(round(T)), int(round(R)), int(round(B))
+    if L - o < 0 or T - o < 0 or R + o >= W or B + o >= H:
+        return None                                       # geen klep rondom gemeten: niets te zeggen
+    ref_n, lo = int(1.5 * px_mm), int(min_mm * px_mm)
+    pad = max(1, int(round(0.2 * px_mm)))                 # de snede zelf (donker randje) hoort er ook niet bij
+    def walk(prof, grad):                                 # prof: grijs vanaf de klep naar binnen (grad niet meer gebruikt)
+        # feit: de klep is egaal. De eerste plek die blijvend (3 px) van de klep afwijkt is papier: lichter, donkerder of
+        # de schaduwlijn van de snede. Langs een flapje loopt de klep geleidelijk over in het papier (Hail: 247 naar 254
+        # over 1 mm, geen harde rand), daarom een afwijking van de klepwaarde en geen sterke helling.
+        ref = prof[:ref_n]; lid_v = float(np.median(ref)); tol = max(3.0, 3 * float(np.std(ref)))
+        off = np.abs(prof - lid_v) > tol
+        run3 = off[:-2] & off[1:-1] & off[2:]
+        hit = np.nonzero(run3[ref_n:])[0]
+        if not hit.size:
+            return 0                                      # geen papier binnen in_mm: niets weghalen
+        h0 = int(hit[0]) + ref_n
+        if prof[h0] < lid_v:
+            # donker: de schaduw van de snede ligt nog op de klep. Het papier begint na de donkerste plek, als het daarna
+            # binnen 1,5 mm weer duidelijk lichter wordt (Everything-flapje: klep 250, schaduwlijn 206, papier 245)
+            w_ = prof[h0:h0 + int(1.5 * px_mm)]
+            j_ = int(np.argmin(w_))
+            if w_.size and (w_[j_:] > w_[j_] + 10).any():
+                h0 += j_ + 1
+            else:
+                # donker papier: een zachte schaduw (geleidelijk, 251 naar 216 over 1,5 mm) ligt op de klep; de snede is de
+                # steilste val daarna (Everything-voorkant, flapje met zwarte druk: 216 > 121 > 78 > 21)
+                w2_ = prof[h0:h0 + int(2.0 * px_mm)]
+                d_ = np.diff(w2_[:int(np.argmin(w2_)) + 1]) if w2_.size else w2_
+                if d_.size:
+                    h0 += int(np.argmin(d_))
+        else:
+            # licht: de klep loopt in een helling op naar de snede (Everything-binnenkant, flapje: klep 247, helling tot 254,
+            # papier 251; op het hoofdpaneel legt de glasmeting het kader ook na die helling). Het papier begint waar de
+            # helling haar top bereikt; op wit papier zonder top (Hail: 247 naar 254, papier 254) is dat het begin van 254.
+            w_ = prof[h0:h0 + int(1.5 * px_mm)]
+            if w_.size:
+                h0 += int(np.argmax(w_ >= float(w_.max()) - 1))
+                # donkere druk direct na de top: de overgang (253 > 244 > 225 > 192 > 148 > 105, Everything-voorkant) is nog
+                # de snede; het papier begint na de steilste val
+                top_ = float(w_.max())
+                f0_ = prof[h0:h0 + int(1.0 * px_mm)] < top_ - 3          # einde van de top (glans kan breed zijn)
+                if f0_.any():
+                    s_ = h0 + max(0, int(np.argmax(f0_)) - 1)
+                    w3_ = prof[s_:s_ + int(0.5 * px_mm) + 2]
+                    if w3_.size > 1 and float(w3_.min()) < top_ - 30:
+                        h0 = s_ + int(np.argmin(np.diff(w3_))) + 1
+        k = h0 - o
+        return k + pad if k >= lo else 0
+    out = {}
+    out['t'] = np.array([walk(g[T - o:T + i, x], gy[T - o:T + i, x]) for x in range(L, R)])
+    out['b'] = np.array([walk(g[B + o:B - i:-1, x], -gy[B + o:B - i:-1, x]) for x in range(L, R)])
+    out['l'] = np.array([walk(g[y, L - o:L + i], gx[y, L - o:L + i]) for y in range(T, B)])
+    out['r'] = np.array([walk(g[y, R + o:R - i:-1], -gx[y, R + o:R - i:-1]) for y in range(T, B)])
+    m = max(3, int(1.0 * px_mm) | 1); c_ = max(3, int(3.0 * px_mm) | 1)
+    for k in out:
+        v = out[k].astype(np.float32)
+        if not v.size:
+            continue
+        # een losse lijn telt niet: mediaan over 1 mm. Een snede loopt door: gaten tot 3 mm langs de zijde dichten
+        # (sluiten: eerst groeien, dan krimpen). Waar dit mag (flapje, hoeken) beperkt de aanroeper tot het formaat.
+        v = np.array([np.median(v[max(0, j - m // 2):j + m // 2 + 1]) for j in range(len(v))], np.float32).reshape(1, -1)
+        v = cv2.erode(cv2.dilate(v, np.ones((1, c_), np.float32)), np.ones((1, c_), np.float32)).reshape(-1)
+        # een stuk korter dan 3 mm is geen snede van een flapje of hoek
+        pos_ = np.concatenate([[False], v > 0, [False]]).astype(np.int8)
+        for s0, e0 in zip(np.nonzero(np.diff(pos_) == 1)[0], np.nonzero(np.diff(pos_) == -1)[0]):
+            if e0 - s0 < 3.0 * px_mm:
+                v[s0:e0] = 0
+        # op een schuine snede (V-inkeping) is de marge loodrecht op de zijde smaller: de diepte langs de zijde 0,15 mm
+        # verbreden (een recht stuk verandert niet; Everything-binnenkant: grijs schaduwlijntje langs de schuine kant)
+        d_ = max(1, int(round(0.15 * px_mm)))
+        v = cv2.dilate(v.reshape(1, -1), np.ones((1, 2 * d_ + 1), np.float32)).reshape(-1)
+        out[k] = v
+    return out
 
 
 def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25, max_mm=None):
@@ -1720,13 +1821,28 @@ def main():
                     f2, a2 = rotated(angle)
                     tries[angle] = abs(precise_edges(f2, a2, *box0, 3 * px_mm, segments=True)[0])
                 return tries[angle]
-            step = 0.2
+            glass_ang = None
+            if fmt.startswith('cd') and os.environ.get('SLEEVE_CARD_MM'):
+                # Feit (André 3 dec, Everything/Hail maxi): op een scan van de hele glasplaat ligt de klep rondom het papier.
+                # De hoek van het papier volgt uit het hele silhouet (scan_cd.card_box_on_glass). De randmeting per stuk
+                # faalt op wit papier op een witte klep en op een flapje dat smaller is dan het hoofdpaneel (bleef 0,45 graden scheef).
+                import scan_cd
+                g12_ = 12.0 / px_mm
+                gl_a = scan_cd.card_box_on_glass(cv2.resize(bgr, None, fx=g12_, fy=g12_, interpolation=cv2.INTER_AREA), 12.0)
+                if gl_a and len(gl_a) > 4:
+                    glass_ang = float(gl_a[4]); ang = glass_ang
+            step = 0.2 if glass_ang is None else 0.05
             while step >= 0.0125:                     # steeds fijner rond de beste hoek
                 ang = min((ang - step, ang, ang + step), key=tilt_at)
                 if ang not in (min(tries, key=tries.get),):
                     ang = min(tries, key=tries.get)
                 step /= 2
             ang = min(tries, key=tries.get)
+            if glass_ang is not None and math.degrees(math.atan(tries[ang])) > 0.05:
+                ang = glass_ang                        # de randen zijn niet recht te meten: de hoek van het silhouet geldt
+                tilt_at(ang)
+            if glass_ang is not None:
+                result['glass_angle'] = round(glass_ang, 3)
             full, fa = rotated(ang)
             best_try = (tries[ang],)
             result['angle'] = round(ang, 3)
@@ -1782,10 +1898,18 @@ def main():
                 if gl:
                     gL, gT, gR, gB = (v / g12 for v in gl[2])
                     cw_, ch_ = (max(card_note), min(card_note)) if (gR - gL) >= (gB - gT) else (min(card_note), max(card_note))
+                    print('paper on the glass (mm):', round((gR - gL) / px_mm, 1), 'x', round((gB - gT) / px_mm, 1), 'card', card_note, 'lid shadow', gl[3] if len(gl) > 3 else None)
                     if abs((gR - gL) / px_mm - cw_) <= 1.5 and abs((gB - gT) / px_mm - ch_) <= 1.5:
                         cl, ct, cr, cb = precise_edges(full, fa, gL, gT, gR, gB, 0.6 * px_mm, candidates=True)
-                        pick = lambda cands, g, outer: (min if outer < 0 else max)([v for v in cands if abs(v - g) <= 0.6 * px_mm] or [g])
-                        L, T, Rr, B = pick(cl, gL, -1), pick(ct, gT, -1), pick(cr, gR, 1), pick(cb, gB, 1)
+                        sh_ = gl[3] if len(gl) > 3 else {}
+                        # feit (André 3 dec, GF promo insert): ligt er aan een zijde een schaduwband op de klep, dan liggen de randen
+                        # buiten de gemeten papierrand in die schaduw; daar alleen een rand op of binnen de papierrand
+                        def pick(cands, g, outer, side):
+                            ok = [v for v in cands if abs(v - g) <= 0.6 * px_mm and not (sh_.get(side, 0) > 0 and (v - g) * outer > 0)]
+                            return (min if outer < 0 else max)(ok or [g])
+                        L, T, Rr, B = pick(cl, gL, -1, 'l'), pick(ct, gT, -1, 't'), pick(cr, gR, 1, 'r'), pick(cb, gB, 1, 'b')
+                        if any(v > 0 for v in sh_.values()):
+                            result['lid_shadow_mm'] = {k: v for k, v in sh_.items() if v > 0}
                         result['outer_paper_edge'] = [round(v / px_mm, 1) for v in (gL, gT, gR - gL, gB - gT)]
                         # een zijde die de randzoeker niet zag, is nu gemeten waar het papier van de klep afwijkt: geen twijfel meer
                         if result.get('weak_sides'):
@@ -1820,6 +1944,7 @@ def main():
                 Rm = cv2.getRotationMatrix2D((Wf / 2, Hf / 2), ang, 1.0)
                 big = cv2.warpAffine(full_bgr, Rm, (Wf, Hf), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
                 crop = big[int(round(T * F)):int(round(B * F)), int(round(L * F)):int(round(Rr * F))]
+                big_rot = big                              # klepomtrek (lid_outline) meet op de volle resolutie
                 big = None
             if a.overlay:
                 m = int(5 * px_mm); ym = int((T + B) / 2); xm = int((L + Rr) / 2); z = int(15 * px_mm)
@@ -1874,6 +1999,70 @@ def main():
         if shape != 'disc' and fmt.startswith('cd') and not a.pixels:
             notch_ = corner_notches(crop, locals().get('lid_lab'), px_mm * F,
                                    max_mm=None if (fmt.startswith('cd-maxi') or NOTCH_MM) else 3.0)
+            if result.get('outer_paper_edge') and not NOTCH_MM:
+                # scan van de hele glasplaat: de klep rondom is gemeten; wat binnen het rechte kader vóór de snede ligt is klep
+                # op de volle resolutie: op rekenresolutie (12 px/mm) bleef na opschalen 0,1-0,4 mm witte klep langs het
+                # flapje en in de V-inkeping staan (Everything-voorkant, 3 dec)
+                fr_ = locals().get('big_rot')
+                if fr_ is not None:
+                    Lf_, Tf_, Rf_, Bf_, pf_ = int(round(L * F)), int(round(T * F)), int(round(Rr * F)), int(round(B * F)), px_mm * F
+                else:
+                    fr_, Lf_, Tf_, Rf_, Bf_, pf_ = full, int(round(L)), int(round(T)), int(round(Rr)), int(round(B)), px_mm
+                ins_ = lid_outline(fr_, Lf_, Tf_, Rf_, Bf_, pf_)
+                fr_ = None
+                if ins_ is not None:
+                    notch_ = np.zeros_like(notch_)            # alleen de gemeten snede telt (zie hieronder)
+                    # Feit (formaat): klep binnen het rechte kader kan alleen waar de snede van de rechthoek afwijkt. Een
+                    # maxi-kaart heeft één flapje (±36 mm) aan een korte kant, smaller dan het hoofdpaneel: op de lange zijden
+                    # tot 40 mm van een hoek. Het eind van het flapje is zelf de buitenste rand aan die kant: op de korte zijden,
+                    # en bij andere kaartjes overal, alleen een hoek (6 mm). Daarbuiten is een witte marge op een witte klep
+                    # zonder zichtbare snede geen klep (Hail-binnenkant: papier 254 op klep 250, geen lijn; Hail-voorkant: de
+                    # regels 'Website…' langs het eind van het flapje).
+                    hh0, ww0 = Bf_ - Tf_, Rf_ - Lf_
+                    ins0_ = {k_: v_.copy() for k_, v_ in ins_.items()}   # gemeten waarden, vóór de vormregels
+                    for k_, v_ in ins_.items():
+                        n_ = len(v_); long_ = n_ > (hh0 if k_ in 'tb' else ww0)
+                        z_ = int((40.0 if (fmt.startswith('cd-maxi') and long_) else 6.0) * pf_)
+                        if n_ > 2 * z_:
+                            v_[z_:n_ - z_] = 0
+                        if not (fmt.startswith('cd-maxi') and long_):
+                            # een hoek van de snede (afgerond of afgeschuind) wordt vanaf de hoek alleen smaller. Wit papier
+                            # op een witte klep zonder zichtbare snede laat de meting doorlopen tot de eerste druk (Hail-
+                            # voorkant: lijn van het kader 1,5 mm binnen de rand): verder van de hoek niet dieper dan dichterbij
+                            # de hoek zelf: index 0, of net voorbij de klepstrook van de dwarszijde die daar ligt (Hail-binnen-
+                            # kant linksonder: los blokje 15-63 px van de hoek, eronder papier)
+                            e_ = min(z_, n_ // 2)
+                            cross_ = {'t': ('l', 'r'), 'b': ('l', 'r'), 'l': ('t', 'b'), 'r': ('t', 'b')}[k_]
+                            ends_ = (int(ins0_[cross_[0]][0 if k_ in 'tl' else -1]), int(ins0_[cross_[1]][0 if k_ in 'tl' else -1])) \
+                                if k_ in 'tb' else (int(ins0_[cross_[0]][0 if k_ == 'l' else -1]), int(ins0_[cross_[1]][0 if k_ == 'l' else -1]))
+                            for seg_, p_ in ((v_[:e_], ends_[0]), (v_[n_ - e_:][::-1], ends_[1])):
+                                if seg_.size:
+                                    i0_ = min(max(0, p_), seg_.size - 1)
+                                    seg_[i0_:] = np.minimum.accumulate(seg_[i0_:])
+                    print('lid inside the frame per side (mm, 20 pieces):', {k_: [round(float(np.median(c_)) / pf_, 1) for c_ in np.array_split(v_, 20)] for k_, v_ in ins_.items()})
+                    low_ = np.zeros((hh0, ww0), np.uint8)
+                    for j_, v_ in enumerate(ins_['t'][:ww0]):
+                        low_[:int(v_), j_] = 1
+                    for j_, v_ in enumerate(ins_['b'][:ww0]):
+                        if v_ >= 1:
+                            low_[hh0 - int(v_):, j_] = 1
+                    for j_, v_ in enumerate(ins_['l'][:hh0]):
+                        low_[j_, :int(v_)] = 1
+                    for j_, v_ in enumerate(ins_['r'][:hh0]):
+                        if v_ >= 1:
+                            low_[j_, ww0 - int(v_):] = 1
+                    if low_.any():
+                        tt_ = locals().get('trimmed', (0, 0, 0, 0))
+                        if (hh0, ww0) != (int(round(B * F)) - int(round(T * F)), int(round(Rr * F)) - int(round(L * F))):
+                            low_ = cv2.resize(low_, (int(round(Rr * F)) - int(round(L * F)), int(round(B * F)) - int(round(T * F))), interpolation=cv2.INTER_NEAREST)
+                        Hc, Wc = low_.shape
+                        big_ = low_[tt_[0]:Hc - tt_[2], tt_[3]:Wc - tt_[1]] > 0
+                        if big_.shape == notch_.shape:
+                            # de snede is hier per lijn gemeten; de hoekgok van corner_notches (licht en kleurloos = klep) vervalt:
+                            # op wit papier at die blokjes uit het flapje (Everything, 3 dec)
+                            notch_ = big_
+                            result['lid_outline_mm2'] = round(float(big_.sum()) / (px_mm * F) ** 2, 1)
+                            print('lid inside the straight frame (before the cut) made transparent:', result['lid_outline_mm2'], 'mm2')
             if notch_.any():
                 crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
                 crop[notch_, 3] = 0

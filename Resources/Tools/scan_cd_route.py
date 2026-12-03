@@ -397,6 +397,15 @@ GLASS_MIN_MM = 175          # korte zijde groter dan elk cd-onderdeel: de hele g
 GLASS_MARGIN_MM = 6         # klep rond het gevonden kaartje die blijft (zoals een losse scan van het kaartje)
 
 
+def feiten_log(fe, part, crop):
+    """Alleen voor onderzoek (env SLEEVE_FEITEN_LOG = map): wat scan_cd_feiten per onderdeel mat."""
+    d = os.environ.get('SLEEVE_FEITEN_LOG')
+    if d and fe is not None and (fe.stdout or fe.stderr):
+        with open(os.path.join(d, f'{part}.txt'), 'a') as fh:
+            fh.write(f'=== {crop}\n' + (fe.stdout or '') + (fe.stderr or ''))
+    return fe
+
+
 def card_on_glass_px(rgba, dpi, ppm=5.4):
     """(x0, y0, x1, y1, lang mm, kort mm) van het kaartje op een glasscan (volle resolutie), of None.
     ppm 5,4: zoals de miniatuur van het indelen (1600 px op 297 mm); vanaf 8 px/mm is de maat stabiel op ±0,1 mm."""
@@ -406,7 +415,7 @@ def card_on_glass_px(rgba, dpi, ppm=5.4):
     r = scan_cd.card_box_on_glass(cv2.cvtColor(np.array(small), cv2.COLOR_RGB2BGR), ppm)
     if not r:
         return None
-    L, S, (x0, y0, x1, y1) = r
+    L, S, (x0, y0, x1, y1) = r[:3]
     return x0 / k, y0 / k, x1 / k, y1 / k, L, S
 
 
@@ -1934,6 +1943,7 @@ def main():
         step('finding the edges and cutting out')
     fe = subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
                         + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else []), capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
+    feiten_log(fe, feit_part, crop)
     if levelled and facts_levelled(crop):
         result['applied'] = (result.get('applied', '') + ' tone levelled across the seams').strip()
     try:
@@ -1946,7 +1956,7 @@ def main():
         b_ = facts.get('precise_mm') or facts.get('box_mm')
         if b_ and len(b_) >= 4 and maxi_inside((b_[2], b_[3])):
             os.replace(crop + '.feiten.json', crop + '.square.json')
-            subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True)
+            feiten_log(subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True), feit_part, crop)
             try:
                 f2 = json.load(open(crop + '.feiten.json'))
             except (OSError, ValueError):
@@ -1980,7 +1990,7 @@ def main():
             if sq and len(sq) >= 4:
                 os.replace(crop, crop + '.square.png'); os.replace(crop + '.feiten.json', crop + '.square.json')
                 step('measuring as a maxi-single front with a flap')
-                subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True)
+                feiten_log(subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True), feit_part, crop)
                 try:
                     f2 = json.load(open(crop + '.feiten.json'))
                 except (OSError, ValueError):
