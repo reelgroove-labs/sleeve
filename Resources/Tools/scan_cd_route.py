@@ -393,6 +393,23 @@ def print_outside(raw, facts):
     return False
 
 
+GLASS_MIN_MM = 175          # korte zijde groter dan elk cd-onderdeel: de hele glasplaat gescand
+GLASS_MARGIN_MM = 6         # klep rond het gevonden kaartje die blijft (zoals een losse scan van het kaartje)
+
+
+def card_on_glass_px(rgba, dpi, ppm=5.4):
+    """(x0, y0, x1, y1, lang mm, kort mm) van het kaartje op een glasscan (volle resolutie), of None.
+    ppm 5,4: zoals de miniatuur van het indelen (1600 px op 297 mm); vanaf 8 px/mm is de maat stabiel op ±0,1 mm."""
+    import scan_cd, numpy as np
+    k = ppm / (dpi / 25.4)
+    small = rgba.convert('RGB').resize((max(1, int(rgba.width * k)), max(1, int(rgba.height * k))))
+    r = scan_cd.card_box_on_glass(cv2.cvtColor(np.array(small), cv2.COLOR_RGB2BGR), ppm)
+    if not r:
+        return None
+    L, S, (x0, y0, x1, y1) = r
+    return x0 / k, y0 / k, x1 / k, y1 / k, L, S
+
+
 def maxi_front_encloses(sq, m, tol=2.0):
     """Feit: de flapjesrand omsluit de vierkante rand (binnen tol mm) en is minstens 20 mm langer aan één kant."""
     if not m or len(m) < 4 or not sq or len(sq) < 4:
@@ -1719,9 +1736,30 @@ def main():
         dpi0 = scan_resolution(a.scans[0], a.release_dpi)
         with Image.open(a.scans[0]) as im:
             w0, h0 = im.size
-            im.convert('RGBA').save(raw)
+            rgba = im.convert('RGBA')
+        ox = oy = 0
+        if dpi0 and min(w0, h0) / dpi0 * 25.4 > GLASS_MIN_MM and SF.SHAPES[fmt][feit_part][0] == 'rect':
+            # feit: een scan van de hele glasplaat (A4) is groter dan elk cd-onderdeel. Eerst het kaartje op het glas
+            # zoeken en de scan daartoe beperken (met marge); de rest van de klep is geen rand van het kaartje.
+            box = card_on_glass_px(rgba, dpi0)
+            if box:
+                m = GLASS_MARGIN_MM / 25.4 * dpi0
+                ox, oy = max(0, int(box[0] - m)), max(0, int(box[1] - m))
+                rgba = rgba.crop((ox, oy, min(w0, int(box[2] + m) + 1), min(h0, int(box[3] + m) + 1)))
+                fine = card_on_glass_px(rgba, dpi0, 12.0)          # op de uitsnede nog eens, fijner (±0,1 mm)
+                if fine:
+                    box = (0, 0, 0, 0) + fine[4:]
+                os.environ['SLEEVE_CARD_MM'] = f'{box[4]:.2f},{box[5]:.2f}'   # feit voor scan_cd_feiten: de maat van het papier
+                mf = SF.SHAPES['cd-maxi']['front']
+                if fmt == 'cd' and feit_part == 'insert' and mf[1][0] <= box[4] <= mf[1][1] and mf[2][0] <= box[5] <= mf[2][1]:
+                    # feit: dit papier heeft de maat van een maxi-voorkaartje met flap; de insert is er de binnenkant van
+                    fmt = 'cd-maxi-inside'
+                    result['applied'] = (result.get('applied', '') + ' the inside of a maxi-single front card (same card, same size)').strip()
+                result['applied'] = (result.get('applied', '') + f' card found on the scanner glass ({box[4]:.1f} x {box[5]:.1f} mm); '
+                                     'the rest of the lid left out').strip()
+        rgba.save(raw)
         json.dump({'scale': 1, 'dpi': dpi0 or 300.0, 'scans': [{'scan': os.path.basename(a.scans[0]),
-                   'corners': [[0, 0], [w0, 0], [w0, h0], [0, h0]]}]}, open(raw + '.scans.json', 'w'))
+                   'corners': [[-ox, -oy], [w0 - ox, -oy], [w0 - ox, h0 - oy], [-ox, h0 - oy]]}]}, open(raw + '.scans.json', 'w'))
         st = subprocess.CompletedProcess([], 0, '', '')
         if not dpi0:
             result['why'].append('the scan has no resolution (dpi) stored; 300 dpi assumed for the size facts')
@@ -2090,6 +2128,12 @@ def main():
         wm, hm = img.shape[1] / dpi * 25.4, img.shape[0] / dpi * 25.4
         (wl, wh), (hl, hh) = spec[1], spec[2]
         fits = lambda W, H: wl - 1 <= W <= wh + 1 and hl - 1 <= H <= hh + 1
+        glass_ = isinstance(facts, dict) and facts.get('outer_paper_edge') and facts.get('card_on_glass_mm')
+        if glass_:
+            # feit: het papier op het glas is gemeten en de snede volgt die rand (op de randlijnregel na): dat is de maat
+            # van dit kaartje, ook als het geen standaardmaat is (promokaartje 128 x 127: voor- en achterkant)
+            gl_, gs_ = facts['card_on_glass_mm']
+            fits = lambda W, H, f0=fits: f0(W, H) or (gl_ - 4 <= W <= gl_ + 1 and gs_ - 4 <= H <= gs_ + 1)
         if not (fits(wm, hm) or fits(hm, wm)) and not (isinstance(facts, dict) and (facts.get('loose_sheet_mm') or (fmt == 'vinyl' and feit_part == 'insert' and facts.get('already_cut')))):
             # (een los vel van zijn eigen maat, gemeten in scan_feiten, hoeft niet de standaardmaat te hebben)
             why.append(f'measured {wm:.1f} x {hm:.1f} mm, but this packaging is {wl}-{wh} x {hl}-{hh} mm: check the packaging choice')
@@ -2117,12 +2161,44 @@ def main():
             upright = json.loads(ro.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             upright = {'verdict': 'TWIJFEL'}
+        sp_ = SF.SHAPES.get(fmt, {}).get(feit_part)
+        votes_ = upright.get('known_text_per_rotation') or {}
+        if (not disc and fmt.startswith('cd') and feit_part in ('back', 'inlay') and sp_ and sp_[0] == 'rect'
+                and sp_[1][0] > sp_[2][1] and upright.get('verdict') == 'GOED' and votes_):
+            # feit: een achterkaart (en de inlay erachter) ligt: lang en laag, de ruggen links en rechts (Who's Your Momma:
+            # de rugtekst las 'rechtop' en zette de kaart staand, de tracklist erdwars). Dan de beste liggende stand.
+            base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+            if base_ is not None:
+                hh_, ww_ = base_.shape[:2]
+                lying = lambda q: (int(q) % 180 == 0) == (ww_ >= hh_)
+                if not lying(upright.get('rotate_clockwise') or 0):
+                    alt = {int(q): v for q, v in votes_.items() if lying(q) and v > 0}
+                    if alt:
+                        q_ = max(alt, key=alt.get)
+                        cv2.imwrite(up, cv2.rotate(base_, ROTATE[q_]) if ROTATE.get(q_) is not None else base_)
+                        upright = dict(upright, rotate_clockwise=q_,
+                                       read_upright=(upright.get('read_upright') or [])[:6] + ['a back card lies landscape (spines left and right)'])
+                    else:
+                        upright = dict(upright, verdict='TWIJFEL')
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         turned = cv2.imread(up, cv2.IMREAD_UNCHANGED) if os.path.exists(up) else None
         if upright.get('verdict') == 'GOED':
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
+            if not disc and feit_part == 'front' and a.discogs and fmt.startswith('cd-maxi'):
+                # feit: een maxi-voorkaart heeft een flap met eigen tekst (tracklist, barcode) die haaks op de voorkant
+                # kan staan; de tekst stemde dan op de flap (Hail, Everything: gezichten op hun kant). De Discogs-foto
+                # van deze voorkant laat zien hoe hij staat: bij een duidelijke overeenkomst (>= 40 punten) telt die.
+                base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+                got = orient_by_photos(base_, release_photos(a.discogs)) if base_ is not None else None
+                if got and int(got[0]) % 360 != int(upright.get('rotate_clockwise') or 0) % 360:
+                    q_ = int(got[0]) % 360
+                    img = cv2.rotate(base_, ROTATE[q_]) if q_ else base_
+                    check_rotation = q_
+                    result['upright'] = {'rotate_clockwise': q_, 'verdict': 'GOED',
+                                         'read_upright': [f'Discogs photo of this front ({got[1]} matching points); the flap text reads across it']}
+                    result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo of the front').strip()
         else:
             # Geen duidelijke stand: Sleeve gokt niet. Het beeld blijft zoals het uitgesneden is, behalve
             # een label dat op de titel recht gezet is (dat is gemeten, alleen niet zeker): dat zie jij

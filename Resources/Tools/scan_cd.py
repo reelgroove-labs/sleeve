@@ -34,6 +34,8 @@ SAME_CARD_MM = 8.0
 MAXI_FRONT = ((150, 172), (115, 132))   # maxi-single: voorkaartje met flapje (Together Alone IT: 166 x 128 op de scan)
 MAXI_INSIDE = ((124, 138), (115, 128))  # binnenkant van die kaart: vierkant + smalle strook (Together Alone IT: 132 x 126)
 COVER_MIN = 40                    # overeenkomsten met de Discogs-hoesfoto (zoals scan_vakken)
+COVER_SIZE = 0.10                 # de hoesfoto beslaat de maat van het kaartje op ±10%
+GLASS_MIN = 175                   # korte zijde (mm) groter dan elk cd-onderdeel: een scan van de hele glasplaat
 NO_FACT = 'no fact for this part yet: choose it'
 
 
@@ -47,6 +49,8 @@ class Scan:
     cover: int = 0                # overeenkomsten met de Discogs-hoesfoto
     tracks: int = 0               # titels van de tracklist gelezen
     sticker: bool = False         # stickervorm (scan_vakken.is_sticker)
+    cover_mm: tuple = None        # (lang, kort) mm die de Discogs-hoesfoto op deze scan beslaat
+    on_glass: bool = False        # w, h is het kaartje op de glasplaat, niet de hele scan
 
     @property
     def long(self):
@@ -78,6 +82,15 @@ class Scan:
 
 def same_card(a, b, tol=SAME_CARD_MM):
     return abs(a.long - b.long) <= tol and abs(a.short - b.short) <= tol
+
+
+def cover_fits(s):
+    """De Discogs-hoesfoto beslaat op de scan de maat van het kaartje (±10%): dan is het de voorkant.
+    Een flyer of boekjespagina met hetzelfde beeld kleiner erop beslaat minder (Who's Your Momma flyer: 99 op 121 mm)."""
+    if not s.cover_mm or not s.long:
+        return True                                   # geen maat: geen tegenbewijs
+    cl, cs = s.cover_mm
+    return abs(cl - s.long) <= COVER_SIZE * s.long and abs(cs - s.short) <= COVER_SIZE * s.short
 
 
 def _digits_equal(a, b):
@@ -142,8 +155,8 @@ def classify(scans, release):
     free = lambda: [s for s in scans if s.path not in part]
 
     # 2. front
-    front = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')),
-                key=lambda s: s.cover, default=None)
+    front = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
+                 and cover_fits(s)), key=lambda s: s.cover, default=None)
     if front:
         put(front, 'front', f'matches the Discogs cover photo ({front.cover} points)')
     else:
@@ -157,7 +170,9 @@ def classify(scans, release):
                 break
     # 3. insert: andere kant van het voorkaartje
     if front and not any(p == 'insert' for p in part.values()):
-        other = [s for s in free() if s.shape == 'square' and same_card(s, front)]
+        other = [s for s in free() if s.shape == front.shape and s.shape in ('square', 'back_card') and same_card(s, front)]
+        if len(other) > 1:                            # meer kaartjes van die maat: alleen de andere kant zonder hoesfoto erop
+            other = [s for s in other if s.cover < COVER_MIN] or other
         if other:
             put(other[0], 'insert', f'same size as the front ({other[0].long:.0f} x {other[0].short:.0f} mm): the other side of the front card')
     # 3b. maxi-single: één kaart; buiten de voorkant met flapje, binnen de credits met een smalle strook (André 29 nov)
@@ -235,6 +250,73 @@ def ocr_text(path):
     return '\n'.join(l.split('\t', 2)[-1] for l in r.stdout.splitlines())
 
 
+def card_box_on_glass(a, ppm, angle=None):
+    """(lang, kort) mm en (x0, y0, x1, y1) px van het kaartje dat op een scan van de hele glasplaat ligt, of None.
+    Deksel: een glad vlak (2e graad, per Lab-kanaal) door de dekselpixels, want de klep is niet overal even licht.
+    Inhoud: wat duidelijk van dat vlak afwijkt; hoek uit de inhoud; dan per zijde de eerste papierrand
+    (Sobel-profiel) buiten de inhoud. Wit papier op een witte klep heeft geen kleur, wel een rand."""
+    import cv2, numpy as np
+    lab = cv2.cvtColor(a, cv2.COLOR_BGR2LAB).astype(np.float32)
+    h, w = a.shape[:2]; b = max(3, int(.02 * min(h, w)))
+    ring = np.concatenate([lab[:b].reshape(-1, 3), lab[-b:].reshape(-1, 3), lab[:, :b].reshape(-1, 3), lab[:, -b:].reshape(-1, 3)])
+    lid = np.median(ring, 0)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32); xn, yn = xx / w - .5, yy / h - .5
+    A = np.stack([np.ones_like(xn), xn, yn, xn * xn, yn * yn, xn * yn], -1).reshape(-1, 6)
+    sel = (np.linalg.norm(lab - lid, axis=2) < 25).reshape(-1)
+    if sel.sum() < 1000:
+        return None
+    model = np.empty_like(lab)
+    for c in range(3):
+        v = lab[:, :, c].reshape(-1)
+        use = sel.copy()
+        for _ in range(3):
+            coef = np.linalg.lstsq(A[use][::7], v[use][::7], rcond=None)[0]
+            res = np.abs(A @ coef - v); use = sel & (res < max(3.0, np.percentile(res[use], 80)))
+        model[:, :, c] = (A @ coef).reshape(h, w)
+    obj = (np.linalg.norm(lab - model, axis=2) > 14).astype(np.uint8)
+    obj = cv2.morphologyEx(obj, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    obj[:b] = obj[-b:] = 0; obj[:, :b] = obj[:, -b:] = 0
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(obj, 8)
+    keep = [k for k in range(1, n) if st[k, 4] >= 4 * ppm * ppm]
+    if not keep:
+        return None
+    inside = np.isin(lbl, keep)
+    pts = np.column_stack(np.nonzero(inside))[:, ::-1].astype(np.float32)
+    (_, _), (rw, rh), ang = cv2.minAreaRect(pts)
+    if rw < rh:
+        ang -= 90
+    ang = ((ang + 45) % 90) - 45
+    if angle is not None:                             # beeld al rechtgezet op de papierranden: die hoek houden
+        ang = angle
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), ang, 1.0)
+    g = cv2.warpAffine(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY).astype(np.float32), M, (w, h), borderMode=cv2.BORDER_REPLICATE)
+    ys, xs = np.nonzero(cv2.warpAffine(inside.astype(np.uint8), M, (w, h)) > 0)
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    gb = cv2.GaussianBlur(g, (0, 0), 1.0)
+    colp = np.abs(cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3))[y0:y1 + 1].mean(0)
+    rowp = np.abs(cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3))[:, x0:x1 + 1].mean(1)
+    reach, inset = int(30 * ppm), -3
+
+    def edge(prof, start, stop, step, fallback):
+        band = [i for i in range(start, stop, step) if b <= i < len(prof) - b]
+        if not band:
+            return fallback
+        thr = max(np.median(prof[band]) * 3.0, np.percentile(prof, 50) * 3.0, 1.5)
+        return next((i for i in band if prof[i] >= thr), fallback)
+    L = edge(colp, x0 + inset, x0 - reach, -1, x0); R = edge(colp, x1 - inset, x1 + reach, 1, x1)
+    T = edge(rowp, y0 + inset, y0 - reach, -1, y0); B = edge(rowp, y1 - inset, y1 + reach, 1, y1)
+    W, H = (R - L) / ppm, (B - T) / ppm
+    Mi = cv2.invertAffineTransform(M)                 # de rechthoek terug naar de scan (niet rechtgezet)
+    c = np.array([[L, T, 1], [R, T, 1], [R, B, 1], [L, B, 1]], np.float32) @ Mi.T
+    return max(W, H), min(W, H), (float(c[:, 0].min()), float(c[:, 1].min()), float(c[:, 0].max()), float(c[:, 1].max()))
+
+
+def card_on_glass(a, ppm):
+    """(lang, kort) mm van het kaartje op een scan van de hele glasplaat, of None."""
+    r = card_box_on_glass(a, ppm)
+    return r[:2] if r else None
+
+
 def measure(path, work, release):
     import scan_dpi, scan_vakken as V, scan_discogs as D, cv2
     from PIL import Image
@@ -255,18 +337,31 @@ def measure(path, work, release):
             disc = 120.0
             if not dpi:
                 w, h = 120.0, 120.0
+    on_glass = False
+    if th is not None and dpi and not disc and min(w, h) > GLASS_MIN:
+        # de hele glasplaat gescand (A4, 216 x 297 mm): de maat van het kaartje dat erop ligt telt, niet die van de scan
+        card = card_on_glass(th, dpi * scale / 25.4)
+        if card:
+            w, h = card; on_glass = True
     text = ocr_text(path)
     codes = codes_in(text) | set(V.barcodes(path))
     norm = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
     low = norm(text)
     tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
-    cover = 0
+    cover, cover_mm = 0, None
     if release.get('cover') is not None and not disc:
         if th is not None:
-            found = [k for k, n, M in D.matches(th, [release['cover']]) if V.real(M)]
-            cover = max(found, default=0)
+            found = [(k, M) for k, n, M in D.matches(th, [release['cover']]) if V.real(M)]
+            if found:
+                cover, M = max(found, key=lambda f: f[0])
+                if dpi:                               # de foto terug op de scan: hoeveel mm beslaat hij
+                    import numpy as np
+                    s = float(np.hypot(M[0, 0], M[1, 0])); ppm = dpi * scale / 25.4
+                    ch, cw = release['cover'].shape[:2]
+                    cover_mm = (max(cw, ch) / s / ppm, min(cw, ch) / s / ppm)
     sticker = bool(w and max(w, h) < SMALL and V.is_sticker(path, work))
-    return Scan(path, round(w, 1), round(h, 1), disc, codes, cover, tracks, sticker)
+    return Scan(path, round(w, 1), round(h, 1), disc, codes, cover, tracks, sticker,
+                tuple(round(x, 1) for x in cover_mm) if cover_mm else None, on_glass)
 
 
 def main():
@@ -280,7 +375,8 @@ def main():
     groups = classify(measured, release)
     print(json.dumps({'groups': [{'part': p, 'files': g, 'why': r} for p, g, r in groups],
                       'why': {g[0]: r for _, g, r in groups},
-                      'measured': {m.path: [m.w, m.h, m.shape, sorted(m.codes), m.cover, m.tracks] for m in measured}},
+                      'measured': {m.path: [m.w, m.h, m.shape, sorted(m.codes), m.cover, m.tracks, m.cover_mm, m.on_glass]
+                                   for m in measured}},
                      ensure_ascii=False))
 
 
