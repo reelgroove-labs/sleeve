@@ -2025,6 +2025,26 @@ def main():
                         z_ = int((40.0 if (fmt.startswith('cd-maxi') and long_) else 6.0) * pf_)
                         if n_ > 2 * z_:
                             v_[z_:n_ - z_] = 0
+                        if fmt == 'cd-maxi' and a.part == 'front' and long_ and n_ > 2 * z_:
+                            # Feit: de snede van het smallere flapje is één rechte lijn (André 3 dec, voorbeeld Hail). Op wit
+                            # papier is die snede op de klep niet te zien (klep 248, lichte overgang 254, papier 252) en houdt
+                            # de meting te vroeg op; waar de druk tot de snede loopt (foto) is hij scherp. De rand van het
+                            # smalle deel ligt dus op de diepste rechte lijn: 75e percentiel van het middenstuk (zonder hoek
+                            # aan het eind van het flapje en zonder de V), en nergens ondieper dan dat tot aan de V.
+                            for seg_ in (v_[:z_], v_[n_ - z_:][::-1]):
+                                on_s = np.nonzero(seg_ >= 1.0 * pf_)[0]
+                                if on_s.size < 20.0 * pf_:
+                                    continue
+                                i0_s, i1_s = int(on_s[0]), int(on_s[-1])
+                                c0_s, c1_s = i0_s + int(3.0 * pf_), i1_s - int(2.0 * pf_)
+                                if c1_s - c0_s < 10.0 * pf_:
+                                    continue
+                                lv_ = float(np.percentile(seg_[c0_s:c1_s], 75))
+                                # tot waar de V begint (laatste punt op de lijn); de schuine kant van de V blijft zoals gemeten
+                                at_l = np.nonzero(seg_[:i1_s + 1] >= lv_ - 0.1 * pf_)[0]
+                                e_s = int(at_l[-1]) if at_l.size else c1_s
+                                seg_[i0_s:e_s + 1] = np.maximum(seg_[i0_s:e_s + 1], lv_)
+                                print('maxi front: narrower flap edge straight at', round(lv_ / pf_, 2), 'mm over', round((i1_s - i0_s) / pf_, 1), 'mm')
                         if not (fmt.startswith('cd-maxi') and long_):
                             # een hoek van de snede (afgerond of afgeschuind) wordt vanaf de hoek alleen smaller. Wit papier
                             # op een witte klep zonder zichtbare snede laat de meting doorlopen tot de eerste druk (Hail-
