@@ -1731,12 +1731,23 @@ def main():
     label_pick = None                                       # Sleeve Transparant: scan met het scherpste label (één keer gezocht)
     if already and not already[1].get('transparent'):
         opaque_fallback, already = already, None
+    if not already and fmt == 'cd' and feit_part == 'insert' and len(a.scans) == 1 and a.discogs:
+        # Feit (André 3 dec): een maxi-single opengeklapt op gekleurd papier. Het vrije paneel, met zijn inkepingen, is de insert.
+        import scan_cd_sheet
+        open_card = scan_cd_sheet.panel(a.scans[0], release_photos(a.discogs), scan_resolution(a.scans[0], a.release_dpi))
+        if open_card:
+            already = (open_card['img'], {'mm': open_card['mm'], 'dpi': scan_resolution(a.scans[0], a.release_dpi),
+                                          'dpi_from_size': False, 'transparent': True, 'open_card': {k: v for k, v in open_card.items() if k != 'img'}})
+            opaque_fallback = None; fmt = 'cd-maxi'
     if already:
         # Feit: dit beeld heeft al precies de maat van dit onderdeel: het is al uitgesneden.
         img0, note = already
         cv2.imwrite(crop, img0)
         json.dump({'verdict': 'GOED', 'why': [], 'dpi': note['dpi'], 'already_cut': note}, open(crop + '.feiten.json', 'w'))
         result['applied'] = f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts); not cropped again' + (' (no resolution in the file: taken from the known size)' if note.get('dpi_from_size') else '')
+        if note.get('open_card'):
+            result['applied'] = (f'opened card on coloured paper: the free panel ({note["mm"][0]} x {note["mm"][1]} mm) cut on its measured edge, '
+                                 'the front beyond the fold left out')
         st = subprocess.CompletedProcess([], 0, '', '')
     elif len(a.scans) == 1:
         # één scan: niets samen te voegen; de scan zelf is het hele beeld
@@ -2098,6 +2109,11 @@ def main():
         print(json.dumps(result)); return
     dpi = facts.get('dpi') or 300.0
     why = result['why'] + list(facts.get('why', []))
+    if facts.get('maxi_flap_cut_mm'):
+        # feit (André 3 dec, opengeklapte scans): dichtgevouwen steekt het flapje van de voorkant achter dit paneel uit; waar het
+        # paneel zelf eindigt is wit op wit niet te zien, en de snede neemt ook het smalle stuk van het paneel mee
+        why.append('the inside of a folded maxi-single: its narrow end cannot be told from the flap behind it. '
+                   'Scan the card opened, on coloured paper')
     if facts.get('message'):
         result['message'] = facts['message']
     img = cv2.imread(crop, cv2.IMREAD_UNCHANGED)

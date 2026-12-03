@@ -386,19 +386,24 @@ def measure(path, work, release):
             disc = 120.0
             if not dpi:
                 w, h = 120.0, 120.0
-    on_glass = False
+    on_glass = open_panel = False
     if th is not None and dpi and not disc and min(w, h) > GLASS_MIN:
         # de hele glasplaat gescand (A4, 216 x 297 mm): de maat van het kaartje dat erop ligt telt, niet die van de scan
-        card = card_on_glass(th, dpi * scale / 25.4)
+        import scan_cd_sheet
+        open_card = None
+        if release.get('cover') is not None and scan_cd_sheet.sheet_colour(th) is not None:
+            # opengeklapte kaart op gekleurd papier: het vrije paneel telt, niet de voorkant die eraan vastzit
+            open_card = scan_cd_sheet.panel(path, [release['cover']], dpi)
+        card = open_card['mm'] if open_card else card_on_glass(th, dpi * scale / 25.4)
         if card:
-            w, h = card; on_glass = True
+            w, h = card; on_glass = True; open_panel = open_card is not None
     text = ocr_text(path)
     codes = codes_in(text) | set(V.barcodes(path))
     norm = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
     low = norm(text)
     tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
     cover, cover_mm = 0, None
-    if release.get('cover') is not None and not disc:
+    if release.get('cover') is not None and not disc and not open_panel:
         if th is not None:
             found = [(k, M) for k, n, M in D.matches(th, [release['cover']]) if V.real(M)]
             if found:
