@@ -153,6 +153,49 @@ def outline(lab, ct, bg, fa, fb):
     return np.vstack(out), [round(s_[7], 2) for s_ in sides], sides
 
 
+def print_tilt(img, alpha, pm):
+    """Hoeveel graden (tegen de klok) het drukwerk nog moet draaien om waterpas te staan; 0.0 als dat niet zeker is.
+    Feit: op een waterpas beeld vallen tekstregels in rijen en letterstokken in kolommen samen. Beide moeten dezelfde hoek
+    geven. (Everything: de kaart is niet haaks gesneden; rechtgezet op de zijkanten stond de tekst 0,2 graad scheef.)"""
+    g = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32); k = int(2.5 * pm)
+    g = np.abs(g - cv2.GaussianBlur(g, (0, 0), .6 * pm)) * cv2.erode((alpha > 250).astype(np.uint8), np.ones((k, k), np.uint8))
+    h, w = g.shape; c = (w / 2, h / 2)
+    def sharp(t, ax):
+        return float((np.diff(cv2.warpAffine(g, cv2.getRotationMatrix2D(c, float(t), 1), (w, h)).sum(ax)) ** 2).sum())
+    best = []
+    for ax in (0, 1):
+        ts = np.arange(-.8, .801, .1); v = [sharp(t, ax) for t in ts]; i = int(np.argmax(v))
+        if i in (0, len(ts) - 1) or v[i] < 1.5 * np.median(v):
+            return 0.0
+        best.append(float(max(np.arange(ts[i] - .1, ts[i] + .101, .02), key=lambda t: sharp(t, ax))))
+    return round(sum(best) / 2, 3) if abs(best[0] - best[1]) <= .12 else 0.0
+
+
+def paper_in_dents(out, al, bg, pm, fold):
+    """Een deukje in de rand: daar ligt het gekleurde papier binnen de rechte lijn. Papierkleur die aan de buitenkant vastzit
+    (hooguit 0,5 mm diep) wordt doorzichtig. De kaart zelf is de kleur 0,6-1,2 mm naar binnen; hoe onrustiger die is (raster),
+    hoe duidelijker de papierkleur moet zijn. Langs de vouw (lijn door twee punten) ligt geen papier."""
+    inside = cv2.distanceTransform(np.pad((al > 0).astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    lab = cv2.GaussianBlur(cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32), (0, 0), 1.0)
+    core = ((inside >= .6 * pm) & (inside < 1.2 * pm)).astype(np.float32); kz = (int(3 * pm), int(3 * pm))
+    n = np.maximum(cv2.blur(core, kz), 1e-4); mean = lambda z: cv2.blur(z * core, kz) / n
+    card = np.dstack([mean(lab[:, :, i]) for i in (1, 2)]); full = bg[1:] - card
+    tint = ((lab[:, :, 1:] - card) * full).sum(2) / np.maximum((full ** 2).sum(2), 1)      # 0 = kaart, 1 = papier; schaduw telt niet
+    need = np.clip(5 * np.sqrt(np.maximum(mean(tint ** 2), 0)), .15, .8)
+    (x0, y0), (x1, y1) = fold; yy, xx = np.mgrid[:al.shape[0], :al.shape[1]]
+    far = np.abs((x1 - x0) * (yy - y0) - (y1 - y0) * (xx - x0)) / np.hypot(x1 - x0, y1 - y0) > pm
+    cl = mean(lab[:, :, 0]); sure = np.abs(lab[:, :, 0] - cl) > 12      # alleen een zweem, even licht als het karton, is geen papier
+    tint = ((inside > 0) & (inside < .5 * pm) & (tint > need) & far).astype(np.uint8)
+    # een echt deukje is minstens 3 px diep over een stuk van 12 px; daarbuiten blijft de rand een rechte lijn
+    k, l, st, _ = cv2.connectedComponentsWithStats((tint & sure & (inside >= 3)).astype(np.uint8))
+    core = np.isin(l, [i for i in range(1, k) if max(st[i, 2], st[i, 3]) >= 12]).astype(np.uint8)
+    take = (tint > 0) & (cv2.dilate(core, np.ones((31, 31), np.uint8)) > 0)
+    k, l = cv2.connectedComponents(take.astype(np.uint8), connectivity=4)
+    take &= np.isin(l, np.unique(l[take & (inside < 1.5)]))        # alleen wat aan de buitenkant vastzit
+    al = al.copy(); al[take] = 0
+    return al, int(take.sum())
+
+
 def panel(path, photos, dpi):
     """{'img': BGRA rechtgezet, 'mm': (lang, kort)} van het vrije paneel van een opengeklapte kaart, of None."""
     if not dpi or not photos:
@@ -210,18 +253,25 @@ def panel(path, photos, dpi):
     # rechtzetten op de twee lange zijden naast de vouw
     up = sorted((s_ for s_ in sides if abs(s_[3][1]) > .9), key=lambda s_: -s_[6])[:2]
     ang = float(np.mean([np.degrees(np.arctan(s_[3][0] / s_[3][1])) for s_ in up]))
-    M = cv2.getRotationMatrix2D((W / 2, H / 2), -ang, 1.0)
-    P = poly @ M[:, :2].T + M[:, 2]
-    x_, y_ = np.floor(P.min(0)) - 2; X_, Y_ = np.ceil(P.max(0)) + 2
-    M[:, 2] -= (x_, y_); P = P - (x_, y_); w, h = int(X_ - x_), int(Y_ - y_)
+    def place(deg):
+        M = cv2.getRotationMatrix2D((W / 2, H / 2), deg, 1.0); P = poly @ M[:, :2].T + M[:, 2]
+        x_, y_ = np.floor(P.min(0)) - 2; X_, Y_ = np.ceil(P.max(0)) + 2
+        M[:, 2] -= (x_, y_)
+        return M, P - (x_, y_), int(X_ - x_), int(Y_ - y_)
+    M, P, w, h = place(-ang)
+    al = np.zeros((h, w), np.uint8); cv2.fillPoly(al, [np.round(P).astype(np.int32)], 255)
+    tilt = print_tilt(cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), al, pm)
+    M, P, w, h = place(-ang + tilt)
     out = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     al = np.zeros((h * 4, w * 4), np.uint8); cv2.fillPoly(al, [np.round((P * 4 + 2)).astype(np.int32)], 255)
     al = cv2.erode(al, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))       # 1 px naar binnen: geen kleur van het papier mee
     al = cv2.resize(al, (w, h), interpolation=cv2.INTER_AREA)
     al = np.where(al >= 128, 255, 0).astype(np.uint8)
+    al, dents = paper_in_dents(out, al, bg, pm, [M @ (x, a * x + b, 1.0) for x in (0.0, float(W))])
     ys, xs = np.nonzero(al)
     out = np.dstack([out, al])[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     mm = sorted((out.shape[0] / pm, out.shape[1] / pm), reverse=True)
     if not (LEAF_MM[0][0] <= mm[0] <= LEAF_MM[0][1] and LEAF_MM[1][0] <= mm[1] <= LEAF_MM[1][1]):
         return None
-    return {'img': out, 'mm': [round(v, 1) for v in mm], 'side_fit_px': dev, 'fold_fit_px': round(res, 2), 'deskew_deg': round(ang, 2)}
+    return {'img': out, 'mm': [round(v, 1) for v in mm], 'side_fit_px': dev, 'fold_fit_px': round(res, 2), 'deskew_deg': round(ang, 2),
+            'print_tilt_deg': tilt, 'paper_in_dents_px': dents}

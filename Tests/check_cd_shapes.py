@@ -123,7 +123,7 @@ assert m[:40, :30].all() and m[-40:, :30].all() and not m[100:500, 100:500].any(
 white = np.full((600, 600, 3), 235, np.uint8)
 assert not F.corner_notches(white, lid, 10.0).any()                      # hele kaart dekselkleur: niets weghalen
 
-# test_dark_rim_trimmed: een donker randje aan één kant van de snede (snede net niet concentrisch met de schijfrand) wordt
+# test_rim_trimmed: een donker of licht randje aan één kant van de snede (snede net niet concentrisch met de schijfrand) wordt
 # weggesneden met een iets kleinere cirkel; zonder randje verandert er niets (Places To Go, Hold Me, Together Alone IT)
 n = 1200; px = 10.0
 img = np.zeros((n, n, 4), np.uint8); img[:, :, :3] = 225
@@ -131,21 +131,22 @@ yy, xx = np.mgrid[:n, :n]; r = np.hypot(yy - n / 2, xx - n / 2)
 img[:, :, 3] = np.where(r <= n / 2 - 1, 255, 0)
 ang = np.arctan2(yy - n / 2, xx - n / 2)
 img[(r > n / 2 - 1 - 5) & (np.abs(ang) < 1.0) & (r <= n / 2 - 1), :3] = 120      # 0,5 mm donker aan de rechterkant
-shrink = F.dark_rim_shrink(img, px)
+shrink = F.rim_shrink(img, px)
 assert .45 <= shrink <= .7, shrink
+light = img.copy(); light[:, :, :3] = 340 - light[:, :, :3].astype(int)
+assert .45 <= F.rim_shrink(light, px) <= .7
 clean = img.copy(); clean[:, :, :3] = 225
-assert F.dark_rim_shrink(clean, px) == 0.0
+assert F.rim_shrink(clean, px) == 0.0
 
-# test_hole_shadow: de donkere schaduw langs de wand van het spilgat (scannerdeksel, geen schijf) wordt doorzichtig,
-# de lichte stapelring erbuiten blijft (André 2 dec: alleen spilgat, maar zonder schaduw)
-n = 600; px = 10.0
-img = np.zeros((n, n, 4), np.uint8); img[:, :, :3] = 215; img[:, :, 3] = 255
-yy, xx = np.mgrid[:n, :n]; r = np.hypot(yy - n / 2, xx - n / 2); ang = np.arctan2(yy - n / 2, xx - n / 2)
-img[r < 75, 3] = 0                                                    # gat 15 mm
-img[(r >= 75) & (r < 80) & (ang > 0) & (ang < 2.0), :3] = 110          # schaduw 0,5 mm aan één kant
-m = F.hole_shadow(img, n / 2, n / 2, 75, px)
-assert m[(r >= 75) & (r < 80) & (ang > .2) & (ang < 1.8)].mean() > .9, m.sum()
-assert not m[(r > 90)].any()                                          # de ring zelf blijft
+# test_spindle_wall: de lamp van de scanner legt onderin het spilgat een zachte schaduw; het midden komt van de scherpe
+# gatwand, niet van die schaduw (3 dec: 16 cd's, anders 0,7 mm te hoog)
+import cv2
+px = 24.0; n = 1000; yy, xx = np.mgrid[:n, :n]
+r = np.hypot(yy - n / 2, xx - n / 2); r2 = np.hypot(yy - n / 2 + 17, xx - n / 2)      # schaduwrand 0,7 mm hoger
+img = np.full((n, n), 215, np.float32); img[(r < 180) & (r2 >= 180)] = 120
+img = cv2.GaussianBlur(img, (0, 0), 14); img[np.abs(r - 180) < 1.5] = 60
+x, y, seen = F.spindle_wall(np.dstack([img.astype(np.uint8)] * 3), n / 2, n / 2 - 17, 180, px)
+assert abs(x - n / 2) < 4 and abs(y - n / 2) < 4 and seen > .8, (x, y, seen)
 
 print('Cd-vormen: kruisvorm super jewel, digisleeve, booklet/extra, cd-namen in de brug, psd als kopie.')
 
@@ -165,11 +166,10 @@ _big = F.corner_notches(_img, _lid, 10.0); _small = F.corner_notches(_img, _lid,
 assert _small.sum() < _big.sum() and not _small[100:, :].any(), (_big.sum(), _small.sum())
 print('Licht kader blijft staan zonder flapje.')
 
-# donkere band langs een al doorzichtig gat (wit, alpha 0) wordt gevonden (André 2 dec: stapelrand te donker)
-_n = 400; _px = 10.0; _yy, _xx = _np.mgrid[:_n, :_n]; _rr = _np.hypot(_yy - 200, _xx - 200)
-_c = _np.full((_n, _n, 4), 255, _np.uint8); _c[..., :3] = 225
-_c[_rr < 75] = (255, 255, 255, 0)                                       # gat: doorzichtig wit
-_c[(_rr >= 75) & (_rr < 77), :3] = 190                                  # 0,2 mm donkere band
-_m = F.hole_shadow(_c, 200, 200, 75, _px)
-assert _m[(_rr >= 75.5) & (_rr < 76.5)].mean() > .9 and not _m[_rr > 80].any(), _m.sum()
-print('Donkere band langs het gat op feiten.')
+# het spilgat wordt buiten de geronde wand uitgesneden, en verder als daar bramen buiten steken (André 2 dec: stapelrand te donker)
+_n = 800; _px = 24.0; _yy, _xx = _np.mgrid[:_n, :_n]; _rr = _np.hypot(_yy - 400, _xx - 400)
+_c = _np.full((_n, _n, 3), 225, _np.uint8)
+assert abs(F.hole_cut_radius(_c, 400, 400, 180, _px) - 180 - .5 * _px) < 1
+_c[_np.abs(_rr - 180 - .7 * _px) < 1.5] = 60                             # braam op 0,7 mm buiten de norm
+assert .7 * _px < F.hole_cut_radius(_c, 400, 400, 180, _px) - 180 <= .9 * _px + .01
+print('Spilgat buiten de wand en de bramen uitgesneden.')

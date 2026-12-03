@@ -2388,6 +2388,10 @@ def main():
                 img = img2
                 result['upright']['card_tilt_deg'] = ftilt
                 result['applied'] = (result.get('applied', '') + f' card levelled on the straight lines of its print ({ftilt:+.2f}°)').strip()
+    if disc and isinstance(facts, dict) and facts.get('turn_margin_px') and img is not None:
+        m_ = int(facts['turn_margin_px'])                  # de marge van het rechtzetten weer weg (scan_cd_feiten.turn_margin)
+        img = np.ascontiguousarray(img[m_:img.shape[0] - m_, m_:img.shape[1] - m_])
+        img[img[:, :, 3] == 0, :3] = 255                   # doorzichtig = geen scan
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)
