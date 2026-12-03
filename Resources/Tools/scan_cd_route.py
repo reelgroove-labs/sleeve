@@ -2339,6 +2339,37 @@ def main():
             img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
             result['applied'] = (result.get('applied', '') + f' label levelled on two print marks confirmed by parallel artwork edges ({tilt:+.1f}°)').strip()
             result.setdefault('upright', {})['text_tilt_deg'] = tilt
+    # Moeilijk leesbare tekst (André 3 dec: 'het nummer is leesbaar, dus rechtop'; 'kan hij niet inzoomen?'): alleen als de stand
+    # nog niet vaststaat. Kaart: een nummer van deze release tussen drukwerklijnen. Cd: artiest en titel in een boog.
+    if (fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
+            and any(w_.startswith('which way is up: no text') for w_ in why)):
+        import scan_cd_lezen
+        flat_ = img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        try:
+            rel_ = release_data(a.discogs) or {}
+            if disc:
+                got = scan_cd_lezen.arc_turn(flat_, [re.sub(r'\s*\(\d+\)$', '', x['name']) for x in rel_.get('artists', [])] + [rel_.get('title') or ''])
+            else:
+                got = scan_cd_lezen.number_turn(flat_, [i.get('value', '') for i in rel_.get('identifiers', []) if i.get('type') == 'Barcode']
+                                                + [l.get('catno') or '' for l in rel_.get('labels', [])])
+        except Exception as e:                             # lezen mislukt: de twijfel blijft gewoon staan
+            got = None; print(f'difficult text: {e}', file=sys.stderr, flush=True)
+        if got:
+            deg_ = float(got[0]); q_ = int(round(deg_ / 90.0) * 90) % 360
+            if not disc or abs((deg_ - q_ + 180) % 360 - 180) <= 3:     # de cd is al waterpas gezet: alleen de kwartslag
+                img = cv2.rotate(img, ROTATE[q_]) if q_ else img
+                deg_ = q_
+            else:
+                hh, ww = img.shape[:2]
+                img = cv2.warpAffine(img, cv2.getRotationMatrix2D((ww / 2, hh / 2), -deg_, 1.0), (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+            read_ = got[1] if isinstance(got[1], list) else [got[1]]
+            why[:] = [w_ for w_ in why if not w_.startswith('which way is up')]
+            result['upright'] = dict(result.get('upright') or {}, rotate_clockwise=deg_, verdict='GOED', read_upright=read_)
+            result['applied'] = (result.get('applied', '') + (' upright from the artist and title printed in an arc' if disc
+                                 else f' upright from the release number {read_[0]}')).strip()
     # cd-kopie - kaart waterpas op haar tekstregels (André 2 dec: inserts 0,4 graden scheef)
     if not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
             (result.get('upright') or {}).get('verdict') == 'GOED':

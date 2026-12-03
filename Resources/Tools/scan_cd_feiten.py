@@ -520,6 +520,33 @@ def flat_start(bgr, alpha, X, Y, r_outer, px_mm, n=144, reach_mm=5.0, max_mm=2.5
     return d if d <= max_mm else None
 
 
+def print_edge_circle(bgr, X, Y, r, px_mm):
+    """Cd: de cirkel waarop de lichte opdruk eindigt: (x, y, straal, deel van de richtingen op de cirkel) of None.
+    Per richting van binnen naar buiten de eerste blijvende val in helderheid; ringtekst valt weg in de tweede ronde."""
+    g = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), .05 * px_mm)
+    th = np.radians(np.arange(0, 360, 1.0)); r0, reach = r, 1.6
+    for k in range(4):
+        rad = np.arange(r0 - reach * px_mm, r0 + reach * px_mm, .5)
+        mx = (X + np.outer(np.cos(th), rad)).astype(np.float32); my = (Y + np.outer(np.sin(th), rad)).astype(np.float32)
+        p = cv2.remap(g, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        base = np.percentile(p[:, :len(rad) // 3], 80, axis=1)
+        if np.median(base) < 150:
+            return None                                    # donkere opdruk: geen verschil met de donkere rand
+        low = (p < base[:, None] - 40).astype(np.float32); n = max(3, int(.2 * px_mm / .5))
+        run = np.stack([np.convolve(v, np.ones(n), 'valid') for v in low]) >= n - .5
+        ok = run.any(1); e = rad[np.argmax(run, 1)]
+        if ok.mean() < .9:
+            return None
+        Q = np.c_[X + e * np.cos(th), Y + e * np.sin(th)][ok]; use = np.ones(len(Q), bool)
+        for _ in range(12):
+            s = np.linalg.lstsq(np.c_[2 * Q[use], np.ones(use.sum())], (Q[use] ** 2).sum(1), rcond=None)[0]
+            R = math.sqrt(s[2] + s[0] ** 2 + s[1] ** 2); d = np.abs(np.hypot(Q[:, 0] - s[0], Q[:, 1] - s[1]) - R)
+            use = d <= max(.08 * px_mm, 2.5 * np.median(d[use]))
+        X, Y, r0, reach = float(s[0]), float(s[1]), R, (.9 if k == 0 else .6)
+    share = float((d <= .2 * px_mm).sum() / len(th))
+    return (X, Y, r0, share) if share >= .85 and 114 <= 2 * r0 / px_mm <= 120.5 else None
+
+
 def find_hole(img, r, reach):
     """Het middengat: de cirkel met de straal van het gat (feit) binnen 'reach' van
     het midden van de plaat waarvan de omtrek het best op een rand ligt.
@@ -1613,6 +1640,17 @@ def main():
                                 X, Y, rr = ncx, ncy, nr - CD_PRINT_PAD_MM * px_mm
                                 result['print_edge_followed_mm'] = round(float(np.median(ext)), 2)
                                 off = []                                    # de snede volgt nu het drukwerk: de richtingen die van de eerste cirkel afweken zijn opgelost
+                meas_ = sum(d is not None for d in dev)
+                if meas_ and len(off) > (1 - ON_CIRCLE) * meas_ and not a.cut_circle:
+                    # Feit: de buitenrand is niet rond te meten (doorzichtige rand en schaduw op de klep, Who's Your Momma: het midden
+                    # lag 0,56 mm ernaast). De lichte opdruk eindigt wel rondom op één cirkel; die telt dan.
+                    pe_ = print_edge_circle(bgr, X, Y, rr, px_mm)
+                    if pe_:
+                        print(f'cd print edge instead of the outer edge: centre moved {math.hypot(pe_[0] - X, pe_[1] - Y) / px_mm:.2f} mm, '
+                              f'diameter {2 * pe_[2] / px_mm:.2f} mm, {pe_[3] * 100:.0f}% of the directions on that circle')
+                        X, Y, rr = pe_[0], pe_[1], pe_[2] - RIM_CUT_MM * px_mm
+                        result['print_edge_circle_mm'] = round(2 * pe_[2] / px_mm, 2)
+                        off = []
             if not fmt.startswith('cd'):
                 # de rand loopt soms verder door dan de eerste sprong: kleur van de achtergrond in de rand,
                 # of een geleidelijk verloop van schaduw of glans naar het vlakke vinyl
@@ -1767,7 +1805,7 @@ def main():
                 # Feit: een cd is concentrisch. Is de schijfrand in elke richting rond gemeten (print_off_hole_mm) en ligt het
                 # gemeten gat er toch naast, dan trok een schaduw aan de gatrand de meting weg (Together Alone EMI, Graduated Fool:
                 # 1,08 mm, beide naar rechtsboven, het licht van de scanner): het gat zit in het midden van de schijf.
-                if result.get('print_off_hole_mm'):
+                if result.get('print_off_hole_mm') or result.get('print_edge_circle_mm'):
                     hcx = hcy = n / 2
                 elif not result.get('recentred_on_hole_mm') and hcov >= SEEN and math.hypot(hx - n / 2, hy - n / 2) <= 1.2 * px_mm:
                     hcx, hcy = float(hx), float(hy)
