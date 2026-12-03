@@ -2039,6 +2039,12 @@ def main():
                                 if seg_.size:
                                     i0_ = min(max(0, p_), seg_.size - 1)
                                     seg_[i0_:] = np.minimum.accumulate(seg_[i0_:])
+                                    # een afgeronde of afgeschuinde hoek is ongeveer even lang als diep; een lange ondiepe
+                                    # strook is geen hoek (Hail-voorkant linksboven: 0,5 mm diep over 4,5 mm, op de ruwe
+                                    # scan ligt daar papier tot aan de rand)
+                                    d_ = float(seg_[i0_]); run_ = int(np.argmax(seg_[i0_:] <= 0)) if (seg_[i0_:] <= 0).any() else seg_.size - i0_
+                                    if d_ > 0 and run_ > 3 * d_ + 0.5 * pf_:
+                                        seg_[i0_:] = 0
                     print('lid inside the frame per side (mm, 20 pieces):', {k_: [round(float(np.median(c_)) / pf_, 1) for c_ in np.array_split(v_, 20)] for k_, v_ in ins_.items()})
                     low_ = np.zeros((hh0, ww0), np.uint8)
                     for j_, v_ in enumerate(ins_['t'][:ww0]):
@@ -2062,6 +2068,40 @@ def main():
                             # op wit papier at die blokjes uit het flapje (Everything, 3 dec)
                             notch_ = big_
                             result['lid_outline_mm2'] = round(float(big_.sum()) / (px_mm * F) ** 2, 1)
+                            if fmt == 'cd-maxi-inside':
+                                # waar wordt het papier smaller? Op beide lange zijden aan hetzelfde eind, 25-45 mm (flapje)
+                                lk_ = ('t', 'b') if ww0 > hh0 else ('l', 'r'); nl_ = max(ww0, hh0); zl_ = int(40.0 * pf_)
+                                ends_f = []
+                                for kk_ in lk_:
+                                    # flapje: minstens 20 mm lang en minstens 1 mm smaller (feit: 1-3 mm); een randje van
+                                    # 0,8 mm langs het hoofdpaneel (donker snederandje, wordt bijgesneden) telt niet
+                                    v_k = ins_[kk_][:nl_]; on_ = v_k >= 1.0 * pf_
+                                    # het eind van de V meten op de gemeten rand (vóór de zoneregel, die de klep na 40 mm op nul zet):
+                                    # de V houdt op waar de rand het niveau van het hoofdpaneel haalt (mediaan van het midden)
+                                    r_k = ins0_[kk_][:nl_].astype(np.float32); lvl_ = float(np.median(r_k[zl_:nl_ - zl_])) + 0.1 * pf_
+                                    head_, tail_ = int(on_[:zl_].sum()), int(on_[nl_ - zl_:].sum())
+                                    print('maxi inside: side', kk_, 'flap-deep lid along the first/last 40 mm:', round(head_ / pf_, 1), round(tail_ / pf_, 1), 'mm')
+                                    if max(head_, tail_) < 20.0 * pf_:
+                                        ends_f.append(None); continue
+                                    if head_ > tail_:
+                                        j_ = int(np.nonzero(on_[:zl_])[0].max())
+                                        while j_ + 1 < nl_ and r_k[j_ + 1] > lvl_:   # de schuine kant van de V hoort erbij
+                                            j_ += 1
+                                        ends_f.append(('a', j_ + 1))
+                                    else:
+                                        j_ = nl_ - zl_ + int(np.nonzero(on_[nl_ - zl_:])[0].min())
+                                        while j_ - 1 >= 0 and r_k[j_ - 1] > lvl_:
+                                            j_ -= 1
+                                        ends_f.append(('e', j_))
+                                if all(ends_f) and ends_f[0][0] == ends_f[1][0]:
+                                    at_f = max(e[1] for e in ends_f) if ends_f[0][0] == 'a' else min(e[1] for e in ends_f)
+                                    fl_ = at_f if ends_f[0][0] == 'a' else nl_ - at_f
+                                    print('maxi inside: narrower flap measured', round(fl_ / pf_, 1), 'mm from the', 'start' if ends_f[0][0] == 'a' else 'end')
+                                    if 25.0 * pf_ <= fl_ <= 45.0 * pf_:
+                                        ax_f = 1 if ww0 > hh0 else 0
+                                        flap_cut_ = (ax_f, at_f - (tt_[3] if ax_f == 1 else tt_[0]), ends_f[0][0] == 'a', fl_)
+                                else:
+                                    print('maxi inside: no flap on both long sides at the same end:', ends_f)
                             print('lid inside the straight frame (before the cut) made transparent:', result['lid_outline_mm2'], 'mm2')
             if notch_.any():
                 crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
@@ -2078,6 +2118,22 @@ def main():
                         if not result['why'] and MISSING.get('verdict') in ('GOED', 'TWIJFEL'):
                             result['verdict'] = MISSING['verdict']; result.pop('message', None)
                         print('unscanned piece lies in a corner notch (lid), not card:', result['gap_in_notch_mm2'], 'mm2')
+        cut_ = locals().get('flap_cut_')
+        if cut_ and fmt == 'cd-maxi-inside' and not a.pixels:
+            # Feit (André 3 dec): de binnenkant van een maxi-kaart is het vierkante hoofdpaneel. Het smallere flapje is aan
+            # deze kant de witte achterkant van de tracklist van de voorkant; dat hoort niet bij de binnenkant. Afsnijden
+            # waar het papier smaller wordt (begin van de V-inkeping op beide lange zijden).
+            ax_, at_, after_ = cut_[:3]                          # as 0 = rijen (y), 1 = kolommen (x); after_: flapje vooraan
+            sl_ = [slice(None), slice(None)]
+            sl_[ax_] = slice(at_, None) if after_ else slice(None, at_)
+            crop = crop[tuple(sl_)]
+            if after_ and 'raw_to_crop_px' in result:
+                g_ = np.array(result['raw_to_crop_px']); g_[0 if ax_ == 1 else 1, 2] -= at_
+                result['raw_to_crop_px'] = g_.tolist()
+            result['maxi_flap_cut_mm'] = round(float(cut_[3]) / (px_mm * F), 1)
+            result['applied'] = (result.get('applied', '') + f' the narrower flap ({result["maxi_flap_cut_mm"]} mm, the back of the '
+                                 'front tracklist) cut off: the inside is the square main panel').strip()
+            print('maxi inside: flap cut off at the notch,', result['maxi_flap_cut_mm'], 'mm')
         if a.pixels:
             crop = swap_pixels(a.pixels, full_bgr.shape, crop, shape, result,
                                disc=(locals().get('x0g'), locals().get('y0g'), locals().get('n2')) if F > 1.0 else (locals().get('x0f'), locals().get('y0f'), locals().get('n')),

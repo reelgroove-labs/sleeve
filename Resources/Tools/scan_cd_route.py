@@ -2143,7 +2143,10 @@ def main():
             # feit: het papier op het glas is gemeten en de snede volgt die rand (op de randlijnregel na): dat is de maat
             # van dit kaartje, ook als het geen standaardmaat is (promokaartje 128 x 127: voor- en achterkant)
             gl_, gs_ = facts['card_on_glass_mm']
-            fits = lambda W, H, f0=fits: f0(W, H) or (gl_ - 4 <= W <= gl_ + 1 and gs_ - 4 <= H <= gs_ + 1)
+            if facts.get('maxi_flap_cut_mm'):
+                # feit (André 3 dec): de binnenkant van een maxi-kaart is het hoofdpaneel; het smallere flapje is eraf gesneden
+                gl_, gs_ = sorted((gl_ - float(facts['maxi_flap_cut_mm']), gs_), reverse=True)
+            fits =lambda W, H, f0=fits: f0(W, H) or (gl_ - 4 <= W <= gl_ + 1 and gs_ - 4 <= H <= gs_ + 1)
         if not (fits(wm, hm) or fits(hm, wm)) and not (isinstance(facts, dict) and (facts.get('loose_sheet_mm') or (fmt == 'vinyl' and feit_part == 'insert' and facts.get('already_cut')))):
             # (een los vel van zijn eigen maat, gemeten in scan_feiten, hoeft niet de standaardmaat te hebben)
             why.append(f'measured {wm:.1f} x {hm:.1f} mm, but this packaging is {wl}-{wh} x {hl}-{hh} mm: check the packaging choice')
