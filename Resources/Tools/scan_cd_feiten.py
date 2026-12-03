@@ -2044,6 +2044,9 @@ def main():
                                 at_l = np.nonzero(seg_[:i1_s + 1] >= lv_ - 0.1 * pf_)[0]
                                 e_s = int(at_l[-1]) if at_l.size else c1_s
                                 seg_[i0_s:e_s + 1] = np.maximum(seg_[i0_s:e_s + 1], lv_)
+                                # één rechte lijn: tussen de hoek aan het eind van het flapje en de V precies op de lijn
+                                # (geen verspringing van 1-2 px waar de druk begint; André 3 dec, Hail)
+                                seg_[c0_s:e_s + 1] = lv_
                                 print('maxi front: narrower flap edge straight at', round(lv_ / pf_, 2), 'mm over', round((i1_s - i0_s) / pf_, 1), 'mm')
                         if not (fmt.startswith('cd-maxi') and long_):
                             # een hoek van de snede (afgerond of afgeschuind) wordt vanaf de hoek alleen smaller. Wit papier
