@@ -1,3 +1,11 @@
+# 0.5.66 — CD scans of the whole scanner glass (vinyl unchanged)
+
+All in the CD files; vinyl uses the same files as before.
+- **Whole-glass scans.** The card is found and measured on the scanner glass, and the shadow of the lid is left out.
+- **Maxi-singles.** The narrower part of the front keeps a straight edge. An opened card scanned on coloured paper gives the whole tracklist panel, with transparent notches. A folded inside scan is reported as doubt.
+- **Disc centred on its print.** When the clear rim or a shadow misleads the edge measurement, the edge of the print is used and the spindle hole is centred with it.
+- **Small and curved text.** A release number between printed lines, or artist and title in an arc, settles which way is up when nothing else did.
+
 # 0.5.65 — Discogs token without Keychain prompts
 
 - **No more password prompts.** The Discogs token is kept in `~/Library/Application Support/com.repriselabs.Sleeve/discogs-token`, readable only by you (permissions 600), instead of the Keychain. The app is signed ad hoc, so the Keychain asked again after every build and for every processing step. The token only reads Discogs.
