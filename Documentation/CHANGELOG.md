@@ -1,3 +1,7 @@
+# 0.5.72 — Text recognition
+
+- **Text recognition.** When macOS has thrown its text model away (disk nearly full), Sleeve now waits until it is ready again, 1 to 4 minutes. Before, it read less accurately for 10 minutes, and labels could end up to 0.4° differently.
+
 # 0.5.71 — File names
 
 - **Name files from Discogs.** Switched off, the results keep the name of the scan with the part behind it. Since 0.5.1 this switch did nothing.

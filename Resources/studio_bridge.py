@@ -367,13 +367,15 @@ def warm_up_text_recognition(work):
    import numpy as np,cv2,tempfile
    img=np.full((80,400,3),255,np.uint8);cv2.putText(img,'Sleeve warm up',(10,55),0,1.2,(0,0,0),2)
    p=work/'warmup.png';cv2.imwrite(str(p),img)
-   process=subprocess.Popen([str(TOOLS/'sleeve_ocr'),str(p),'--boxes'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-   OCR_CHILDREN.add(process)
-   try:
-    if process.wait(timeout=180)==0:
-     with contextlib.suppress(OSError):os.remove(os.path.join(tempfile.gettempdir(),'sleeve-accurate-ocr-slow'))
-   except subprocess.TimeoutExpired:process.kill()
-   finally:OCR_CHILDREN.discard(process)
+   import scan_upright as U
+   with U.preparing():                                       # parts that need accurate reading meanwhile wait for this
+    process=subprocess.Popen([str(TOOLS/'sleeve_ocr'),str(p),'--boxes'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    OCR_CHILDREN.add(process)
+    try:
+     if process.wait(timeout=U.PREPARE_WAIT)==0:
+      with contextlib.suppress(OSError):os.remove(U.SLOW_FLAG)
+    except subprocess.TimeoutExpired:process.kill();U.mark_accurate_slow()
+    finally:OCR_CHILDREN.discard(process)
   except Exception:pass
  threading.Thread(target=run,daemon=True).start()
 
@@ -554,7 +556,7 @@ def facts_scan(req,rows,layout,work):
   if r.get('panels'):files+=[dict(facts_file(r),path=q['path'],part=q['part']) for q in r['panels']]
   elif r.get('path'):files.append(facts_file(r))
  fast=[r.get('part') for r in results if r.get('ocr_fast_only')]
- if fast:emit('warning',message=f"Text was read in fast mode only for {', '.join(p for p in fast if p)}: the accurate macOS text recognition was unavailable. Check which way up the labels and stickers are, and the sides. Restarting the Mac usually brings it back.")
+ if fast:emit('warning',message=f"Text was read in fast mode only for {', '.join(p for p in fast if p)}: the accurate macOS text recognition was unavailable. Check which way up the labels and stickers are, and the sides. Free up disk space if the disk is nearly full, or restart the Mac; that usually brings it back.")
  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':run_format,'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':results,'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
  if not files:raise ValueError('No processed images were made: '+' '.join(f"{r.get('part')}: {'; '.join(r.get('why') or ['no reason'])}." for r in results))
  # A part that could not be made has no file and so is not in the final check: report it here clearly, with the reason
