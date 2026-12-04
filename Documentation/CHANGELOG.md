@@ -1,3 +1,10 @@
+# 0.5.67 — CD spindle hole, rims and levelling (vinyl unchanged)
+
+All in the CD files; vinyl uses the same files as before.
+- **Spindle hole.** The hole is found on its sharp wall instead of the shadow of the scanner lamp, so it sits in the centre of the disc. It is cut to 16 mm, which removes the dark edge of the wall.
+- **Outer rim.** No dark or light slivers along the edge of the disc.
+- **Levelling.** A label that is still 0.3 degrees or more off level after text recognition is corrected on its pixels. Maxi inserts on coloured paper are levelled on their print.
+
 # 0.5.66 — CD scans of the whole scanner glass (vinyl unchanged)
 
 All in the CD files; vinyl uses the same files as before.
