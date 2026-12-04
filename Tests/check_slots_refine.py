@@ -5,7 +5,7 @@ apart. 2. A shape with rounded corners that is also on another scan of the stack
 wrap is only on its own scan."""
 import os, sys, tempfile, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
-import scan_vakken as V
+import scan_slots as V
 
 P = V.PXMM                                   # 2 px/mm
 rng = np.random.default_rng(11)

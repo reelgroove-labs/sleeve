@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Resources/Tools'))
-import scan_rechtop as R
+import scan_upright as R
 
 first={0:[],90:['ToGETHER ALONE'],180:[],270:['3NOIV 213H13901']}
 second={0:[],90:['TOGETHER ALONE'],180:[],270:[]}

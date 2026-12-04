@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """One part through the facts route: stitch, cut out by facts, set upright, apply the user's decision, give it a name.
 
-Result per part: GOED (good), or TWIJFEL (doubt) with the reason and the choices. With TWIJFEL Sleeve does not
-guess; the user chooses, and that choice is remembered per part (.sleeve-beslissingen.json in the folder with the
+Result per part: GOOD, or DOUBT with the reason and the choices. With DOUBT Sleeve does not
+guess; the user chooses, and that choice is remembered per part (.sleeve-decisions.json in the folder with the
 scans) and applied next time.
 
 Usage (from studio_bridge.py):
-  scan_feitenroute.py --part sidea --discogs <link> --out <folder> --work <temporary folder> scan1 scan2 ...
+  scan_facts_route.py --part sidea --discogs <link> --out <folder> --work <temporary folder> scan1 scan2 ...
 [--decision '{"crop":"square","rotate":90}']
 Writes one JSON line with the result to stdout."""
 import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
@@ -15,8 +15,9 @@ import numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import scan_legacy
 PY = sys.executable
-DECISIONS = '.sleeve-beslissingen.json'
+DECISIONS = '.sleeve-decisions.json'
 VINYL_INSET_MM = 2.0
 ROTATE = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
@@ -33,7 +34,7 @@ def key_for(scans):
 
 def load_decisions(folder):
     try:
-        return json.load(open(os.path.join(folder, DECISIONS)))
+        return scan_legacy.load(os.path.join(folder, DECISIONS))
     except (OSError, ValueError):
         return {}
 
@@ -71,7 +72,7 @@ def save_decision(folder, scans, part, decision):
 def release_data(discogs):
     """The release from Discogs (through scan_net: fetched once, then from the cache), or None without a link. If
     fetching fails, the error is raised; the caller reports it."""
-    import scan_naam as N
+    import scan_name as N
     m = re.search(r'/(release|master)/(\d+)', discogs or '')
     if not m:
         return None
@@ -154,7 +155,7 @@ def already_cut(path, spec, release_dpi=0.0, inset_mm=0.0):
 
 def inset_vinyl(img, dpi, diameter_mm):
     """Apply a radial cut at native scale to the already-centred disc."""
-    import scan_feiten as SF
+    import scan_facts as SF
     n = img.shape[0]
     if img.shape != (n, n, 4) or not diameter_mm or dpi <= 0:
         return None
@@ -181,7 +182,7 @@ def face_orientation(img):
         a = im[:, :, 3:4] / 255.0; im = (im[:, :, :3] * a + 255 * (1 - a)).astype(np.uint8)
     k = 1200 / max(im.shape[:2]); sm = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else im
     with tempfile.TemporaryDirectory() as td:
-        path = os.path.join(td, 'gezicht.png'); cv2.imwrite(path, sm)
+        path = os.path.join(td, 'face.png'); cv2.imwrite(path, sm)
         try:
             out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), path, '--faces'], capture_output=True, text=True, timeout=60).stdout
             faces = json.loads(out or '[]')
@@ -218,7 +219,7 @@ def discogs_orientation(img, discogs, disc=False):
     found = SD.matches(small, photos, with_coverage=True)
     # Sleeve 0.5.53, fact: a match with scale 0 is degenerate (all points on one point), not an orientation. For
     # Bitter Or Worse 2021 gold, text side of the insert: 150 'points' on the photo of the record, scale 0.0, coverage
-    # 0; the sheet stayed a quarter turn off. As in sorting (scan_vakken.real) only a real scale counts.
+    # 0; the sheet stayed a quarter turn off. As in sorting (scan_slots.real) only a real scale counts.
     found = [f for f in found if float(np.hypot(f[2][0, 0], f[2][1, 0])) > .05]
     if not found:
         return None
@@ -292,7 +293,7 @@ def colour_extent(raw, dpi, cut, fmt, part):
     coloured area clearly (>= 2 mm) extends beyond the cut and itself fits a size of this packaging, the cut is a
     print border: cut on the coloured area. (Places To Go: yellow frame almost up to the image edge, orange area
     inside it.) White card on white lid: only the print is coloured and it lies inside the cut."""
-    import scan_feiten as SF
+    import scan_facts as SF
     full = cv2.imread(raw, cv2.IMREAD_UNCHANGED)
     if full is None:
         return None
@@ -357,7 +358,7 @@ def side_on_label(img, dpi):
         lab = cv2.resize(lab, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     # same safe text recognition as for setting upright (accurate at most 8 s, otherwise fast; it used to wait 4 x 120
     # s, and when it hung the whole side failed: 'only 1 LP done')
-    import scan_rechtop as R
+    import scan_upright as R
     try:
         out = '\n'.join(l['text'] for l in R.ocr_lines(lab))
     except Exception:
@@ -381,7 +382,7 @@ def side_letter(text):
     return None
 
 
-STITCH_FILES = ('scan_stitch.py', 'scan_lichtkolom.py', 'scan_blend.py', 'scan_fields.py', 'scan_memory.py', 'scan_progress.py', 'scan_dpi.py', 'scan_edges.py', 'scan_cutout.py', 'scan_feiten.py', 'scan_line_source.py', 'scan_seam_probe.py', 'scan_paper_light.py')
+STITCH_FILES = ('scan_stitch.py', 'scan_light_columns.py', 'scan_blend.py', 'scan_fields.py', 'scan_memory.py', 'scan_progress.py', 'scan_dpi.py', 'scan_edges.py', 'scan_cutout.py', 'scan_facts.py', 'scan_line_source.py', 'scan_seam_probe.py', 'scan_paper_light.py')
 
 
 def stitch_key(scans, halved, disc):
@@ -395,8 +396,8 @@ def stitch_key(scans, halved, disc):
     for s in sorted(scans):
         st = os.stat(s); h.update(f'{os.path.abspath(s)}|{st.st_size}|{int(st.st_mtime)}'.encode())
     env = '|'.join(os.environ.get(v, '') for v in ('SLEEVE_SEAM_LEVEL', 'SLEEVE_LOCAL_ALIGN', 'SLEEVE_TONE_KEY'))
-    if os.environ.get('SLEEVE_LICHTKOLOM'):
-        env += '|lichtkolom:' + hashlib.sha1(open(os.environ['SLEEVE_LICHTKOLOM'], 'rb').read()).hexdigest() + '|geen-kleur-v2'
+    if os.environ.get('SLEEVE_LIGHT_COLUMNS'):
+        env += '|light-columns:' + hashlib.sha1(open(os.environ['SLEEVE_LIGHT_COLUMNS'], 'rb').read()).hexdigest() + '|no-colour-v2'
     h.update(f'{halved}|{disc}|{env}'.encode())
     return h.hexdigest()
 
@@ -444,7 +445,7 @@ def stitch_cache_put(scans, halved, disc, raw, log):
 
 def dark_sticker_upright(crop, words_path, work):
     """Orientation of a dark sticker from a black-and-white version. Smooth (removes the noise of the gold), local
-    threshold (text darker than the ground around it). Returns the scan_rechtop result if it is GOED or LEESBAAR
+    threshold (text darker than the ground around it). Returns the scan_upright result if it is GOOD or READABLE
     (readable), otherwise None. Only the orientation counts; the pixels of the sticker stay those of the scan."""
     im = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
     if im is None:
@@ -461,14 +462,14 @@ def dark_sticker_upright(crop, words_path, work):
     bw = cv2.adaptiveThreshold(grey, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, max(15, block), 4)
     bw = cv2.medianBlur(bw, 5)
     bw = cv2.resize(bw, None, fx=.6, fy=.6, interpolation=cv2.INTER_AREA)
-    path = os.path.join(work, 'sticker_zwartwit.png')
-    cv2.imwrite(path, cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR))   # scan_rechtop reads three channels
-    ro = subprocess.run([PY, os.path.join(HERE, 'scan_rechtop.py'), path, '--words', words_path], capture_output=True, text=True)
+    path = os.path.join(work, 'sticker_blackwhite.png')
+    cv2.imwrite(path, cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR))   # scan_upright reads three channels
+    ro = subprocess.run([PY, os.path.join(HERE, 'scan_upright.py'), path, '--words', words_path], capture_output=True, text=True)
     try:
         got = json.loads(ro.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return None
-    return got if got.get('verdict') in ('GOED', 'LEESBAAR') else None
+    return got if got.get('verdict') in ('GOOD', 'READABLE') else None
 
 
 def sticker_route(a, decision):
@@ -477,7 +478,7 @@ def sticker_route(a, decision):
     sticker to the degree, like a label), save with transparent corners."""
     os.makedirs(a.work, exist_ok=True)
     crop = os.path.join(a.work, 'sticker_crop.png'); up = os.path.join(a.work, 'sticker_up.png')
-    result = {'part': 'sticker', 'scans': a.scans, 'verdict': 'GOED', 'why': [], 'choices': [], 'decision': decision}
+    result = {'part': 'sticker', 'scans': a.scans, 'verdict': 'GOOD', 'why': [], 'choices': [], 'decision': decision}
     if len(a.scans) > 1:
         result['why'].append(f'a sticker is one scan; only {os.path.basename(a.scans[0])} was used')
     dpi = scan_resolution(a.scans[0], a.release_dpi) or 0.0
@@ -486,8 +487,8 @@ def sticker_route(a, decision):
     try:
         st = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        st = {'verdict': 'FOUT', 'why': [(r.stderr or 'sticker not found').strip().splitlines()[-1]]}
-    if st.get('verdict') == 'FOUT' or not os.path.exists(crop):
+        st = {'verdict': 'FAILED', 'why': [(r.stderr or 'sticker not found').strip().splitlines()[-1]]}
+    if st.get('verdict') == 'FAILED' or not os.path.exists(crop):
         # A small scan (at most 140 mm) that the scanner cropped to the sticker itself: no edge can be found all
         # around, the scan is the sticker (Hotel New York 2023, 00 18: 55 x 86 mm)
         import scan_dpi as _sd
@@ -497,11 +498,11 @@ def sticker_route(a, decision):
             _Im.MAX_IMAGE_PIXELS = None
             with _Im.open(a.scans[0]) as im_:
                 cv2.imwrite(crop, cv2.cvtColor(np.asarray(im_.convert('RGB')), cv2.COLOR_RGB2BGR))
-            st = {'verdict': 'GOED', 'why': [], 'shape': 'rectangle'}
+            st = {'verdict': 'GOOD', 'why': [], 'shape': 'rectangle'}
             result['applied'] = (f'the scanner cut this scan to the sticker itself ({sz_[0] / dpi * 25.4:.0f} x {sz_[1] / dpi * 25.4:.0f} mm, '
                                  'no edge found inside); not cropped again')
         else:
-            result.update(verdict='FOUT', why=st.get('why', ['sticker not found'])); print(json.dumps(result, ensure_ascii=False)); return
+            result.update(verdict='FAILED', why=st.get('why', ['sticker not found'])); print(json.dumps(result, ensure_ascii=False)); return
     result['why'] += st.get('why', []); result['shape'] = st.get('shape')
     img = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
     words_note = None
@@ -517,7 +518,7 @@ def sticker_route(a, decision):
     else:
         step('reading text to set it upright (macOS text recognition)')
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
-        args = [PY, os.path.join(HERE, 'scan_rechtop.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
+        args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         if circle:
             args += ['--disc', '--dpi', str(dpi or 300.0)]
         def read_upright(env=None):
@@ -525,10 +526,10 @@ def sticker_route(a, decision):
             try:
                 return json.loads(ro.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
-                return {'verdict': 'TWIJFEL'}
+                return {'verdict': 'DOUBT'}
         upright = read_upright()
-        import scan_rechtop as RT
-        if upright.get('verdict') not in ('GOED', 'LEESBAAR') and RT.accurate_is_slow():
+        import scan_upright as RT
+        if upright.get('verdict') not in ('GOOD', 'READABLE') and RT.accurate_is_slow():
             # Fact (TA black sticker, black relief on black): only accurate reading reads that text, fast reading
             # gives nothing. Accurate reading was off because an earlier attempt did not make the 8 s (cold start: 98
             # s, then 0.4 s). Once more, with room to start up.
@@ -538,11 +539,11 @@ def sticker_route(a, decision):
                 pass
             step('reading text again with accurate recognition (it was starting up)')
             second = read_upright(dict(os.environ, SLEEVE_OCR_ACCURATE_WAIT='120'))
-            if second.get('verdict') in ('GOED', 'LEESBAAR'):
+            if second.get('verdict') in ('GOOD', 'READABLE'):
                 upright = second
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         dark = None
-        if upright.get('verdict') not in ('GOED', 'LEESBAAR') and not circle:
+        if upright.get('verdict') not in ('GOOD', 'READABLE') and not circle:
             # Dark sticker (black text on dark gold, TA clear / GF pink): Vision does not read the colours. Read once
             # more in a black-and-white version (smooth, local threshold); the orientation found there applies to the
             # real sticker.
@@ -552,21 +553,21 @@ def sticker_route(a, decision):
         if dark:
             if dark['rotate_clockwise'] in ROTATE:
                 img = cv2.rotate(img, ROTATE[dark['rotate_clockwise']])
-            result['applied'] = 'upright from ' + ('known text of the release' if dark['verdict'] == 'GOED' else 'readable text') + ' (read in black and white)'
-        elif upright.get('verdict') in ('GOED', 'LEESBAAR') and os.path.exists(up):
+            result['applied'] = 'upright from ' + ('known text of the release' if dark['verdict'] == 'GOOD' else 'readable text') + ' (read in black and white)'
+        elif upright.get('verdict') in ('GOOD', 'READABLE') and os.path.exists(up):
             img = cv2.imread(up, cv2.IMREAD_UNCHANGED)
-            result['applied'] = 'upright from ' + ('known text of the release' if upright.get('verdict') == 'GOED' else 'readable text')
+            result['applied'] = 'upright from ' + ('known text of the release' if upright.get('verdict') == 'GOOD' else 'readable text')
         else:
             result['why'].append(words_note or 'which way is up: no text could be read clearly')
     if result['why'] and decision.get('crop') == 'keep':
         result['applied'] = (result.get('applied', '') + ' kept as it is').strip(); result['why'] = []
     if result['why']:
-        result['verdict'] = 'TWIJFEL'; result['choices'] = ['keep'] + (['rotate90', 'rotate180', 'rotate270'] if any(w.startswith('which way is up') for w in result['why']) else [])
+        result['verdict'] = 'DOUBT'; result['choices'] = ['keep'] + (['rotate90', 'rotate180', 'rotate270'] if any(w.startswith('which way is up') for w in result['why']) else [])
     name = None
     if a.discogs:
         try:
-            import scan_naam as N
-            name = N.naam(a.discogs, 'sticker', a.variant, a.year)
+            import scan_name as N
+            name = N.release_name(a.discogs, 'sticker', a.variant, a.year)
         except Exception as e:
             result['name_note'] = str(e)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_sticker'
@@ -736,9 +737,9 @@ def compose_label(piece, centre, others, dpi):
             f = scan_label.label_boundary(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q)
             if f is None:
                 notes.append(f'{name}: no label edge'); continue
-            if os.environ.get('SLEEVE_LICHTKOLOM'):
-                import scan_lichtkolom
-                scan_lichtkolom.apply(src, scan_lichtkolom.load_profile(os.environ['SLEEVE_LICHTKOLOM']))
+            if os.environ.get('SLEEVE_LIGHT_COLUMNS'):
+                import scan_light_columns
+                scan_light_columns.apply(src, scan_light_columns.load_profile(os.environ['SLEEVE_LIGHT_COLUMNS']))
             ox, oy, orr = f[1] * q, f[2] * q, f[3] * q; m = int(orr + 8 * pm)
             a0, b0 = max(0, int(ox) - m), max(0, int(oy) - m)
             O = src[b0:int(oy) + m, a0:int(ox) + m].copy(); src = None
@@ -881,7 +882,7 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
         # The label lies around the centre hole. No hole in the centre of the circle that was found, or no LP label
         # size, but a hole elsewhere with a label edge around it: that is the label (Trails of Fails 2022 side B: the
         # circle was a round piece of photo between the branches)
-        from scan_feiten import find_hole as _fh
+        from scan_facts import find_hole as _fh
         X_, Y_, R_ = fs[1] * q, fs[2] * q, fs[3] * q; k_ = int(6 * pm)
         sub_ = src[int(max(0, Y_ - k_)):int(Y_ + k_), int(max(0, X_ - k_)):int(X_ + k_)]
         st_ = _fh(sub_, 3.6 * pm, 1.7 * pm)[2] if sub_.size else 0
@@ -891,9 +892,9 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
                 e_ = scan_label.median_edge(src, h_[0], h_[1], pm)
                 if e_ is not None and 97 <= 2 * e_ / pm <= 103:
                     fs = (fs[0], h_[0] / q, h_[1] / q, e_ / q, fs[4])
-    if os.environ.get('SLEEVE_LICHTKOLOM'):
-        import scan_lichtkolom
-        scan_lichtkolom.apply(src, scan_lichtkolom.load_profile(os.environ['SLEEVE_LICHTKOLOM']))
+    if os.environ.get('SLEEVE_LIGHT_COLUMNS'):
+        import scan_light_columns
+        scan_light_columns.apply(src, scan_light_columns.load_profile(os.environ['SLEEVE_LIGHT_COLUMNS']))
     small = cv2.resize(im[..., :3], None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA)
     small[cv2.resize(im[..., 3], (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) == 0] = 255
     fr = scan_label.label_boundary(small, pm / q)
@@ -1092,7 +1093,7 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     gain = np.clip(gain, .8, 1.25)
     crop[..., :3] = np.clip(w * gain * al + crop[..., :3] * (1 - al), 0, 255).astype(np.uint8)
     shadow_note = ''
-    if not expand_mm and os.environ.get('SLEEVE_LICHTKOLOM') and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF'):   # off: for comparison
+    if not expand_mm and os.environ.get('SLEEVE_LIGHT_COLUMNS') and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF'):   # off: for comparison
         # Transparent vinyl: shadow of the label edge on the vinyl just outside the label (Together Alone clear B, 20
         # Nov: all four side scans had a dark, blurred band of up to 43 grey levels on the same side; the label scan
         # did not). In the strip up to 3 mm outside the edge only brighten, towards what the label scan shows there
@@ -1159,7 +1160,7 @@ def note_fast_reading(result):
     """Sleeve 0.5.60: if text (side, orientation, label) was read in fast mode only because the accurate macOS model
     did not work (28 Nov: 'ANECompilerService ... mkdir failed'), the result says so; orientation and side are less
     certain then."""
-    import scan_rechtop as R_
+    import scan_upright as R_
     if getattr(R_, 'FAST_READS', 0):
         result['ocr_fast_only'] = True
         result['applied'] = (result.get('applied', '') + ' text read in fast mode only (accurate macOS text recognition unavailable)').strip()
@@ -1168,7 +1169,7 @@ def note_fast_reading(result):
 def trim_disc(path, target_mm, dpi):
     """Sleeve 0.5.58: makes a cut-out record side (RGBA, centre of the image) smaller all around to target_mm: cut out
     the centre with the same soft circle edge as in cutting. Profile and dpi stay. Returns the new size in mm."""
-    import scan_feiten as SF
+    import scan_facts as SF
     from PIL import Image
     with Image.open(path) as im:
         info = {k: im.info[k] for k in ('icc_profile', 'dpi') if k in im.info}
@@ -1185,7 +1186,7 @@ def trim_disc(path, target_mm, dpi):
 def paper_on_lid(raw, facts):
     """Sleeve 0.5.57, fact: white paper on the white lid of the scanner has no visible edge. Who's Your Momma booklet,
     pages 3 and 4 (lyrics, white up to the edge): the paper 252-254, the lid about 230, and the cut came 4-6 mm
-    inside the edge (293.9 and 296.2 mm against about 300) while it was reported as GOED. If the paper just inside
+    inside the edge (293.9 and 296.2 mm against about 300) while it was reported as GOOD. If the paper just inside
     the cut is almost as light as the background just outside it (less than 12 L points difference on a side), the
     edge cannot be seen: doubt, with the reason. With dark paper behind it the difference is large and nothing is
     reported. Returns the reason or None."""
@@ -1223,16 +1224,16 @@ def paper_on_lid(raw, facts):
 
 def facts_levelled(crop):
     try:
-        return bool(json.load(open(crop + '.feiten.json')).get('seam_levelled'))
+        return bool(json.load(open(crop + '.facts.json')).get('seam_levelled'))
     except (OSError, ValueError):
         return False
 
 
 def label_route(a, decision):
     import scan_label
-    import scan_rechtop
+    import scan_upright
 
-    result = {'part': a.part, 'scans': a.scans, 'verdict': 'TWIJFEL',
+    result = {'part': a.part, 'scans': a.scans, 'verdict': 'DOUBT',
               'why': [], 'choices': [], 'decision': decision}
     if len(a.scans) > 1:
         # The same label scanned more than once (Fake It 2021: Scan 9 and 10, both label A): the scan with the
@@ -1279,16 +1280,16 @@ def label_route(a, decision):
         except Exception:
             words = []
         step('reading the tracklist on the loose label')
-        angle, scores, hits = scan_rechtop.disc_angle(raw, words, dpi / 25.4)
+        angle, scores, hits = scan_upright.disc_angle(raw, words, dpi / 25.4)
         other = [value for degree, value in scores.items()
                  if abs(((degree - angle + 180) % 360) - 180) >= 30]
-        enough = 1 if words else scan_rechtop.READABLE_MIN
+        enough = 1 if words else scan_upright.READABLE_MIN
         score = max(scores.values(), default=0)
         if any(h_.startswith('direction from the title') for h_ in hits):
             # No tracklist, but the reading direction of artist/title (To Get Her Together 2022): apply that
             # orientation, with doubt (a title can be designed at an angle)
             result['why'].append('which way is up: set upright on the title (no tracklist on the label); a title can be printed at an angle')
-        elif not score >= max(enough, scan_rechtop.CLEAR * max(other, default=1)) or 'title only' in hits:
+        elif not score >= max(enough, scan_upright.CLEAR * max(other, default=1)) or 'title only' in hits:
             result['why'].append('which way is up: no label tracklist could be confirmed')
             angle = 0
         result['upright'] = {'rotate_clockwise': round(angle, 2), 'read_upright': hits}
@@ -1299,14 +1300,14 @@ def label_route(a, decision):
                                 borderValue=(255, 255, 255, 0))
     if decision.get('crop') == 'keep':
         result['why'] = []
-    result['verdict'] = 'TWIJFEL' if result['why'] else 'GOED'
+    result['verdict'] = 'DOUBT' if result['why'] else 'GOOD'
     result['choices'] = ['keep', 'rotate90', 'rotate180', 'rotate270'] if result['why'] else []
     try:
-        import scan_naam
-        side_name = scan_naam.naam(a.discogs, 'side' + a.part[-1], a.variant, a.year) if a.discogs else ''
+        import scan_name
+        side_name = scan_name.release_name(a.discogs, 'side' + a.part[-1], a.variant, a.year) if a.discogs else ''
     except Exception:
         side_name = ''
-    filename = (side_name + '_label') if side_name else Path(source).stem + '_uitgesneden'
+    filename = (side_name + '_label') if side_name else Path(source).stem + '_cut'
     path = a.target or os.path.join(a.out, filename + '.png')
     if not a.target:
         counter = 2
@@ -1328,7 +1329,7 @@ def main():
     p.add_argument('--discogs', default=''); p.add_argument('--out', required=True); p.add_argument('--work', required=True)
     p.add_argument('--decision', default=''); p.add_argument('--variant', default=''); p.add_argument('--format', default=''); p.add_argument('--release-dpi', type=float, default=0.0); p.add_argument('--year', default='')
     p.add_argument('--seam-level', action='store_true')       # option: even out the tone along the seams (edges from the normal run)
-    p.add_argument('--level-vinyl', action='store_true')     # option: even out the brightness of plain light vinyl (scan_vlak)
+    p.add_argument('--level-vinyl', action='store_true')     # option: even out the brightness of plain light vinyl (scan_even)
     p.add_argument('--occurrence', type=int, default=1)    # Sleeve 0.5.53: the rank of this part among those with this name in scan order (insert, insert_2, ...)
     p.add_argument('--label-enlarged-mm', type=float, default=0.0)   # separate label from a side on which the label was already enlarged this many mm all around
     p.add_argument('--target', default='')                 # decision: replace exactly this file (not another part with the same name)
@@ -1341,7 +1342,7 @@ def main():
         sticker_route(a, decision); return
     if a.part in ('labela', 'labelb', 'labelc', 'labeld'):
         label_route(a, decision); return
-    import scan_feiten as SF
+    import scan_facts as SF
     fmt_note = None
     fmt = a.format
     if not fmt and a.discogs:
@@ -1350,7 +1351,7 @@ def main():
         except Exception as e:                             # Discogs cannot be reached: the slot determines the format, with a message
             fmt_note = f'the format (cd or vinyl) could not be read from Discogs ({e}); taken from the slot'
     fmt = fmt or ('cd' if a.part.startswith('cd') else 'vinyl')
-    feit_part = a.part if a.part in SF.SHAPES[fmt] else ('insert' if a.part.startswith('insert') else 'front')
+    fact_part = a.part if a.part in SF.SHAPES[fmt] else ('insert' if a.part.startswith('insert') else 'front')
     result_fmt = fmt
     os.makedirs(a.work, exist_ok=True)
     raw = os.path.join(a.work, f'{a.part}_raw.png'); crop = os.path.join(a.work, f'{a.part}_crop.png')
@@ -1358,12 +1359,12 @@ def main():
     edge_circle = cut_circle = None
     level_raw = os.path.join(a.work, f'{a.part}_raw_level.png'); levelled = False
     up = os.path.join(a.work, f'{a.part}_up.png')
-    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up):   # never use an old intermediate file
+    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.facts.json', crop, crop + '.facts.json', up):   # never use an old intermediate file
         if os.path.exists(f):
             os.remove(f)
-    result = {'part': a.part, 'scans': a.scans, 'verdict': 'GOED', 'why': [fmt_note] if fmt_note else [], 'choices': [], 'decision': decision}
-    already = already_cut(a.scans[0], SF.SHAPES[fmt][feit_part], a.release_dpi,
-                          VINYL_INSET_MM if fmt == 'vinyl' and feit_part.startswith('side') else 0.0) if len(a.scans) == 1 else None
+    result = {'part': a.part, 'scans': a.scans, 'verdict': 'GOOD', 'why': [fmt_note] if fmt_note else [], 'choices': [], 'decision': decision}
+    already = already_cut(a.scans[0], SF.SHAPES[fmt][fact_part], a.release_dpi,
+                          VINYL_INSET_MM if fmt == 'vinyl' and fact_part.startswith('side') else 0.0) if len(a.scans) == 1 else None
     # Fact: only transparency all around proves that an image was already cut out. A normal scan with the right outer
     # size can still have lid around it (white sleeve on white lid, placed at an angle): first really search for
     # edges; only if that finds nothing, 'already cut out'.
@@ -1375,7 +1376,7 @@ def main():
         # Fact: this image already has exactly the size of this part: it was already cut out.
         img0, note = already
         cv2.imwrite(crop, img0)
-        json.dump({'verdict': 'GOED', 'why': [], 'dpi': note['dpi'], 'already_cut': note}, open(crop + '.feiten.json', 'w'))
+        json.dump({'verdict': 'GOOD', 'why': [], 'dpi': note['dpi'], 'already_cut': note}, open(crop + '.facts.json', 'w'))
         result['applied'] = f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts); not cropped again' + (' (no resolution in the file: taken from the known size)' if note.get('dpi_from_size') else '')
         st = subprocess.CompletedProcess([], 0, '', '')
     elif len(a.scans) == 1:
@@ -1403,17 +1404,17 @@ def main():
         # scan_stitch's actual decoder, preparation and scratch reservations,
         # rather than the sum of all original pixels. Keep the CD path intact.
         if total_px > 700e6 and fmt != 'vinyl':
-            result.update(verdict='FOUT', why=[
+            result.update(verdict='FAILED', why=[
                 f'{len(scans_in)} scans ({total_px / 1e6:.0f} Mpx) exceed the full-resolution merge limit; '
                 'no lower-resolution export was made'
             ])
             print(json.dumps(result, ensure_ascii=False))
             return
         step(f'merging {len(scans_in)} scans')
-        is_disc = SF.SHAPES.get(fmt, SF.SHAPES['vinyl']).get(feit_part, ('rect',))[0] == 'disc'
+        is_disc = SF.SHAPES.get(fmt, SF.SHAPES['vinyl']).get(fact_part, ('rect',))[0] == 'disc'
         tone_on = os.environ.get('SLEEVE_TONE', '1') != '0'                 # 0 = off (for comparison)
-        os.environ['SLEEVE_TONE_KEY'] = f'{feit_part}|{fmt}' if tone_on else 'off'   # the part belongs to the key of the cache
-        tone_args = ['--toon-onderdeel', feit_part, '--toon-format', fmt] if tone_on else []    # fact: the coarse tone only on the part itself (scan_stitch.tone_support)
+        os.environ['SLEEVE_TONE_KEY'] = f'{fact_part}|{fmt}' if tone_on else 'off'   # the part belongs to the key of the cache
+        tone_args = ['--tone-part', fact_part, '--tone-format', fmt] if tone_on else []    # fact: the coarse tone only on the part itself (scan_stitch.tone_support)
         if is_disc:
             # Option A (translucent vinyl): per position one scan with the white lid (the real colour) and one with a
             # sheet on the record (where the edge can be seen). Fact per scan: the background along the scan edge,
@@ -1429,14 +1430,14 @@ def main():
             sheets = [f for f in sheets if not _small(f)]
             if len(lids) >= 2 and len(sheets) >= 2:
                 step(f'option A: finding the edge on the {len(sheets)} scans with a sheet on top')
-                se = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), edge_raw] + sheets + ['--vorm', 'ruw', '--plaat-onderdeel'], capture_output=True, text=True)
+                se = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), edge_raw] + sheets + ['--shape', 'raw', '--record-part'], capture_output=True, text=True)
                 if se.returncode == 0 and os.path.exists(edge_raw):
-                    subprocess.run([PY, os.path.join(HERE, 'scan_feiten.py'), edge_raw, feit_part, '--format', fmt, '--out', edge_crop], capture_output=True, text=True)
+                    subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), edge_raw, fact_part, '--format', fmt, '--out', edge_crop], capture_output=True, text=True)
                     try:
-                        ef = json.load(open(edge_crop + '.feiten.json'))
+                        ef = json.load(open(edge_crop + '.facts.json'))
                     except (OSError, ValueError):
                         ef = {}
-                    if ef.get('cut_circle_px') and ef.get('verdict') != 'FOUT':
+                    if ef.get('cut_circle_px') and ef.get('verdict') != 'FAILED':
                         edge_circle = ef['cut_circle_px']; scans_in = lids
                         result['applied'] = (result.get('applied', '') + f' option A: colour from {len(lids)} scans with the white lid, edge from {len(sheets)} scans with a sheet on top').strip()
                 if edge_circle is None:
@@ -1445,23 +1446,23 @@ def main():
         if cached is not None:
             st = cached                                     # only in the fixed test (SLEEVE_STITCH_CACHE)
         else:
-            light_args = ['--lichtkolom', os.environ['SLEEVE_LICHTKOLOM']] if is_disc and os.environ.get('SLEEVE_LICHTKOLOM') else []   # light correction per scanner column (record only)
-            # Switch on: do not even out the exposure between the part scans (--geen-kleur). With transparent vinyl
+            light_args = ['--light-columns', os.environ['SLEEVE_LIGHT_COLUMNS']] if is_disc and os.environ.get('SLEEVE_LIGHT_COLUMNS') else []   # light correction per scanner column (record only)
+            # Switch on: do not even out the exposure between the part scans (--no-colour). With transparent vinyl
             # the background shines through and evening out made a whole part scan darker (GF green 0001: -5 L, 20
             # Nov). Only the scan with the sharpest label (often a label scan from another session) is still evened
             # out: it supplies the narrow piece of vinyl next to the label edge (otherwise a light strip, GF magenta
             # B).
             if light_args:
-                light_args = light_args + ['--geen-kleur']
-                if fmt == 'vinyl' and feit_part.startswith('side') and len(a.scans) > 1:
+                light_args = light_args + ['--no-colour']
+                if fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1:
                     try:
                         label_pick = sharpest_label(a.scans, a.release_dpi)
                     except Exception:
                         label_pick = None
                     if label_pick:
-                        light_args += ['--belichting-alleen', os.path.basename(label_pick[0]),
-                                       '--niet-op-vinyl', os.path.basename(label_pick[0])]   # the label scan supplies the label, not the vinyl
-            st = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), raw] + scans_in + ['--vorm', 'ruw'] + (['--plaat-onderdeel'] if is_disc else []) + tone_args + light_args, capture_output=True, text=True)
+                        light_args += ['--exposure-only', os.path.basename(label_pick[0]),
+                                       '--not-on-vinyl', os.path.basename(label_pick[0])]   # the label scan supplies the label, not the vinyl
+            st = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), raw] + scans_in + ['--shape', 'raw'] + (['--record-part'] if is_disc else []) + tone_args + light_args, capture_output=True, text=True)
             if st.returncode == 0 and edge_circle is None:
                 stitch_cache_put(a.scans, scans_in != a.scans, is_disc, raw, st.stdout)
         if edge_circle is not None and st.returncode == 0:
@@ -1476,7 +1477,7 @@ def main():
             # version (evening out shifted the edge before: Queen insert 1.2 mm); only the pixels come from this
             # version, if it lies on exactly the same canvas.
             step('merging again with the tone levelled across the seams')
-            lv = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), level_raw] + scans_in + ['--vorm', 'ruw'] + (['--plaat-onderdeel'] if is_disc else []) + tone_args + light_args,
+            lv = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), level_raw] + scans_in + ['--shape', 'raw'] + (['--record-part'] if is_disc else []) + tone_args + light_args,
                                 capture_output=True, text=True, env=dict(os.environ, SLEEVE_SEAM_LEVEL='1'))
             try:
                 same = lv.returncode == 0 and json.load(open(raw + '.scans.json'))['scans'] == json.load(open(level_raw + '.scans.json'))['scans']
@@ -1521,9 +1522,9 @@ def main():
         if not meta.get('dpi'):                            # stitched without a reliable resolution: that of the release
             meta['dpi'] = a.release_dpi; json.dump(meta, open(raw + '.scans.json', 'w'))
     if not already and (st.returncode != 0 or not os.path.exists(raw)):
-        result.update(verdict='FOUT', why=[(st.stderr or st.stdout).strip().splitlines()[-1] if (st.stderr or st.stdout).strip() else 'merging failed'])
+        result.update(verdict='FAILED', why=[(st.stderr or st.stdout).strip().splitlines()[-1] if (st.stderr or st.stdout).strip() else 'merging failed'])
         print(json.dumps(result)); return
-    if not already and fmt == 'vinyl' and feit_part.startswith('side') and len(a.scans) > 1:
+    if not already and fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1:
         # all vinyl: the whole label from the scan with the sharpest complete label (paste_label)
         step('placing the sharpest label')
         try:
@@ -1551,7 +1552,7 @@ def main():
             if err:
                 result['why'].append(f'the sharpest label ({os.path.basename(lpath)}) could not be placed: {err}')
             print('label placement: ' + msg, file=sys.stderr, flush=True)
-    if (fmt == 'vinyl' and feit_part.startswith('side')
+    if (fmt == 'vinyl' and fact_part.startswith('side')
             and os.environ.get('SLEEVE_LABEL_EXPAND_MM') == '1'
             and 'user retouch: paper label and printing enlarged' not in result.get('applied', '')):
         result['why'].append('label enlargement requested but not applied: no independently confirmed paper mask was placed')
@@ -1562,16 +1563,16 @@ def main():
                              + ' exposure of the partial scans kept as scanned (transparent vinyl)').strip()
     if not already:
         step('finding the edges and cutting out')
-    fe = subprocess.run([PY, os.path.join(HERE, 'scan_feiten.py'), raw, feit_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
+    fe = subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), raw, fact_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
                         + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else []), capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
     if levelled and facts_levelled(crop):
         result['applied'] = (result.get('applied', '') + ' tone levelled across the seams').strip()
     try:
-        facts = json.load(open(crop + '.feiten.json'))
+        facts = json.load(open(crop + '.facts.json'))
     except (OSError, ValueError):
         facts = None
-    white_on_white = paper_on_lid(raw, facts) if (fmt == 'vinyl' and feit_part == 'insert' and result.get('paper_white')
-                                                  and facts and facts.get('verdict') != 'FOUT') else None
+    white_on_white = paper_on_lid(raw, facts) if (fmt == 'vinyl' and fact_part == 'insert' and result.get('paper_white')
+                                                  and facts and facts.get('verdict') != 'FAILED') else None
     if white_on_white:
         result['why'].append(white_on_white)
     # Fact: a CD part has the size of its packaging. If it does not fit the jewel case (for example the 'back' is a
@@ -1582,27 +1583,27 @@ def main():
     def box_of(f):
         b = (f or {}).get('precise_mm') or (f or {}).get('box_mm')
         return (b[2], b[3]) if b and len(b) >= 4 else None
-    if not already and fmt == 'cd' and SF.SHAPES['cd'][feit_part][0] == 'rect':
-        first = box_of(facts) if facts and facts.get('verdict') != 'FOUT' else None
+    if not already and fmt == 'cd' and SF.SHAPES['cd'][fact_part][0] == 'rect':
+        first = box_of(facts) if facts and facts.get('verdict') != 'FAILED' else None
         # square parts already search up to 131 mm themselves (outermost edge); only try the other sizes if nothing
         # was found. Always compare non-square parts (back card 150 mm).
-        if first and SF.SHAPES['cd'][feit_part][3]:
+        if first and SF.SHAPES['cd'][fact_part][3]:
             first = 'keep'
         if first and first != 'keep':
-            os.replace(crop, crop + '.jewel.png'); os.replace(crop + '.feiten.json', crop + '.jewel.json')
+            os.replace(crop, crop + '.jewel.png'); os.replace(crop + '.facts.json', crop + '.jewel.json')
         chosen = None
         for alt in ([] if first == 'keep' else ('cd-slimjewel', 'cd-cardsleeve', 'cd-digipak')):
-            if feit_part not in SF.SHAPES[alt] or SF.SHAPES[alt][feit_part] == SF.SHAPES['cd'].get(feit_part):
+            if fact_part not in SF.SHAPES[alt] or SF.SHAPES[alt][fact_part] == SF.SHAPES['cd'].get(fact_part):
                 continue
             step('measuring against other CD packagings')
-            subprocess.run([PY, os.path.join(HERE, 'scan_feiten.py'), raw, feit_part, '--format', alt, '--out', crop], capture_output=True, text=True)
+            subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), raw, fact_part, '--format', alt, '--out', crop], capture_output=True, text=True)
             try:
-                f2 = json.load(open(crop + '.feiten.json'))
+                f2 = json.load(open(crop + '.facts.json'))
             except (OSError, ValueError):
                 continue
             b2 = box_of(f2)
             outside = first is None or (b2 is not None and min(b2) >= min(first) + 2 and max(b2) >= max(first) + 2)
-            if f2.get('verdict') != 'FOUT' and outside:
+            if f2.get('verdict') != 'FAILED' and outside:
                 chosen = alt; facts, fmt = f2, alt
                 label = {'cd-slimjewel': 'a square card of a slim jewel case (no side flaps)', 'cd-cardsleeve': 'a cardboard sleeve or larger card',
                          'cd-digipak': 'a digipak panel'}[alt]
@@ -1610,28 +1611,28 @@ def main():
                 break
         if first and first != 'keep':
             if chosen is None:                             # the jewel size remained the outermost real edge
-                os.replace(crop + '.jewel.png', crop); os.replace(crop + '.jewel.json', crop + '.feiten.json')
-                facts = json.load(open(crop + '.feiten.json'))
+                os.replace(crop + '.jewel.png', crop); os.replace(crop + '.jewel.json', crop + '.facts.json')
+                facts = json.load(open(crop + '.facts.json'))
             else:
                 os.remove(crop + '.jewel.png'); os.remove(crop + '.jewel.json')
     def fits_cd(wh):
         # does this size fit a CD packaging for this part (within about 1 mm)?
         for f in ('cd', 'cd-slimjewel', 'cd-cardsleeve', 'cd-digipak'):
-            sp = SF.SHAPES[f].get(feit_part)
+            sp = SF.SHAPES[f].get(fact_part)
             if sp and sp[0] == 'rect':
                 (wl, wh_), (hl, hh) = sp[1], sp[2]
                 W, H = wh
                 if (wl - 1 <= W <= wh_ + 1 and hl - 1 <= H <= hh + 1) or (wl - 1 <= H <= wh_ + 1 and hl - 1 <= W <= hh + 1):
                     return True
         return False
-    if opaque_fallback is None and len(a.scans) == 1 and fmt.startswith('cd') and SF.SHAPES['cd'].get(feit_part, ('',))[0] == 'rect':
+    if opaque_fallback is None and len(a.scans) == 1 and fmt.startswith('cd') and SF.SHAPES['cd'].get(fact_part, ('',))[0] == 'rect':
         # the whole image against all CD sizes (not only the chosen packaging)
         for f in ('cd', 'cd-slimjewel', 'cd-cardsleeve', 'cd-digipak'):
-            if feit_part in SF.SHAPES[f]:
-                got = already_cut(a.scans[0], SF.SHAPES[f][feit_part], a.release_dpi)
+            if fact_part in SF.SHAPES[f]:
+                got = already_cut(a.scans[0], SF.SHAPES[f][fact_part], a.release_dpi)
                 if got and not got[1].get('transparent'):
                     opaque_fallback = got; break
-    if opaque_fallback is None and len(a.scans) == 1 and fmt == 'vinyl' and feit_part == 'insert':
+    if opaque_fallback is None and len(a.scans) == 1 and fmt == 'vinyl' and fact_part == 'insert':
         # One scan that is clearly smaller than the glass in one direction (216 x 297 mm; a full glass scan is exactly
         # that): the scanner cropped it to the sheet itself (A4 card with Set This Thing On Fire: 208 x 295 mm). If
         # cutting finds no edge, the scan is the sheet: cut off nothing more.
@@ -1642,44 +1643,44 @@ def main():
                 opaque_fallback = got
     # Fact: if the cut fits no CD size but the whole image does, the image was already cut out (white card up to the
     # image edge: Dominique back 121 mm, cut at 115 mm).
-    if (opaque_fallback and fmt.startswith('cd') and facts and facts.get('verdict') != 'FOUT'
+    if (opaque_fallback and fmt.startswith('cd') and facts and facts.get('verdict') != 'FAILED'
             and box_of(facts) and not fits_cd(box_of(facts))):
-        facts = {'verdict': 'FOUT'}
+        facts = {'verdict': 'FAILED'}
     # Fact: outside the card lies the lid (plain and light). If there is still print between the cut and the image
     # edge, the card continues to the image edge: the image was already cut out (Deena booklet 119.7 mm: the cut fell
     # in the photo).
-    if (opaque_fallback and fmt.startswith('cd') and facts and facts.get('verdict') != 'FOUT'
+    if (opaque_fallback and fmt.startswith('cd') and facts and facts.get('verdict') != 'FAILED'
             and (facts.get('precise_mm') or facts.get('box_mm')) and print_outside(raw, facts)):
-        facts = {'verdict': 'FOUT'}
-    if opaque_fallback and (facts is None or facts.get('verdict') == 'FOUT'):
+        facts = {'verdict': 'FAILED'}
+    if opaque_fallback and (facts is None or facts.get('verdict') == 'FAILED'):
         # no edge found and the whole scan already has the size of this part: already cut out
         img0, note = opaque_fallback
         cv2.imwrite(crop, img0)
-        facts = {'verdict': 'GOED', 'why': [], 'dpi': note['dpi'], 'already_cut': note}
-        json.dump(facts, open(crop + '.feiten.json', 'w'))
+        facts = {'verdict': 'GOOD', 'why': [], 'dpi': note['dpi'], 'already_cut': note}
+        json.dump(facts, open(crop + '.facts.json', 'w'))
         result['applied'] = (f'the scanner cut this scan to the sheet itself ({note["mm"][0]} x {note["mm"][1]} mm, no edge found inside); not cropped again'
-                             if fmt == 'vinyl' and feit_part == 'insert' else
+                             if fmt == 'vinyl' and fact_part == 'insert' else
                              f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts, no edge found inside); not cropped again')
     if facts is None:
-        result.update(verdict='FOUT', why=[fe.stderr.strip().splitlines()[-1] if fe.stderr.strip() else 'cropping failed'])
+        result.update(verdict='FAILED', why=[fe.stderr.strip().splitlines()[-1] if fe.stderr.strip() else 'cropping failed'])
         print(json.dumps(result)); return
-    if facts.get('verdict') == 'FOUT' and a.part == 'inside' and fmt == 'vinyl' and not already:
+    if facts.get('verdict') == 'FAILED' and a.part == 'inside' and fmt == 'vinyl' and not already:
         # Fact: an opened sleeve is two panels (about 62 x 31 cm). If that does not fit these scans but a separate
         # sheet does, it is a separate sheet: the measured shape decides (as for CD packaging).
         step('no opened gatefold in these scans; measuring as a single sheet')
-        subprocess.run([PY, os.path.join(HERE, 'scan_feiten.py'), raw, 'insert', '--format', fmt, '--out', crop], capture_output=True, text=True)
+        subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), raw, 'insert', '--format', fmt, '--out', crop], capture_output=True, text=True)
         try:
-            sheet = json.load(open(crop + '.feiten.json'))
+            sheet = json.load(open(crop + '.facts.json'))
         except (OSError, ValueError):
             sheet = None
-        if sheet and sheet.get('verdict') != 'FOUT':
-            facts = sheet; feit_part = 'insert'
+        if sheet and sheet.get('verdict') != 'FAILED':
+            facts = sheet; fact_part = 'insert'
             result['applied'] = (result.get('applied', '') + ' measured as a single sheet, not an opened gatefold (for a loose sheet or booklet page use the Insert slot)').strip()
         else:
-            facts = {'verdict': 'FOUT', 'why': ['this is not an opened gatefold sleeve (two panels, about 62 x 31 cm), and no single sheet was found either. '
+            facts = {'verdict': 'FAILED', 'why': ['this is not an opened gatefold sleeve (two panels, about 62 x 31 cm), and no single sheet was found either. '
                                                'Inside is only for a gatefold; put a loose sheet or a booklet page in an Insert slot, with all scans of that one side.']}
-    if facts.get('verdict') == 'FOUT':
-        result.update(verdict='FOUT', why=facts.get('why', ['not found']))
+    if facts.get('verdict') == 'FAILED':
+        result.update(verdict='FAILED', why=facts.get('why', ['not found']))
         print(json.dumps(result)); return
     dpi = facts.get('dpi') or 300.0
     why = result['why'] + list(facts.get('why', []))
@@ -1698,14 +1699,14 @@ def main():
             result['rim_sources'] = refinements
             result['applied'] = (result.get('applied', '') + ' record rim improved from overlapping scans').strip()
             why = [note for note in why if not note.startswith('record tone near the cut:')]
-            audit = {'verdict': 'GOED', 'why': []}
+            audit = {'verdict': 'GOOD', 'why': []}
             SF.report_vinyl_edge_tone(audit, img, dpi / 25.4, True)
             why.extend(audit['why'])
             render_crop = os.path.join(a.work, f'{a.part}_rim.png')
             if not cv2.imwrite(render_crop, img):
                 raise OSError('Could not save the refined record rim')
-    if not already and fmt.startswith('cd') and SF.SHAPES[fmt][feit_part][0] == 'rect' and img is not None:
-        better = colour_extent(raw, dpi, img, fmt, feit_part)
+    if not already and fmt.startswith('cd') and SF.SHAPES[fmt][fact_part][0] == 'rect' and img is not None:
+        better = colour_extent(raw, dpi, img, fmt, fact_part)
         if better is not None:
             img, mm = better
             cv2.imwrite(crop, img)
@@ -1718,41 +1719,41 @@ def main():
         cv2.imwrite(crop, img)
     # Fact: the measured size must fit the packaging (the edges can still move inwards after the coarse search). If it
     # does not fit, the choice of packaging or the edge is wrong.
-    spec = SF.SHAPES[fmt][feit_part]
+    spec = SF.SHAPES[fmt][fact_part]
     if spec[0] == 'rect' and img is not None:
         wm, hm = img.shape[1] / dpi * 25.4, img.shape[0] / dpi * 25.4
         (wl, wh), (hl, hh) = spec[1], spec[2]
         fits = lambda W, H: wl - 1 <= W <= wh + 1 and hl - 1 <= H <= hh + 1
-        if not (fits(wm, hm) or fits(hm, wm)) and not (isinstance(facts, dict) and (facts.get('loose_sheet_mm') or (fmt == 'vinyl' and feit_part == 'insert' and facts.get('already_cut')))):
-            # (a separate sheet of its own size, measured in scan_feiten, need not have the standard size)
+        if not (fits(wm, hm) or fits(hm, wm)) and not (isinstance(facts, dict) and (facts.get('loose_sheet_mm') or (fmt == 'vinyl' and fact_part == 'insert' and facts.get('already_cut')))):
+            # (a separate sheet of its own size, measured in scan_facts, need not have the standard size)
             why.append(f'measured {wm:.1f} x {hm:.1f} mm, but this packaging is {wl}-{wh} x {hl}-{hh} mm: check the packaging choice')
     # upright
     check_shape = img.shape
     check_rotation = 0
     words_note = None
-    disc = SF.SHAPES[fmt][feit_part][0] == 'disc'
+    disc = SF.SHAPES[fmt][fact_part][0] == 'disc'
     try:
         words = release_words(a.discogs, disc=disc) if a.discogs else []
     except Exception as e:                                 # cutting is done: we do not throw that away because of a faltering connection
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
     if True:                                               # also without Discogs text: then the text Sleeve reads itself determines the orientation
-        args = [PY, os.path.join(HERE, 'scan_rechtop.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
+        args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
             args += ['--disc', '--dpi', str(dpi)] + (['--lanczos'] if fmt == 'vinyl' else [])   # sharper rotation (vinyl)
         if render_crop != crop:
             args += ['--pixels', render_crop]
-        import scan_rechtop as _R
+        import scan_upright as _R
         step('macOS text recognition is not answering: setting it upright with the Discogs photo' if _R.ocr_unavailable()
              else 'reading text to set it upright (macOS text recognition)' + (' and straightening the label' if disc else ''))
         ro = subprocess.run(args, capture_output=True, text=True)
         try:
             upright = json.loads(ro.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
-            upright = {'verdict': 'TWIJFEL'}
+            upright = {'verdict': 'DOUBT'}
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         turned = cv2.imread(up, cv2.IMREAD_UNCHANGED) if os.path.exists(up) else None
-        if upright.get('verdict') == 'GOED':
+        if upright.get('verdict') == 'GOOD':
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
@@ -1786,20 +1787,20 @@ def main():
                         img = cv2.warpAffine(base, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
                     else:
                         img = cv2.rotate(base, ROTATE[int(ang_d)]) if int(ang_d) else base
-                    result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOED', 'read_upright': [f'Discogs photo ({nk} matching points)']}
+                    result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOOD', 'read_upright': [f'Discogs photo ({nk} matching points)']}
                     result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo').strip()
-                elif upright.get('verdict') == 'LEESBAAR':
+                elif upright.get('verdict') == 'READABLE':
                     # fact: other text on this part clearly reads in one orientation
                     if turned is not None:
                         img = turned
                         check_rotation = upright.get('rotate_clockwise')
-                    result['upright'] = {'rotate_clockwise': upright.get('rotate_clockwise'), 'verdict': 'GOED', 'read_upright': upright.get('read_upright')}
+                    result['upright'] = {'rotate_clockwise': upright.get('rotate_clockwise'), 'verdict': 'GOOD', 'read_upright': upright.get('read_upright')}
                     result['applied'] = (result.get('applied', '') + ' upright from readable text').strip()
                 elif not disc and (turn := face_orientation(base)) is not None:
                     # fact: a face is upright (GF booklet: a full-page face, no text, no Discogs photo)
                     img = cv2.rotate(base, ROTATE[turn]) if turn else base
                     check_rotation = turn
-                    result['upright'] = {'rotate_clockwise': turn, 'verdict': 'GOED', 'read_upright': ['face (upright)']}
+                    result['upright'] = {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': ['face (upright)']}
                     result['applied'] = (result.get('applied', '') + ' upright from a face').strip()
                 else:
                     if disc and 'level: none' in (upright.get('read_upright') or []):
@@ -1815,13 +1816,13 @@ def main():
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
     # side on the label (fact) against the slot
-    if disc and feit_part.startswith('side'):
+    if disc and fact_part.startswith('side'):
         letter = side_on_label(img, dpi)
         result['side_on_label'] = letter
         if letter and a.part.startswith('side') and a.part != 'side' + letter:
             why.append(f'the label says side {letter.upper()}, the slot says {a.part[4:].upper()}')
     if (not already and not facts.get('already_cut') and fmt == 'vinyl'
-            and feit_part.startswith('side') and disc and cut_circle is None
+            and fact_part.startswith('side') and disc and cut_circle is None
             and decision.get('crop') != 'keep' and img is not None):
         trimmed = inset_vinyl(img, dpi, facts.get('cut_diameter_mm'))
         if trimmed is not None:
@@ -1840,16 +1841,16 @@ def main():
                     result['applied'] += ' measured rim deviations fall outside the exported cut'
             # Inspect the exported edge; the old reported edge has been removed.
             why = [note for note in why if not note.startswith('record tone near the cut:')]
-            audit = {'verdict': 'GOED', 'why': []}
+            audit = {'verdict': 'GOOD', 'why': []}
             SF.report_vinyl_edge_tone(audit, img, dpi / 25.4, True)
             why.extend(audit['why'])
     check_trim_left = check_trim_top = 0
-    if (fmt == 'vinyl' and feit_part == 'insert' and img is not None
+    if (fmt == 'vinyl' and fact_part == 'insert' and img is not None
             and not already and not facts.get('already_cut') and decision.get('crop') != 'keep'):
         _, proposed_cut = SF.trim_white_insert_sides(img, dpi / 25.4)
         print_boxes = []
         if any(proposed_cut):
-            import scan_rechtop as _margin_text
+            import scan_upright as _margin_text
             lines = _margin_text.faint_known_lines(img, words)
             read_scale = min(1., 1600 / max(img.shape[:2]))
             print_boxes = [tuple(float(v) / read_scale for v in line['box']) for line in lines]
@@ -1867,7 +1868,7 @@ def main():
         # The old warning describes the raw orientation and untreated margins.
         # Inspect the actual upright, trimmed and locally levelled paper again.
         why = [note for note in why if not note.startswith('paper tone near the cut:')]
-        paper_audit = {'verdict': 'GOED', 'why': []}
+        paper_audit = {'verdict': 'GOOD', 'why': []}
         SF.report_vinyl_edge_tone(paper_audit, img, dpi / 25.4, False)
         why.extend(paper_audit['why'])
         if paper_audit.get('applied'):
@@ -1918,9 +1919,9 @@ def main():
         result['applied'] = (result.get('applied', '') + ' kept as it is').strip()
         why = []                                           # your decision 'leave as is' = done
     if why:
-        result['verdict'] = 'TWIJFEL'; result['why'] = why; result['choices'] = choices_for(why)
+        result['verdict'] = 'DOUBT'; result['why'] = why; result['choices'] = choices_for(why)
         if any(w.startswith('not scanned:') for w in why):
-            result['verdict'] = 'FOUT'                     # a piece is missing on the scans: scan again
+            result['verdict'] = 'FAILED'                     # a piece is missing on the scans: scan again
         if any(w.startswith('which way is up') for w in why):
             result['choices'] += ['rotate90', 'rotate180', 'rotate270']
     # gatefold: split into two panels (fact: two equal halves side by side)
@@ -1933,15 +1934,15 @@ def main():
         panels = [('insert_left', img[:half]), ('insert_right', img[half:])]
     if len(panels) > 1:
         paths = []
-        for kant, pimg in panels:
+        for side_part, pimg in panels:
             nm = None
             if a.discogs:
                 try:
-                    import scan_naam as N
-                    nm = N.naam(a.discogs, kant, a.variant, a.year)
+                    import scan_name as N
+                    nm = N.release_name(a.discogs, side_part, a.variant, a.year)
                 except Exception:
                     pass
-            nm = nm or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{kant}'
+            nm = nm or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{side_part}'
             os.makedirs(a.out, exist_ok=True)
             pth = os.path.join(a.out, nm + '.png'); n = 2
             while os.path.exists(pth) and not a.decision:
@@ -1955,12 +1956,12 @@ def main():
                     im.load(); im.save(pth, dpi=(dpi, dpi))
             except Exception:
                 pass
-            paths.append({'path': pth, 'part': kant, 'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
+            paths.append({'path': pth, 'part': side_part, 'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
         result['path'] = paths[0]['path']; result['panels'] = paths; result['dpi'] = dpi
         if result.get('why_note'):
             result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()
         result['size_mm'] = [round(img.shape[1] / dpi * 25.4, 1), round(img.shape[0] / dpi * 25.4, 1)]
-        for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up):
+        for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.facts.json', crop, crop + '.facts.json', up):
             if os.path.exists(f):
                 os.remove(f)
         print(json.dumps(result, ensure_ascii=False)); return
@@ -1968,8 +1969,8 @@ def main():
     name = None
     if a.discogs:
         try:
-            import scan_naam as N
-            name = N.naam(a.discogs, a.part, a.variant, a.year)
+            import scan_name as N
+            name = N.release_name(a.discogs, a.part, a.variant, a.year)
         except Exception as e:                             # no connection or the like: neutral name
             result['name_note'] = str(e)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{a.part}'
@@ -1985,11 +1986,11 @@ def main():
         # Fact: a decision applies to the file you saw. Two inserts have the same name (_insert and _insert_2);
         # without this the second overwrote the first (0.5.29).
         path = a.target
-    if a.level_vinyl and SF.SHAPES.get(fmt, SF.SHAPES['vinyl']).get(feit_part, ('rect',))[0] == 'disc':
+    if a.level_vinyl and SF.SHAPES.get(fmt, SF.SHAPES['vinyl']).get(fact_part, ('rect',))[0] == 'disc':
         # Option (owner, 14 Nov): brighten light patches in plain vinyl to the brightness all around; measured,
         # nothing invented
-        import scan_vlak
-        img, lv_ = scan_vlak.level(img, dpi)
+        import scan_even
+        img, lv_ = scan_even.level(img, dpi)
         if lv_.get('levelled'):
             result['applied'] = (result.get('applied', '') + f" vinyl tone levelled (up to {lv_['max_L']} L lighter)").strip()
         else:
@@ -2007,7 +2008,7 @@ def main():
     if result.get('why_note'):
         result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()
     result['size_mm'] = [round(img.shape[1] / dpi * 25.4, 1), round(img.shape[0] / dpi * 25.4, 1)]
-    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up, render_crop):   # clean up intermediate files (1200 dpi: about 1.5 GB)
+    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.facts.json', crop, crop + '.facts.json', up, render_crop):   # clean up intermediate files (1200 dpi: about 1.5 GB)
         if os.path.exists(f):
             os.remove(f)
     note_fast_reading(result)

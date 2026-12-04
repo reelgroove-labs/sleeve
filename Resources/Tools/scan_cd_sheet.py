@@ -50,7 +50,7 @@ def loop(v, sig):
 def cover_fold(small, f, photos):
     """(number of quarter turns anticlockwise, fold line (a, b) y = a x + b on the rotated scan), or None. Fact: the
     sleeve photo runs off the scan on one side; the side opposite is the fold."""
-    import scan_discogs as D, scan_vakken as V
+    import scan_discogs as D, scan_slots as V
     h, w = small.shape[:2]
     for k, n, M in D.matches(small, photos):
         if k < 40 or not V.real(M):

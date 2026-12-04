@@ -3,7 +3,7 @@
 
 Facts: print (sleeve, label) is made to be read, and it is known which text is on it (artist, title, tracks, label
 of the release on Discogs). Read the part in all four orientations with the macOS text recognition; in the
-orientation where that known text can be read, it is upright. No clear winner: TWIJFEL (doubt), the user decides."""
+orientation where that known text can be read, it is upright. No clear winner: DOUBT, the user decides."""
 import argparse, difflib, json, math, os, re, subprocess, sys, tempfile, time
 import numpy as np, cv2
 
@@ -148,7 +148,7 @@ def centre_tile_text(path, side=1400):
     best, second = ranked[0], ranked[1]
     if rs[best] >= 40 and rs[best] >= CLEAR * max(rs[second], 1):
         return {'rotate_clockwise': best, 'readable_text_per_rotation': rs,
-                'read_upright': rh[best][:8] + ['readable text at full resolution (centre of the sheet)'], 'verdict': 'LEESBAAR'}
+                'read_upright': rh[best][:8] + ['readable text at full resolution (centre of the sheet)'], 'verdict': 'READABLE'}
     return None
 
 
@@ -186,7 +186,7 @@ def corroborated_short_text(first, second):
     if len(candidates) != 1:
         return None
     angle, words = next(iter(candidates.items()))
-    return {'rotate_clockwise': angle, 'verdict': 'LEESBAAR',
+    return {'rotate_clockwise': angle, 'verdict': 'READABLE',
             'read_upright': sorted(words) + ['same short text at two scales']}
 
 
@@ -471,7 +471,7 @@ def disc_angle(path, words, px_mm):
     
     Without known text, fact: the small edge text runs around the label and so reads a little in every orientation;
     tracklist and title are straight and read in one orientation only. If the winner is not clear, read once more
-    without the edge; that only counts if it is clear then (otherwise it stays TWIJFEL)."""
+    without the edge; that only counts if it is clear then (otherwise it stays DOUBT)."""
     first = _disc_angle(path, words, px_mm)
     if _clear(first, words):
         return first
@@ -634,9 +634,9 @@ def main():
         # second candidate: the best score at least 30 degrees further
         far = [v for k, v in per_angle.items() if abs(((k - best + 180) % 360) - 180) >= 30]
         enough = 1 if words else READABLE_MIN                  # without known text enough real text must have been read
-        verdict = 'GOED' if top[0] >= enough and top[0] >= CLEAR * max(max(far, default=0), 1) else 'TWIJFEL'
+        verdict = 'GOOD' if top[0] >= enough and top[0] >= CLEAR * max(max(far, default=0), 1) else 'DOUBT'
         if 'title only' in got or 'level: none' in got:
-            verdict = 'TWIJFEL'                        # label straightened on the title only: you check
+            verdict = 'DOUBT'                        # label straightened on the title only: you check
         result = {'rotate_clockwise': round(best, 1), 'known_text_best': top[0], 'next_best_elsewhere': max(far, default=0), 'read_upright': got, 'verdict': verdict}
         print(json.dumps(result, ensure_ascii=False))
         if a.out:
@@ -659,14 +659,14 @@ def main():
     if votes:
         ranked = sorted(votes, key=votes.get, reverse=True)
         best = ranked[0]; second = votes[ranked[1]] if len(ranked) > 1 else 0
-        verdict = 'GOED' if votes[best] >= CLEAR * max(second, 1) else 'TWIJFEL'
+        verdict = 'GOOD' if votes[best] >= CLEAR * max(second, 1) else 'DOUBT'
         result = {'rotate_clockwise': best, 'known_text_per_rotation': votes, 'read_upright': [l['text'] for l in known][:12] + ['direction from Vision'], 'verdict': verdict}
     else:
         rot = read_rotations(a.image)
         score, hits = known_text_score(rot, words)
         ranked = sorted(score, key=score.get, reverse=True)
         best, second = ranked[0], ranked[1]
-        verdict = 'GOED' if score[best] > 0 and score[best] >= CLEAR * max(score[second], 1) else 'TWIJFEL'
+        verdict = 'GOOD' if score[best] > 0 and score[best] >= CLEAR * max(score[second], 1) else 'DOUBT'
         result = {'rotate_clockwise': best, 'known_text_per_rotation': score, 'read_upright': hits[best], 'verdict': verdict}
         if score[best] == 0:
             # no text of the release: then the orientation in which Vision clearly reads other text
@@ -675,7 +675,7 @@ def main():
             best, second = ranked[0], ranked[1]
             if rs[best] >= 40 and rs[best] >= CLEAR * max(rs[second], 1):
                 result = {'rotate_clockwise': best, 'readable_text_per_rotation': rs,
-                          'read_upright': rh[best][:8] + ['readable text (not of the release)'], 'verdict': 'LEESBAAR'}
+                          'read_upright': rh[best][:8] + ['readable text (not of the release)'], 'verdict': 'READABLE'}
             elif (tile := centre_tile_text(a.image)) is not None:
                 result = tile; best = tile['rotate_clockwise']
             elif not words:

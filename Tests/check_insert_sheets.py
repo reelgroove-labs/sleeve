@@ -3,7 +3,7 @@ logo but different text; the second was taken for a rescan of the first. A real 
 piece in the same place. Synthetic at 2 px/mm."""
 import os, sys, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
-import scan_vakken as V
+import scan_slots as V
 P = V.PXMM
 
 def textured(h, w, seed):

@@ -10,7 +10,7 @@ sides at once (the weakest side counts).
 precisely in 180 directions with a circle fitted through it.
 
 Cut out with transparent corners (rectangle: rounded corners; circle: a true circle). Doubt if the edge cannot be
-seen all around. Straightening happens later in the route, on the text (scan_rechtop).
+seen all around. Straightening happens later in the route, on the text (scan_upright).
 
 Usage: scan_sticker.py scan.png --out sticker.png [--dpi 600]
 Output: one JSON line {verdict, why, shape, size_mm, dpi, angle, ...}"""
@@ -153,7 +153,7 @@ def main():
             dpi = 0.0
     s = min(1.0, WORK / max(H, W)); im = cv2.resize(full, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else full.copy()
     h, w = im.shape[:2]; g = cv2.GaussianBlur(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (0, 0), 2)
-    res = {'verdict': 'GOED', 'why': []}
+    res = {'verdict': 'GOOD', 'why': []}
     rects = closed_rects(g, w, h)
     if not rects:
         # A gold sticker on a busy sleeve gives no closed edge at the normal thresholds (Deena & Jim 2023 white,
@@ -201,7 +201,7 @@ def main():
     if circ and circ[0] >= RIM_CIRCLE and (choice is None or math.pi * circ[3] ** 2 > choice[6] * 1.1):
         choice = ('circle',) + circ
     if choice is None:
-        res.update(verdict='FOUT', why=['no sticker found: no closed rounded rectangle and no round edge in this scan'])
+        res.update(verdict='FAILED', why=['no sticker found: no closed rounded rectangle and no round edge in this scan'])
         print(json.dumps(res)); return
     if choice[0] == 'circle':
         _, rim, cx, cy, r = choice
@@ -215,7 +215,7 @@ def main():
         # a circle is not skewed: no rotation here (same fields as for a rectangle)
         res.update(shape='circle', angle=0.0, rim_seen=round(rim, 2), area_frac=round(math.pi * r * r / (W * H), 4))
         if rim < .75:
-            res['verdict'] = 'TWIJFEL'; res['why'].append(f'the round edge is visible on only {100 * rim:.0f}% of the circle')
+            res['verdict'] = 'DOUBT'; res['why'].append(f'the round edge is visible on only {100 * rim:.0f}% of the circle')
     else:
         _, rect, ang, off, strength, r_in, ra, cont = choice
         R = cv2.getRotationMatrix2D((rect[0][0] / s, rect[0][1] / s), ang, 1.0)
@@ -461,7 +461,7 @@ def main():
         res['area_frac'] = round(crop.shape[0] * crop.shape[1] / (W * H), 4)
         res['corner_px'] = round(r_in / s, 1)          # radius of the corners of the shape that was found (0 = sharp corners)
         if off is not None and strength < .35:
-            res['verdict'] = 'TWIJFEL'; res['why'].append('the edge of the sticker is not equally visible on all four sides')
+            res['verdict'] = 'DOUBT'; res['why'].append('the edge of the sticker is not equally visible on all four sides')
     cv2.imwrite(a.out, crop)
     try:
         from PIL import Image

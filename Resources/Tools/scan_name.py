@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """File name in the collection scheme, from a Discogs link.
 
-python3 scan_naam.py <discogs-link> <side> [variant]
+python3 scan_name.py <discogs-link> <side> [variant]
   -> for example 2016_graduated_fool_vinyl_musiconvinyl_silver_sidea
 variant (optional, before the side): for example remixes, radio, v2, when two releases would get the same name
 
@@ -11,9 +11,9 @@ Scheme: year_title_format_label_country[_variant]_side
 import json, re, sys, unicodedata, urllib.request
 
 UA = 'Sleeve/0.3.1'
-LANDEN = {'US': 'usa', 'USA': 'usa', 'UK': 'uk', 'Europe': 'europe', 'Netherlands': 'netherlands',
+COUNTRIES = {'US': 'usa', 'USA': 'usa', 'UK': 'uk', 'Europe': 'europe', 'Netherlands': 'netherlands',
           'Germany': 'germany', 'Belgium': 'belgium', 'France': 'france', 'Japan': 'japan'}
-KLEUREN = ['black', 'white', 'red', 'orange', 'yellow', 'gold', 'silver', 'green', 'blue', 'pink', 'purple',
+COLOURS = ['black', 'white', 'red', 'orange', 'yellow', 'gold', 'silver', 'green', 'blue', 'pink', 'purple',
            'magenta', 'clear', 'transparent', 'grey', 'gray', 'brown', 'turquoise', 'cream', 'marbled', 'splatter']
 
 
@@ -52,7 +52,7 @@ def fetch(url):
     return scan_net.fetch(url)
 
 
-def naam(url, kant, extra='', year=''):
+def release_name(url, part, extra='', year=''):
     m = re.search(r'/release/(\d+)', url)
     if not m:
         mm = re.search(r'/master/(\d+)', url)
@@ -63,48 +63,48 @@ def naam(url, kant, extra='', year=''):
         rid = m.group(1)
     r = get(f'https://api.discogs.com/releases/{rid}')
     formats = {(item.get('name') or '').lower() for item in r.get('formats',[])}
-    if kant.startswith('cd') and 'vinyl' in formats and not formats.intersection({'cd','cdr'}):
+    if part.startswith('cd') and 'vinyl' in formats and not formats.intersection({'cd','cdr'}):
         raise ValueError('This Discogs link is for vinyl, but the scan is a CD. Use the link of the CD release.')
-    if kant.startswith('side') and formats.intersection({'cd','cdr'}) and 'vinyl' not in formats:
+    if part.startswith('side') and formats.intersection({'cd','cdr'}) and 'vinyl' not in formats:
         raise ValueError('This Discogs link is for a CD, but the scan is vinyl. Use the link of the vinyl release.')
-    jaar = str(year).strip() if str(year or '').strip().isdigit() else str(r.get('year') or (r.get('released') or '0000')[:4])   # the user can correct the year
-    titel = slug(r.get('title'))
+    release_year = str(year).strip() if str(year or '').strip().isdigit() else str(r.get('year') or (r.get('released') or '0000')[:4])   # the user can correct the year
+    title = slug(r.get('title'))
     fm = (r.get('formats') or [{}])[0]
     fname = (fm.get('name') or '').lower()
     desc = [(d or '').lower() for d in (fm.get('descriptions') or [])] + [w.lower() for w in re.split(r'[\s,/]+', fm.get('text') or '')]
     if fname == 'vinyl':
-        formaat = 'vinyl'
+        fmt = 'vinyl'
     elif fname in ('cd', 'cdr'):
-        formaat = 'cdsingle' if 'single' in desc else ('maxicd' if 'maxi-single' in desc else 'cd')
+        fmt = 'cdsingle' if 'single' in desc else ('maxicd' if 'maxi-single' in desc else 'cd')
     else:
-        formaat = slug(fname) or 'unknown'
+        fmt = slug(fname) or 'unknown'
     labels = [slug((l.get('name') or '').split('(')[0]).replace('_', '') for l in (r.get('labels') or [])]
-    voorkeur = ['musiconvinyl', 'goldilox', 'dino', 'emi', 'bmg', 'sony', 'columbia']   # labels from the scheme
-    label = next((v for v in voorkeur if any(v in l for l in labels)), labels[0] if labels else '')
-    if label.startswith('universal') and jaar.isdigit() and int(jaar) >= 2009 and any((a.get('name') or '').split('(')[0].strip().casefold()=='anouk' for a in r.get('artists',[])):
+    preferred = ['musiconvinyl', 'goldilox', 'dino', 'emi', 'bmg', 'sony', 'columbia']   # labels from the scheme
+    label = next((v for v in preferred if any(v in l for l in labels)), labels[0] if labels else '')
+    if label.startswith('universal') and release_year.isdigit() and int(release_year) >= 2009 and any((a.get('name') or '').split('(')[0].strip().casefold()=='anouk' for a in r.get('artists',[])):
         label = 'goldilox'                              # Anouk on Universal = own label Goldilox
-    land = '' if formaat == 'vinyl' else (LANDEN.get(r.get('country') or '', slug(r.get('country'))) or 'netherlands')   # empty = netherlands
-    kleur = next((k for k in KLEUREN if k in desc), '')
-    if formaat == 'vinyl' and not kleur:
-        kleur = 'black'
+    country = '' if fmt == 'vinyl' else (COUNTRIES.get(r.get('country') or '', slug(r.get('country'))) or 'netherlands')   # empty = netherlands
+    colour = next((k for k in COLOURS if k in desc), '')
+    if fmt == 'vinyl' and not colour:
+        colour = 'black'
     promo = 'promo' in desc
-    if promo and formaat in ('cd', 'cdsingle', 'maxicd', 'cdr'):
-        formaat, promo = 'promocd', False               # as in the existing names
-    variant = '_'.join(x for x in [kleur, 'promo' if promo else ''] if x)
+    if promo and fmt in ('cd', 'cdsingle', 'maxicd', 'cdr'):
+        fmt, promo = 'promocd', False               # as in the existing names
+    variant = '_'.join(x for x in [colour, 'promo' if promo else ''] if x)
     # Sleeve 0.5.60: own name template (Settings, SLEEVE_NAME_TEMPLATE), parts joined with _. The default is the
     # collection scheme below; empty parts are left out.
-    waarden = {'year': jaar, 'title': titel, 'format': formaat, 'label': label, 'country': land, 'colour': kleur,
+    values = {'year': release_year, 'title': title, 'format': fmt, 'label': label, 'country': country, 'colour': colour,
                'variant': '_'.join(x for x in [variant, slug(extra)] if x), 'catno': slug((r.get('labels') or [{}])[0].get('catno')),
                'date': (r.get('released') or '').replace('-', '') if re.fullmatch(r'\d{4}-\d{2}-\d{2}', r.get('released') or '') else '',
-               'artist': slug(' '.join(a.get('name', '') for a in r.get('artists', [])[:1]).split('(')[0]), 'part': kant}
-    sjabloon = template()
-    if sjabloon != DEFAULT_TEMPLATE:
-        return '_'.join(waarden[t] for t in sjabloon.split('_') if waarden.get(t))
-    delen = [jaar, titel, formaat, label, land, variant, slug(extra), kant]
-    return '_'.join(x for x in delen if x)
+               'artist': slug(' '.join(a.get('name', '') for a in r.get('artists', [])[:1]).split('(')[0]), 'part': part}
+    chosen = template()
+    if chosen != DEFAULT_TEMPLATE:
+        return '_'.join(values[t] for t in chosen.split('_') if values.get(t))
+    fields = [release_year, title, fmt, label, country, variant, slug(extra), part]
+    return '_'.join(x for x in fields if x)
 
 
 if __name__ == '__main__':
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    print(naam(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ''))
+    print(release_name(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ''))

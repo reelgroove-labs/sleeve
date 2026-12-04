@@ -4,7 +4,7 @@ the background just outside it, Sleeve reports doubt with the reason (scan again
 dark paper behind it: no message."""
 import os, sys, json, tempfile, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources', 'Tools'))
-import scan_feitenroute as FR
+import scan_facts_route as FR
 DPI = 150; pm = DPI / 25.4
 def raw_with(background):
     W, H = int(330 * pm), int(330 * pm); img = np.full((H, W, 4), 255, np.uint8); img[:, :, :3] = background
@@ -12,7 +12,7 @@ def raw_with(background):
     p = os.path.join(tempfile.mkdtemp(), 'insert_raw.png'); cv2.imwrite(p, img)
     json.dump({'dpi': DPI, 'scans': []}, open(p + '.scans.json', 'w'))
     return p
-facts = {'verdict': 'GOED', 'precise_mm': [15.0, 15.0, 300.0, 300.0]}
+facts = {'verdict': 'GOOD', 'precise_mm': [15.0, 15.0, 300.0, 300.0]}
 lid = FR.paper_on_lid(raw_with(230), facts)
 dark = FR.paper_on_lid(raw_with(40), facts)
 assert lid and 'white paper on the white scanner lid' in lid and 'dark paper behind it' in lid, lid

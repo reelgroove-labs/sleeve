@@ -4,7 +4,7 @@ scan only the choice 'which scan where' is computed at working scale, without a 
 done with the present code and with an earlier version (default the last commit), and the two maps are compared.
 Maps are kept per version of the merge code.
 
-snel.py [name ...] [--tegen REF] [--jobs N]
+quick.py [name ...] [--against REF] [--jobs N]
 
 Ends with the releases that need the full test (reference.py run ...). A change outside merging (cutting, turning
 upright) is not seen here; use the normal test for that."""
@@ -63,11 +63,11 @@ def choice_map(tools, chash, name, tag, part, files):
     if out.exists():
         return out, True
     out.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix='sleeve-snel-'))
+    work = Path(tempfile.mkdtemp(prefix='sleeve-quick-'))
     try:
-        cmd = [str(PY if PY.exists() else sys.executable), str(Path(tools) / 'scan_stitch.py'), str(work / 'x.png'), *files, '--vorm', 'ruw', '--klein']
+        cmd = [str(PY if PY.exists() else sys.executable), str(Path(tools) / 'scan_stitch.py'), str(work / 'x.png'), *files, '--shape', 'raw', '--small']
         if part in DISC:
-            cmd.append('--plaat-onderdeel')
+            cmd.append('--record-part')
         r = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, STITCH_CHOICE_ONLY=str(out)), timeout=3600)
         if not out.exists():
             return f'no map ({(r.stderr or r.stdout).strip().splitlines()[-1:] })', False
@@ -79,13 +79,13 @@ def choice_map(tools, chash, name, tag, part, files):
 def main():
     import cv2, numpy as np
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('names', nargs='*'); p.add_argument('--tegen', default='HEAD'); p.add_argument('--jobs', type=int, default=2)   # 8 GB of memory: two at a time
+    p.add_argument('names', nargs='*'); p.add_argument('--against', default='HEAD'); p.add_argument('--jobs', type=int, default=2)   # 8 GB of memory: two at a time
     a = p.parse_args()
     t0 = time.time()
     new_tools = ROOT / 'Resources/Tools'; new_hash = code_hash(new_tools)
-    tmp = Path(tempfile.mkdtemp(prefix='sleeve-oud-')); old_tools(a.tegen, tmp); old_hash = code_hash(tmp)
+    tmp = Path(tempfile.mkdtemp(prefix='sleeve-old-')); old_tools(a.against, tmp); old_hash = code_hash(tmp)
     todo = [x for x in parts() if not a.names or x[0] in a.names]
-    print(f'{len(todo)} parts; code now {new_hash}, {a.tegen} {old_hash}' + ('  (same stitch code: nothing can change)' if new_hash == old_hash else ''), flush=True)
+    print(f'{len(todo)} parts; code now {new_hash}, {a.against} {old_hash}' + ('  (same stitch code: nothing can change)' if new_hash == old_hash else ''), flush=True)
     if new_hash == old_hash:
         shutil.rmtree(tmp, ignore_errors=True); return
     jobs = []
@@ -110,7 +110,7 @@ def main():
     print(f'({time.time() - t0:.0f} s)')
     if changed:
         print('Full test needed for: ' + ' '.join(changed))
-        print('  python3 Tests/feiten/reference.py run ' + ' '.join(changed))
+        print('  python3 Tests/facts/reference.py run ' + ' '.join(changed))
     else:
         print('No part chooses its scans differently: the stitch change does not change these releases.')
 

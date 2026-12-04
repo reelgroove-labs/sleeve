@@ -3,7 +3,7 @@ import json, os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Resources/Tools')); sys.path.insert(0, str(ROOT / 'Resources'))
-import scan_cd as C, scan_cd_feiten as F, scan_cd_route as R
+import scan_cd as C, scan_cd_facts as F, scan_cd_route as R
 
 # test_digisleeve_key: Discogs "Digisleeve" is its own packaging, not a digipak
 assert C.cd_packaging(['cd'], ['Digisleeve']) == 'digisleeve'
@@ -32,13 +32,13 @@ assert {'booklet_01', 'booklet_12', 'extra_01', 'tray', 'outside', 'slipcasefron
 
 # psd (not allowed as input by the app) becomes a PNG copy for CDs
 work = tempfile.mkdtemp()
-psd = ROOT.parents[1] / 'onderzoek/tof-cd-20261129/bron/2022_trails_of_fails_jewelcase_cd.psd'
+psd = ROOT.parents[1] / 'test-scans/unreadable/2022_trails_of_fails_jewelcase_cd.psd'
 if psd.exists():
     use = B.cd_readable([str(psd)])
     assert use[str(psd)].endswith('.png'), use
 
 # test_superjewel_cross: a real cross-shaped back card (Scan 3, inlay) is cut correctly at about 153 x 132
-scan3 = ROOT.parents[1] / 'onderzoek/cd-feiten/gf-superjewel-nl/Scan 3.png'
+scan3 = ROOT.parents[1] / 'test-scans/superjewel/Scan 3.png'
 if scan3.exists():
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
@@ -46,11 +46,11 @@ if scan3.exists():
     with Image.open(scan3) as im:
         w, h = im.size; dpi = im.info['dpi'][0]; im.convert('RGBA').save(raw)
     json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(raw + '.scans.json', 'w'))
-    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'inlay', '--format', 'cd-superjewel',
+    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_facts.py'), raw, 'inlay', '--format', 'cd-superjewel',
                         '--out', os.path.join(d, 'crop.png')], capture_output=True, text=True)
     res = json.loads(r.stdout[r.stdout.index('{'):r.stdout.rindex('}') + 1])
     box = res.get('precise_mm') or res.get('box_mm')
-    assert res.get('verdict') == 'GOED' and abs(max(box[2:]) - 153) <= 3 and abs(min(box[2:]) - 132) <= 3, (res.get('verdict'), box, res.get('why'))
+    assert res.get('verdict') == 'GOOD' and abs(max(box[2:]) - 153) <= 3 and abs(min(box[2:]) - 132) <= 3, (res.get('verdict'), box, res.get('why'))
 
 # test_cross_notch_not_missing: a cross shape has nothing in its four corners; a gap there is not a missing piece
 import numpy as np
@@ -58,7 +58,7 @@ cov = np.ones((132 * 2, 153 * 2), bool); cov[:6, -10:] = False        # 15 mm2 o
 r = {}; F.NOTCH_MM = (15.0, 8.0); F.missing_part(r, cov, 2.0); F.NOTCH_MM = None
 assert 'verdict' not in r, r
 r = {}; F.missing_part(r, cov, 2.0)
-assert r.get('verdict') == 'FOUT', r                                    # without a cross shape it IS missing
+assert r.get('verdict') == 'FAILED', r                                    # without a cross shape it IS missing
 
 # test_auto_format_is_cd: the app often sends format 'auto'; then a CD slot or a Discogs CD makes it a CD
 assert B.is_cd({'format': 'cd'}) and B.is_cd({'format': 'cd-superjewel'}) and not B.is_cd({'format': 'vinyl'})
@@ -85,16 +85,16 @@ if ta.exists():
     with Image.open(ta) as im:
         w, h = im.size; dpi = im.info['dpi'][0]; im.convert('RGBA').save(raw)
     json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(raw + '.scans.json', 'w'))
-    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'cd', '--format', 'cd',
+    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_facts.py'), raw, 'cd', '--format', 'cd',
                         '--out', os.path.join(d, 'crop.png')], capture_output=True, text=True)
-    res = json.load(open(os.path.join(d, 'crop.png') + '.feiten.json'))
+    res = json.load(open(os.path.join(d, 'crop.png') + '.facts.json'))
     # test_stack_ring_kept: by default only the 15 mm spindle hole is transparent; the stacking ring stays
     assert abs(res.get('hole_diameter_mm', 0) - 15.2) < .6, res.get('hole_diameter_mm')
     assert (res.get('recentred_on_hole_mm') or 0) > .5, {k: res.get(k) for k in ('hole_offset_mm', 'recentred_on_hole_mm', 'why')}
     assert not any('directions more than' in w_ for w_ in res.get('why') or []), res.get('why')
 
 # test_cross_back_whole: the cross-shaped back card (GF CDX back, Scan 4) is cut out whole, flaps included
-s4 = ROOT.parents[1] / 'onderzoek/cd-feiten/gf-superjewel-nl/Scan 4.png'
+s4 = ROOT.parents[1] / 'test-scans/superjewel/Scan 4.png'
 if s4.exists():
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
@@ -102,7 +102,7 @@ if s4.exists():
     with Image.open(s4) as im:
         w, h = im.size; dpi = im.info['dpi'][0]; im.convert('RGBA').save(raw)
     json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(raw + '.scans.json', 'w'))
-    subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'back', '--format', 'cd-superjewel',
+    subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_facts.py'), raw, 'back', '--format', 'cd-superjewel',
                     '--out', os.path.join(d, 'c.png')], capture_output=True, text=True)
     with Image.open(os.path.join(d, 'c.png')) as c:
         mm = sorted(v / dpi * 25.4 for v in c.size)

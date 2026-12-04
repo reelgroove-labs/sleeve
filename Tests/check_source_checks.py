@@ -3,7 +3,7 @@ from pathlib import Path
 import sys,json
 import cv2 as cv,numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Resources/Tools'))
-import scan_feiten as facts
+import scan_facts as facts
 import scan_stitch as stitch
 import scan_final_check as final
 import scan_window_detail as detail
@@ -189,14 +189,14 @@ print('Observed paper white retained; fitted midtones, ink, color and ordering p
 
 # Numbered track rows include leading zeros. Coarse readable text by itself
 # cannot approve a label whose track rows could not actually be levelled.
-import scan_rechtop as upright
+import scan_upright as upright
 from unittest.mock import patch,mock_open
 import io,contextlib
 track={'text':'01 RUN AWAY TOGETHER','box':(300,600,800,650),'height':50,'width':500}
 assert upright.numbered_track_lines([track],(1000,1000,3))==[track]
-for how,expected in [('none','TWIJFEL'),('tracklist (5 lines)','GOED')]:
+for how,expected in [('none','DOUBT'),('tracklist (5 lines)','GOOD')]:
  captured=io.StringIO()
- with patch.object(sys,'argv',['scan_rechtop','unused','--disc','--words','unused.json']),patch('builtins.open',mock_open(read_data='[]')),patch.object(upright,'disc_angle',return_value=(0,{0:80,180:0},['level: '+how])),contextlib.redirect_stdout(captured):
+ with patch.object(sys,'argv',['scan_upright','unused','--disc','--words','unused.json']),patch('builtins.open',mock_open(read_data='[]')),patch.object(upright,'disc_angle',return_value=(0,{0:80,180:0},['level: '+how])),contextlib.redirect_stdout(captured):
   upright.main()
  assert json.loads(captured.getvalue())['verdict']==expected
 print('Leading-zero tracks level correctly; unlevelled labels stay uncertain.')

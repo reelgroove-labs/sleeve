@@ -82,8 +82,8 @@ assert sent('http://api.discogs.com/database/search','abc') is None
 sys.path.insert(0,str(root/'Resources'));import studio_bridge as B
 with tempfile.TemporaryDirectory(dir=work) as folder:
  folder=Path(folder);output=folder/'output';output.mkdir();staging=folder/'work';staging.mkdir()
- # name without a part (Voorbeeld_sidea.png would be recognised as 'sidea': that is a fact)
- sample=folder/'Voorbeeld.png';shutil.copy(root/'Resources/Samples/Voorbeeld_sidea.png',sample)
+ # name without a part (Sample_sidea.png would be recognised as 'sidea': that is a fact)
+ sample=folder/'Example.png';shutil.copy(root/'Resources/Samples/Sample_sidea.png',sample)
  try:
   B.scan({'output':str(output),'discogs':'https://www.discogs.com/release/33664818','useColour':True},[{'path':str(sample),'part':'sidea'}],staging);raise AssertionError('scan without slots must refuse')
  except ValueError as e:assert 'slots' in str(e)

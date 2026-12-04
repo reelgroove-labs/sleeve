@@ -31,8 +31,8 @@ base = f'http://127.0.0.1:{server.server_address[1]}/'
 waited = []
 assert scan_net.fetch(base + 'busy', sleep=waited.append) == b'{"title": "Demo"}' and calls['busy'] == 2 and len(waited) == 1
 assert scan_net.fetch(base + 'busy', sleep=waited.append) == b'{"title": "Demo"}' and calls['busy'] == 2      # from memory
-import scan_naam, scan_discogs
-assert scan_naam.get(base + 'busy') == {'title': 'Demo'} and scan_discogs.get(base + 'busy') == b'{"title": "Demo"}' and calls['busy'] == 2
+import scan_name, scan_discogs
+assert scan_name.get(base + 'busy') == {'title': 'Demo'} and scan_discogs.get(base + 'busy') == b'{"title": "Demo"}' and calls['busy'] == 2
 for name, tries in (('gone', 1), ('down', 4)):             # a real 'not found' is not retried; a fault is, then reported
     try:
         scan_net.fetch(base + name, sleep=waited.append); raise AssertionError(name + ' should fail')
@@ -41,7 +41,7 @@ for name, tries in (('gone', 1), ('down', 4)):             # a real 'not found' 
 server.shutdown()
 
 # --- 2. side letter --------------------------------------------------------------------------
-import scan_feitenroute as FR
+import scan_facts_route as FR
 for text, want in (('SIDE A', 'a'), ('Side Two', 'b'), ('side 3', 'c'), ('STEREO\nKant B 33 RPM', 'b'), ('A-Side', 'a'), ('Seite 2', 'b'),
                    ('Side by side', None), ('Face a storm', None), ('On a side street', None), ('Queen For A Day', None), ('', None)):
     assert FR.side_letter(text) == want, (text, FR.side_letter(text), want)
@@ -51,20 +51,20 @@ import studio_bridge as B
 B.EVENT_STREAM = io.StringIO()
 fake = work / 'Tools'; fake.mkdir(exist_ok=True)
 pidfile = work / 'child.pid'
-(fake / 'scan_feitenroute.py').write_text(
+(fake / 'scan_facts_route.py').write_text(
     'import subprocess, sys, time\n'
     f'c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]); open({str(pidfile)!r}, "w").write(str(c.pid))\n'
     'print("SLEEVE_STEP hanging on purpose", file=sys.stderr, flush=True); time.sleep(120)\n')
 real_tools = B.TOOLS; B.TOOLS = fake; os.environ['SLEEVE_PART_TIMEOUT'] = '2'
-t0 = time.time(); result = B.feiten_part({}, 'front', [str(root / 'Resources/Samples/Voorbeeld_sidea.png')], work, work / 'hang')
+t0 = time.time(); result = B.facts_part({}, 'front', [str(root / 'Resources/Samples/Sample_sidea.png')], work, work / 'hang')
 took = time.time() - t0
-assert result['verdict'] == 'FOUT' and 'stopped after' in result['why'][0] and took < 20, (result, took)
+assert result['verdict'] == 'FAILED' and 'stopped after' in result['why'][0] and took < 20, (result, took)
 time.sleep(0.5)
 child_pid = int(pidfile.read_text())
 alive = subprocess.run(['/bin/ps', '-o', 'stat=', '-p', str(child_pid)], capture_output=True, text=True).stdout.strip()
 assert not alive or alive.startswith('Z'), 'the hanging part left a process behind: ' + alive
 B.TOOLS = real_tools; del os.environ['SLEEVE_PART_TIMEOUT']
-assert 900 <= B.part_time_limit([str(root / 'Resources/Samples/Voorbeeld_sidea.png')]) < 960
+assert 900 <= B.part_time_limit([str(root / 'Resources/Samples/Sample_sidea.png')]) < 960
 
 # --- 4. a decision uses the facts of the first run ----------------------------------------------
 assert B.release_format({'format': 'cd', 'packaging': 'slimjewel'}, ['front']) == 'cd-slimjewel'
@@ -73,9 +73,9 @@ assert B.release_format({'format': 'vinyl', 'packaging': 'digipak'}, ['front']) 
 assert B.release_format({'format': 'auto'}, ['sidea']) == ''
 run = work / 'run'; run.mkdir(exist_ok=True)
 assert B.run_facts(run) is None
-(run / 'Studio-verwerking.json').write_text(json.dumps({'action': 'scan', 'route': 'feiten', 'format': 'cd-cardsleeve', 'release_dpi': 1200.0}))
+(run / 'Studio-processing.json').write_text(json.dumps({'action': 'scan', 'route': 'facts', 'format': 'cd-cardsleeve', 'release_dpi': 1200.0}))
 assert B.run_facts(run) == ('cd-cardsleeve', 1200.0)
-(run / 'Studio-verwerking.json').write_text(json.dumps({'action': 'colour'}))
+(run / 'Studio-processing.json').write_text(json.dumps({'action': 'colour'}))
 assert B.run_facts(run) is None
 
 # --- 5. matching two sides never tints the label ------------------------------------------------
@@ -85,7 +85,7 @@ def disc(vinyl_bgr, path):
     im[r < 298] = (*vinyl_bgr, 255); im[r < 100] = (236, 234, 236, 255); cv2.imwrite(str(path), im)
 sa, sb = work / 'blue_sidea.png', work / 'blue_sideb.png'
 disc((170, 70, 2), sa); disc((160, 66, 0), sb)             # saturated blue vinyl: the red channel is (almost) black
-subprocess.run([sys.executable, str(root / 'Resources/Tools/scan_kleur_kanten.py'), str(sa), str(sb)], check=True, capture_output=True)
+subprocess.run([sys.executable, str(root / 'Resources/Tools/scan_side_colours.py'), str(sa), str(sb)], check=True, capture_output=True)
 for f in (sa, sb):
     label = cv2.imread(str(f), cv2.IMREAD_UNCHANGED)[300, 300, :3].astype(int)
     assert label.max() - label.min() <= 12 and label.min() >= 215, ('label tinted', f.name, label)
@@ -93,7 +93,7 @@ va, vb = cv2.imread(str(sa), cv2.IMREAD_UNCHANGED)[300, 520, :3].astype(int), cv
 assert abs(va[0] - vb[0]) <= 2 and abs(va[1] - vb[1]) <= 2, ('vinyl not matched', va, vb)
 disc((170, 70, 2), sa); disc((60, 160, 30), sb)             # really different sides: nothing is changed
 before = sb.read_bytes()
-subprocess.run([sys.executable, str(root / 'Resources/Tools/scan_kleur_kanten.py'), str(sa), str(sb)], check=True, capture_output=True)
+subprocess.run([sys.executable, str(root / 'Resources/Tools/scan_side_colours.py'), str(sa), str(sb)], check=True, capture_output=True)
 assert sb.read_bytes() == before
 
 checks = {'two_sides_matched_without_tinting_the_label': True, 'discogs_remembered_and_retried': True, 'side_letter_spellings': True, 'hanging_part_stopped_and_reported': True, 'decision_uses_first_run_facts': True}

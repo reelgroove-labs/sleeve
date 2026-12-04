@@ -13,16 +13,16 @@ assert 1 < gain.max() < C.BACKLIT_GAIN and 'label_exposure' not in note, (gain, 
 
 # 1b. a 'recognised' label that collapses to one point is not recognised (4 Dec 2026)
 samples = os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Samples')
-raw = Image.open(os.path.join(samples, 'Voorbeeld_sidea.png')).convert('RGBA'); oranje = os.path.join(samples, 'Oranje-referentie.png')
-with Image.open(oranje) as photo: assert C.photo_target(raw, photo) is None, 'a falsely recognised label gives the colour'
-assert C.shared_target([os.path.join(samples, 'Voorbeeld_sidea.png')], oranje) is None
+raw = Image.open(os.path.join(samples, 'Sample_sidea.png')).convert('RGBA'); orange = os.path.join(samples, 'Orange-reference.png')
+with Image.open(orange) as photo: assert C.photo_target(raw, photo) is None, 'a falsely recognised label gives the colour'
+assert C.shared_target([os.path.join(samples, 'Sample_sidea.png')], orange) is None
 # 1c. one colour for all sides: the side that was recognised best counts
 real = C.photo_target
 C.photo_target = lambda raw, reference: (np.array([50., 1, 2]), {'matches': 30 if raw.getpixel((5, 5))[0] else 60})
 t = tempfile.mkdtemp(); names = []
 for i, red in enumerate((200, 0)):
     names.append(os.path.join(t, f'{i}.png')); Image.new('RGBA', (20, 20), (red, 0, 0, 255)).save(names[-1])
-assert C.shared_target(names, oranje)[1]['matches'] == 60 and C.shared_target(names[::-1], oranje)[1]['matches'] == 60
+assert C.shared_target(names, orange)[1]['matches'] == 60 and C.shared_target(names[::-1], orange)[1]['matches'] == 60
 C.photo_target = real
 
 # 2. cut-out record: white label with black edge, purple vinyl, transparent hole and outside

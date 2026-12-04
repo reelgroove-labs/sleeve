@@ -21,7 +21,7 @@ payloads=[{'phase':'Comparing scans','fraction':.25,'scope':'preparation','units
  {'phase':'Finishing transitions','fraction':.5,'scope':'component','unitsDone':4,'unitsTotal':8,'completedParts':1},
  {'phase':'Saving disc','fraction':None,'scope':'component'},
  {'phase':'Making names','fraction':None,'scope':'finishing','completedParts':6}]
-worker.write_text('import json\nprint("[2/6] bron.png")\n'+''.join('print('+repr('SLEEVE_PROGRESS '+json.dumps(payload))+')\n' for payload in payloads))
+worker.write_text('import json\nprint("[2/6] source.png")\n'+''.join('print('+repr('SLEEVE_PROGRESS '+json.dumps(payload))+')\n' for payload in payloads))
 p=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,timeout=10)
 assert p.returncode==0,p.stderr
 progress=[json.loads(line) for line in p.stdout.splitlines() if json.loads(line).get('event')=='progress']

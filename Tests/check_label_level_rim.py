@@ -3,10 +3,10 @@ title; the rough orientation can also be more than 7.5 degrees off. Synthetic: a
 degrees and rim text around it; after levelling the tracklist must be within 0.5 degrees."""
 import os, sys, math, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources', 'Tools'))
-import scan_rechtop as R
+import scan_upright as R
 # 1. Real label (fixture) that came out 7.7 degrees tilted in 0.5.57; fast reading (CPU).
 R.accurate_is_slow = lambda: True
-fix = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'hny_geel_2023_kant_b_label.jpg'))
+fix = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'hny_yellow_2023_side_b_label.jpg'))
 hny = ['Anouk', 'Hotel New York', 'Girl', 'Heaven Knows', 'More Than You Deserve', 'Falling Sun', 'Lost', 'Alright', 'Help', 'Our Own Love', 'Jerusalem', 'One Word', 'I Spy', 'Fading']
 a_, how_ = R.level_label(fix, 0.0, hny)
 assert how_.startswith('tracklist') and abs(a_ - 7.7) <= .5, (a_, how_)

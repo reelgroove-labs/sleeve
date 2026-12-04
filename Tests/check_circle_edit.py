@@ -15,7 +15,7 @@ def job(req,name,ok=True):
  events=[json.loads(line) for line in p.stdout.splitlines() if line.startswith('{')]
  return events
 w,h=900,800;y,x=np.ogrid[:h,:w];arr=np.empty((h,w,4),dtype=np.uint8);arr[:,:,0]=x%256;arr[:,:,1]=y%256;arr[:,:,2]=(x+y)%256;arr[:,:,3]=255;arr[365:375,445:455,3]=0
-source=work/'bron.png';icc=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes();Image.fromarray(arr).save(source,icc_profile=icc,dpi=(600,600))
+source=work/'source.png';icc=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes();Image.fromarray(arr).save(source,icc_profile=icc,dpi=(600,600))
 original=source.read_bytes();req={'action':'manualCrop','inputs':[{'path':str(source),'part':'cd'}],'sourceSignature':signature(source),'cropX':.5,'cropY':.5,'cropDiameter':.8,'cropPart':'cd'}
 events=job(req,'crop');file=next(e['files'][0] for e in events if e['event']=='outputs');result=Path(file['path']);out=np.array(Image.open(result))
 assert out.shape==(640,640,4)
@@ -34,8 +34,8 @@ r=dict(req,inputs=[{'path':str(jpg),'part':'cd'}],sourceSignature=signature(jpg)
 events=job(r,'exif');p=Path(next(e['files'][0]['path'] for e in events if e['event']=='outputs'));actual=np.array(Image.open(p));H,W=rotated.shape[:2];d=round(.5*min(W,H));left=round(.5*W-d/2);top=round(.5*H-d/2)
 assert np.array_equal(actual[:,:,:3],rotated[top:top+d,left:left+d,:3]);checks['exif_orientation_matches_preview']=True
 # Exercise the real scan engine with an explicitly selected single part.
-sample=root/'Resources/Samples/Voorbeeld_sidea.png'
-events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'rerunPart':'sideb','useNames':False,'useStand':False,'useColour':False},'retry')
+sample=root/'Resources/Samples/Sample_sidea.png'
+events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'rerunPart':'sideb','useNames':False,'useOrientation':False,'useColour':False},'retry')
 outputs=[f for e in events if e['event']=='outputs' for f in e['files']];paths={f['path'] for f in outputs}
 assert len(paths)==1 and all(f.get('part')=='sideb' for f in outputs)
 checks['real_single_part_retry_keeps_explicit_side']=True

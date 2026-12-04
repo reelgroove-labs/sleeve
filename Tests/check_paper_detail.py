@@ -14,7 +14,7 @@ padding[~mask]=255
 assert not masked_detail_energy(padding,mask,6).any()
 print('Paper detail: padding does not change sharpness; real ink stays measurable.')
 
-from scan_feiten import white_margin_shadow
+from scan_facts import white_margin_shadow
 px_mm=20
 blank=np.full((80,1200,3),(250,128,128),np.float32)
 blank[:10,:,0]=225
@@ -28,7 +28,7 @@ colored=blank.copy();colored[:,:,1]=160
 assert white_margin_shadow(colored,px_mm)==0
 print('Margin: blank shadow measurable; light ink and coloured print protected.')
 
-from scan_feiten import trim_white_insert_sides
+from scan_facts import trim_white_insert_sides
 paper=np.full((1200,600,3),250,np.uint8);paper[:,-10:]=225
 _,cut=trim_white_insert_sides(paper,20)
 assert cut[1]>0

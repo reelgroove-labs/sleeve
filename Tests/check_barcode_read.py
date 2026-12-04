@@ -2,7 +2,7 @@
 barcode in 2.8 s later. So: try once more, and if that fails too, give the reason."""
 import os, sys, subprocess, json, types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
-import scan_vakken as V
+import scan_slots as V
 calls = []
 def fake(results):
     it = iter(results)

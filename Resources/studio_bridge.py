@@ -9,6 +9,7 @@ except ImportError:
  print(json.dumps({'event':'error','message':'The image components are missing. Quit Sleeve and first run Install image components.command from the download package.'}),flush=True)
  raise SystemExit(1)
 sys.path.insert(0,str(TOOLS))
+import scan_legacy
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
 EXTS={'.png','.jpg','.jpeg','.tif','.tiff','.bmp','.webp'}
 # CD names; vinyl does not use them
@@ -77,7 +78,7 @@ def release_url(value):
 
 # CD separately (owner's decision): with format cd, sorting and cutting go to own CD files and unreadable input is
 # converted; vinyl does not pass here.
-CD_TOOLS={'scan_vakken.py':'scan_cd.py','scan_feitenroute.py':'scan_cd_route.py'}
+CD_TOOLS={'scan_slots.py':'scan_cd.py','scan_facts_route.py':'scan_cd_route.py'}
 def release_is_cd(url):
  try:
   import scan_release as RI;return RI.info(release_url(url)).get('format')=='cd'
@@ -184,11 +185,11 @@ def layout_from_groups(rows):
  return layout
 
 def remember_layout(rows,layout):
- """Remember the arrangement per source folder (.anouk-referenties.json), so the slots are filled right away next
+ """Remember the arrangement per source folder (.sleeve-references.json), so the slots are filled right away next
  time. If writing fails (read-only), skip it."""
- parent=Path(rows[0]['path']).parent;p=parent/'.anouk-referenties.json'
+ parent=Path(rows[0]['path']).parent;p=parent/'.sleeve-references.json'
  try:
-  data=json.loads(p.read_text()) if p.exists() else {}
+  data=scan_legacy.load(p) if os.path.exists(scan_legacy.find(p)) else {}
   data['scan_groups']=layout
   data['reference_files']=[Path(r['path']).name for r in rows if r.get('reference')]
   p.write_text(json.dumps(data,ensure_ascii=False,indent=1))
@@ -197,17 +198,17 @@ def remember_layout(rows,layout):
 
 def report_outputs(folder,mapping=None,partial=False,part=None,parts=None):
  files=[];components={}
- try:components={r['name']:r for r in json.loads((folder/'Studio-onderdelen.json').read_text()).get('files',[]) if isinstance(r,dict) and 'name' in r}
+ try:components={r['name']:r for r in json.loads((folder/scan_legacy.PARTS_FILE).read_text()).get('files',[]) if isinstance(r,dict) and 'name' in r}
  except (OSError,ValueError,TypeError):pass
  for p in sorted(folder.glob('*')):
   if p.is_file() and not p.name.startswith('.') and p.suffix.lower() in EXTS:
-   match=re.search(r'_(side[abcd]|cd\d*|front|back|inside|insert|inlay|sticker)(?:_kleur)?(?:_\d+)?$',p.stem)
+   match=re.search(r'_(side[abcd]|cd\d*|front|back|inside|insert|inlay|sticker)(?:'+scan_legacy.COLOUR_COPY+r')?(?:_\d+)?$',p.stem)
    files.append({'path':str(p),'source':(mapping or {}).get(str(p),components.get(p.name,{}).get('source','')),'partial':partial,'part':part or (parts or {}).get(p.name) or (match[1] if match else components.get(p.name,{}).get('part','unknown'))})
  emit('outputs',files=files)
  return files
 
 def reference_photos(req,work):
- import scan_discogs as D,scan_naam as N
+ import scan_discogs as D,scan_name as N
  url=release_url(req.get('discogs',''))
  emit('status',message='Fetching reference photos from Discogs…')
  title,images=D.release_images(url)
@@ -248,20 +249,20 @@ def release_format(req,parts):
 def run_facts(output):
  """Format and resolution this folder was made with (for a later decision: same facts)."""
  try:
-  data=json.loads((Path(output)/'Studio-verwerking.json').read_text())
-  if data.get('route')=='feiten' and 'format' in data:return data['format'],float(data.get('release_dpi') or 0.0)
+  data=scan_legacy.load(Path(output)/'Studio-processing.json')
+  if data.get('route')=='facts' and 'format' in data:return data['format'],float(data.get('release_dpi') or 0.0)
  except (OSError,ValueError,TypeError):pass
  return None
 
 def label_grown(side_result):
  """How many mm the label on this side was enlarged all around (retouch of the side), 0 if not. A separate label from
- that side gets its own size back (scan_feitenroute --label-enlarged-mm)."""
+ that side gets its own size back (scan_facts_route --label-enlarged-mm)."""
  return 1.0 if 'paper label and printing enlarged 1 mm' in ((side_result or {}).get('applied') or '') else 0.0
 
 def side_result_for(output,path):
- """The result of the part that made this file (Studio-verwerking.json in that folder), or None."""
+ """The result of the part that made this file (Studio-processing.json in that folder), or None."""
  try:
-  data=json.loads((Path(output)/'Studio-verwerking.json').read_text())
+  data=scan_legacy.load(Path(output)/'Studio-processing.json')
   return next((r for r in data.get('results',[]) if r.get('path') and Path(r['path'])==Path(path)),None)
  except (OSError,ValueError,TypeError):return None
 
@@ -271,7 +272,7 @@ def same_record_size(by_part):
  different directions on the circle per side: A 294.6 / B 295.3 mm). If the difference is more than 0.3 mm, the
  larger side gets the size of the smaller one (which certainly stays inside the rounded edge), with the reason.
  Returns the adjusted results."""
- sys.path.insert(0,str(TOOLS));import scan_feitenroute as FR_
+ sys.path.insert(0,str(TOOLS));import scan_facts_route as FR_
  out=[]
  for pa,pb in (('sidea','sideb'),('sidec','sided')):
   ra,rb=(by_part.get(pa) or [None])[0],(by_part.get(pb) or [None])[0]
@@ -287,9 +288,9 @@ def same_record_size(by_part):
   big['size_mm']=[new_mm,new_mm];out.append(big)
  return out
 
-def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
- """One part through the facts route (scan_feitenroute.py); returns the result."""
- cmd=[sys.executable,str(tool('scan_feitenroute.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
+def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
+ """One part through the facts route (scan_facts_route.py); returns the result."""
+ cmd=[sys.executable,str(tool('scan_facts_route.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
  if req.get('variant'):cmd+=['--variant',req['variant']]
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
@@ -305,7 +306,7 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
   import scan_window_detail
   detail=req.get('windowDetail') or scan_window_detail.remembered_detail(files)
   if detail:cmd+=['--window-detail',str(detail)]
- if STOPPED.is_set():return {'part':part,'scans':files,'verdict':'FOUT','why':['stopped by you']}
+ if STOPPED.is_set():return {'part':part,'scans':files,'verdict':'FAILED','why':['stopped by you']}
  work.mkdir(parents=True,exist_ok=True)
  env=dict(os.environ)
  if req.get('labelExpandMM') == 1 and fmt=='vinyl' and part.startswith('side'):
@@ -335,24 +336,24 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
  finally:
   timer.cancel();OCR_CHILDREN.discard(process);shutil.rmtree(work,ignore_errors=True)
  if timed_out.is_set():
-  return {'part':part,'scans':files,'verdict':'FOUT','why':[f'stopped after {limit/60:.0f} minutes without a result (it hung). The other parts went on; process this part again.']}
+  return {'part':part,'scans':files,'verdict':'FAILED','why':[f'stopped after {limit/60:.0f} minutes without a result (it hung). The other parts went on; process this part again.']}
  err=''.join(err_lines)
  for line in (err or '').splitlines()[-5:]:emit('log',message=line)
  try:result=json.loads(out.strip().splitlines()[-1])
- except (ValueError,IndexError):return {'part':part,'scans':files,'verdict':'FOUT','why':[(err or 'no result').strip().splitlines()[-1] if (err or '').strip() else 'no result']}
+ except (ValueError,IndexError):return {'part':part,'scans':files,'verdict':'FAILED','why':[(err or 'no result').strip().splitlines()[-1] if (err or '').strip() else 'no result']}
  # Sleeve 0.5.52: a stitched or marked file (EXIF Software: PTGui, Microsoft ICE, ...) is not a scan; a part that
  # contains one is never simply GOOD (For Bitter Or Worse 2009 side A: watermark 'www.ptgui.com' got GOOD).
  sys.path.insert(0,str(TOOLS));import scan_dpi
  made=[(f,scan_dpi.derived_by(f)) for f in files];made=[(f,d) for f,d in made if d]
  if made and isinstance(result,dict):
   result.setdefault('why',[]).extend(f'{os.path.basename(f)} is not a scan: made by {d} (it puts scans together or marks them; it can carry a watermark)' for f,d in made)
-  if result.get('verdict')=='GOED':result['verdict']='TWIJFEL'
+  if result.get('verdict')=='GOOD':result['verdict']='DOUBT'
  return result
 
-VERDICT_WORDS={'GOED':'good','TWIJFEL':'in doubt','FOUT':'not made'}
+VERDICT_WORDS={'GOOD':'good','DOUBT':'in doubt','FAILED':'not made'}
 def verdict_word(result):return VERDICT_WORDS.get(result.get('verdict'),str(result.get('verdict')))
 
-def feiten_file(result):
+def facts_file(result):
  return {'path':result.get('path',''),'source':(result.get('scans') or [''])[0],'partial':False,'part':result.get('part','unknown'),
          'verdict':result.get('verdict'),'why':result.get('why',[]),'choices':result.get('choices',[]),'scans':result.get('scans',[]),
          'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails')}
@@ -376,7 +377,7 @@ def warm_up_text_recognition(work):
  threading.Thread(target=run,daemon=True).start()
 
 
-def feiten_scan(req,rows,layout,work):
+def facts_scan(req,rows,layout,work):
  """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
  by_name={Path(r['path']).name:r['path'] for r in rows}
@@ -390,7 +391,7 @@ def feiten_scan(req,rows,layout,work):
  missing=[]
  if req.get('discogs'):
   try:
-   import scan_naam as N
+   import scan_name as N
    m=re.search(r'/(release|master)/(\d+)',release_url(req['discogs']))
    r=N.get('https://api.discogs.com/'+('masters' if m[1]=='master' else 'releases')+'/'+m[2])
    if m[1]=='master':r=N.get('https://api.discogs.com/releases/'+str(r['main_release']))
@@ -419,14 +420,14 @@ def feiten_scan(req,rows,layout,work):
   # numbering
   occ={};seen={}
   for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
-  futures={pool.submit(feiten_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):part for i,(part,files) in enumerate(jobs)}
+  futures={pool.submit(facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):part for i,(part,files) in enumerate(jobs)}
   for future in CF.as_completed(futures):
    result=future.result();done+=1;results.append(result)
    emit('status',message=f'{futures[future]}: {verdict_word(result)} ({done} of {len(jobs)})')
    if result.get('applied'):emit('log',message=f'{futures[future]}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
-   if result.get('panels'):emit('outputs',files=[dict(feiten_file(result),path=q['path'],part=q['part']) for q in result['panels']])
-   elif result.get('path'):emit('outputs',files=[feiten_file(result)])
+   if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
+   elif result.get('path'):emit('outputs',files=[facts_file(result)])
    for why in result.get('why',[]):emit('warning',message=f'{futures[future]}: {why}')
  # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
  # was available beforehand'), now processed once more on its own
@@ -436,9 +437,9 @@ def feiten_scan(req,rows,layout,work):
    if not files_:continue
    emit('status',message=f'{part_}: processing again on its own (not enough memory while processing two parts at once)')
    same_=[f for p,f in jobs if p==part_];k_=next((n for n,f in enumerate(same_,1) if f==(r_.get('scans') or files_)),1)
-   again=feiten_part(req,part_,r_.get('scans') or files_,output,work/f'again-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,k_)
+   again=facts_part(req,part_,r_.get('scans') or files_,output,work/f'again-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,k_)
    results[results.index(r_)]=again
-   if again.get('path'):emit('outputs',files=[feiten_file(again)])
+   if again.get('path'):emit('outputs',files=[facts_file(again)])
    for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
  # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
  # slots (Hotel New York 2022: slot A reads 'B', slot B reads 'A'; side B was scanned first). Fact: the side on the
@@ -458,10 +459,10 @@ def feiten_scan(req,rows,layout,work):
    for p,r in side_res.items():
     r['part']=ren[p]
     r['why']=[w for w in (r.get('why') or []) if not w.startswith('the label says side')]
-    if not r['why'] and r.get('verdict')=='TWIJFEL':r['verdict']='GOED'
+    if not r['why'] and r.get('verdict')=='DOUBT':r['verdict']='GOOD'
    jobs=[(ren.get(part,part),files_) for part,files_ in jobs]
    emit('log',message='sides swapped to what the labels read: '+', '.join(f'{p[-1].upper()} -> {ren[p][-1].upper()}' for p in sorted(ren) if ren[p]!=p))
-   emit('outputs',files=[feiten_file(r) for r in side_res.values() if r.get('path')])
+   emit('outputs',files=[facts_file(r) for r in side_res.values() if r.get('path')])
  # A scan explicitly marked as a label is also exported separately. Keep it
  # in the original side job so the sharp label pixels can still be used there.
  if fmt == 'vinyl':
@@ -477,16 +478,16 @@ def feiten_scan(req,rows,layout,work):
     # A new side scan can also show the whole label (scanned without turning, TA clear A: 0009 and the separate label
     # scan 0013). Then take the scan with the sharpest label, measured like the label in the side (sharpest_label).
     try:
-     import scan_feitenroute as FR
+     import scan_facts_route as FR
      pick=FR.sharpest_label(explicit,release_dpi)
      if pick:explicit=[pick[0]];emit('log',message=f'{label}: {len(pick[4])} scans show the whole label; the sharpest is used ({Path(pick[0]).name})')
     except Exception as e:emit('log',message=f'{label}: choosing the sharpest label failed: {e}')
    if label in existing or len(explicit)!=1:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()}')
-   result=feiten_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
+   result=facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
    results.append(result)
    existing.add(label)
-   if result.get('path'):emit('outputs',files=[feiten_file(result)])
+   if result.get('path'):emit('outputs',files=[facts_file(result)])
    for note in result.get('why',[]):emit('warning',message=f'{label}: {note}')
   # No scan shows the whole label (STTOF 2025: the label scans are 102 mm, the label 100 mm), but the side was made
   # and the label is on it: take the separate label from the stitched image of that side (same label route: edge and
@@ -498,20 +499,20 @@ def feiten_scan(req,rows,layout,work):
    if any(r.get('part')==label and r.get('path') for r in results) or not side_r:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()} from the merged side (no scan shows the whole label)')
    grown=label_grown(side_r)
-   result=feiten_part(req,label,[side_r['path']],output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,label_enlarged_mm=grown)
+   result=facts_part(req,label,[side_r['path']],output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,label_enlarged_mm=grown)
    if not result.get('path'):
     emit('log',message=f'{label}: no separate label from the merged side ({"; ".join(result.get("why") or [])})');continue
    result['applied']=(result.get('applied','')+' cut from the merged side (no scan shows the whole label)').strip()
    results=[r for r in results if r.get('part')!=label]          # replace a failed separate label (without a file)
    results.append(result);existing.add(label)
-   emit('outputs',files=[feiten_file(result)])
+   emit('outputs',files=[facts_file(result)])
    for note in result.get('why',[]):emit('warning',message=f'{label}: {note}')
  # Fact: front and back are the same sleeve, so the same size; the inserts of one release are the same print, so the
  # same size. If one deviates, then doubt (with the sizes).
  def dims(r):return sorted(r.get('size_mm') or [0,0])
  changed=[]
  def doubt(r,msg):
-  r['verdict']='TWIJFEL';r.setdefault('why',[]).append(msg)
+  r['verdict']='DOUBT';r.setdefault('why',[]).append(msg)
   if 'keep' not in (r.get('choices') or []):r['choices']=['keep']+list(r.get('choices') or [])
   changed.append(r)
  by_part={}
@@ -536,35 +537,35 @@ def feiten_scan(req,rows,layout,work):
   if near:
    o=dims(near[0])
    doubt(r,f'this insert is {d[1]} x {d[0]} mm, another is {o[1]} x {o[0]} mm: almost the same, so probably the same sheet cut differently')
- if changed:emit('outputs',files=[feiten_file(r) for r in {id(r):r for r in changed}.values()])
+ if changed:emit('outputs',files=[facts_file(r) for r in {id(r):r for r in changed}.values()])
  # Fact: side A and B (C and D) are the same record: even out the colour difference of the scanner
  made={r['part']:r['path'] for r in results if r.get('path') and r.get('part','').startswith('side')}
  for x,y in (('sidea','sideb'),('sidec','sided')):
   if x in made and y in made:
    emit('status',message=f'Same record, same colour: matching {x} and {y}')
    try:
-    cp=subprocess.run([sys.executable,str(TOOLS/'scan_kleur_kanten.py'),made[x],made[y]],capture_output=True,text=True,timeout=600)
+    cp=subprocess.run([sys.executable,str(TOOLS/'scan_side_colours.py'),made[x],made[y]],capture_output=True,text=True,timeout=600)
     for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
    except subprocess.TimeoutExpired:
     emit('warning',message=f'{x} and {y}: matching the colour took too long and was skipped; both sides are kept as scanned.')
  files=[]
  for r in results:
-  if r.get('panels'):files+=[dict(feiten_file(r),path=q['path'],part=q['part']) for q in r['panels']]
-  elif r.get('path'):files.append(feiten_file(r))
+  if r.get('panels'):files+=[dict(facts_file(r),path=q['path'],part=q['part']) for q in r['panels']]
+  elif r.get('path'):files.append(facts_file(r))
  fast=[r.get('part') for r in results if r.get('ocr_fast_only')]
  if fast:emit('warning',message=f"Text was read in fast mode only for {', '.join(p for p in fast if p)}: the accurate macOS text recognition was unavailable. Check which way up the labels and stickers are, and the sides. Restarting the Mac usually brings it back.")
- (output/'Studio-verwerking.json').write_text(json.dumps({'action':'scan','route':'feiten','format':run_format,'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':results,'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
+ (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':run_format,'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':results,'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
  if not files:raise ValueError('No processed images were made: '+' '.join(f"{r.get('part')}: {'; '.join(r.get('why') or ['no reason'])}." for r in results))
  # A part that could not be made has no file and so is not in the final check: report it here clearly, with the reason
  # (never let it vanish silently).
  failed=[r for r in results if not r.get('path') and not r.get('panels')]
- good=sum(r.get('verdict')=='GOED' for r in results);doubt=len(results)-good-len(failed)
+ good=sum(r.get('verdict')=='GOOD' for r in results);doubt=len(results)-good-len(failed)
  note=(' Missing according to Discogs: side '+', '.join(x.upper() for x in missing)+'.') if missing else ''
  fail_note=''.join(f" NOT MADE: {r.get('part')} – {'; '.join(r.get('why') or ['no reason given'])}." for r in failed)
  for r in failed:emit('warning',message=f"NOT MADE: {r.get('part')} – {'; '.join(r.get('why') or ['no reason given'])}")
  emit('complete',message=f'{len(results)} parts processed: {good} good'+(f', {doubt} in doubt' if doubt else '')+(f', {len(failed)} not made' if failed else '')+('. Decide in the Final Check.' if doubt else '.')+fail_note+note,path=str(output))
 
-def feiten_decide(req,work):
+def facts_decide(req,work):
  """Decision of the user for one part: remember it and make that part again."""
  part=req.get('part');files=req.get('scans') or []
  if part not in PARTS or not files:raise ValueError('Choose a part to decide on.')
@@ -575,17 +576,17 @@ def feiten_decide(req,work):
  old=Path(req.get('path','')) if req.get('path') else None
  if choice=='keep' and old and old.exists():
   # "Leave as is" = done: the existing file stays exactly as it is, make nothing again.
-  sys.path.insert(0,str(TOOLS));import scan_feitenroute as FR
+  sys.path.insert(0,str(TOOLS));import scan_facts_route as FR
   FR.save_decision(os.path.dirname(files[0]),files,part,decision)
-  result={'path':str(old),'part':part,'scans':files,'verdict':'GOED','why':[],'choices':[],'applied':'kept as it is (your decision)'}
-  emit('outputs',files=[dict(feiten_file(result),replace=True)])
+  result={'path':str(old),'part':part,'scans':files,'verdict':'GOOD','why':[],'choices':[],'applied':'kept as it is (your decision)'}
+  emit('outputs',files=[dict(facts_file(result),replace=True)])
   emit('complete',message=f'{part}: kept as it is. Nothing changed.');return
  output=old.parent if old else Path(req['output'])
  # Fact: a decision only changes what you choose. The part is made again with the same format, packaging and
  # resolution as the first time.
  fmt,release_dpi=run_facts(output) or (release_format(req,[part]),0.0)
  grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label from the side
- result=feiten_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)
+ result=facts_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)
  if old and result.get('path') and Path(result['path'])!=old and old.exists():
   shutil.move(result['path'],old);result['path']=str(old)
  # Fact: side A and B (C and D) are the same record. A side that is made again gets the colour of its other side again
@@ -595,10 +596,10 @@ def feiten_decide(req,work):
   me=Path(result['path']);mate=me.with_name(re.sub(r'_'+part+r'(?=(_\d+)?$)','_'+other,me.stem)+me.suffix)
   if mate!=me and mate.exists():
    try:
-    cp=subprocess.run([sys.executable,str(TOOLS/'scan_kleur_kanten.py'),str(me),str(mate),'--first-only'],capture_output=True,text=True,timeout=600)
+    cp=subprocess.run([sys.executable,str(TOOLS/'scan_side_colours.py'),str(me),str(mate),'--first-only'],capture_output=True,text=True,timeout=600)
     for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
    except subprocess.TimeoutExpired:emit('warning',message=f'{part}: matching the colour to {other} took too long; kept as scanned.')
- if result.get('path'):emit('outputs',files=[dict(feiten_file(result),replace=True)])
+ if result.get('path'):emit('outputs',files=[dict(facts_file(result),replace=True)])
  emit('complete',message=f'{part}: {verdict_word(result)}'+(f' ({result.get("applied")})' if result.get('applied') else ''))
 
 
@@ -612,11 +613,11 @@ def scan(req,rows,work):
   if part not in PARTS:raise ValueError('Choose a valid part.')
   if any(row.get('reference') for row in rows):raise ValueError('Choose only the source images for this part.')
   output=job_folder(req,'Scans');emit('destination',path=str(output))
-  result=feiten_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,release_format(req,[part]))
+  result=facts_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,release_format(req,[part]))
   if not result.get('path'):raise ValueError('This part could not be made: '+'; '.join(result.get('why',[])))
-  files=[feiten_file(result)];JOB_OUTPUTS[files[0]['path']]=files[0]
+  files=[facts_file(result)];JOB_OUTPUTS[files[0]['path']]=files[0]
   emit('outputs',files=files)
-  (output/'Studio-verwerking.json').write_text(json.dumps({'action':'scan','route':'feiten','format':release_format(req,[part]),'release_dpi':0.0,'inputs':rows,'outputs':files,'results':[result],'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
+  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':release_format(req,[part]),'release_dpi':0.0,'inputs':rows,'outputs':files,'results':[result],'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
   emit('complete',message=f'{part}: {verdict_word(result)}',path=str(output));return
  layout=layout_from_groups(rows)
  # Two 'front' slots, one of which is a single scan with a complete rectangular window: that is the detail scan of the
@@ -657,7 +658,7 @@ def scan(req,rows,work):
  loose=[Path(r['path']).name for r in rows if not r.get('reference') and not str(r.get('group') or '').strip()]
  if loose:emit('warning',message=f'Not in a slot, so not used: '+', '.join(loose))
  remember_layout(rows,layout)
- feiten_scan(req,rows,layout,work)
+ facts_scan(req,rows,layout,work)
 
 
 def colour_destination(source):
@@ -667,7 +668,7 @@ def colour_destination(source):
   if str(current) in seen:break
   seen.add(str(current))
   try:
-   data=json.loads((current.parent/'Studio-verwerking.json').read_text())
+   data=scan_legacy.load(current.parent/'Studio-processing.json')
    if data.get('action')!='colour':break
    previous=next((item.get('source') for item in data.get('outputs',[]) if Path(item.get('path',''))==current),None)
    if not previous or not Path(previous).is_file():break
@@ -680,7 +681,7 @@ def readable_reference(ref,work):
  identify image file IMG_4532.HEIC'). Then sips makes a JPEG in the working folder: same image, same colour
  profile. Other photos stay as they are."""
  if ref.suffix.lower() not in ('.heic','.heif'):return ref
- out=Path(work)/(ref.stem+'_referentie.jpg')
+ out=Path(work)/(ref.stem+'_reference.jpg')
  r=subprocess.run(['/usr/bin/sips','-s','format','jpeg','-s','formatOptions','100',str(ref),'--out',str(out)],capture_output=True,text=True)
  if r.returncode or not out.is_file():raise ValueError(f'The reference photo {ref.name} could not be read (HEIC to JPEG failed).')
  return out
@@ -724,15 +725,15 @@ def same_pixels(a,b):
 
 def colour_copy(row,ref,strength,scope,i,total,lightness=0.,vividness=1.,target=None):
  import scan_colour as C
- src=Path(row['path']);output=colour_destination(src);stem=re.sub(r'(?:_kleur(?:_\d+)?)+$','',src.stem)+'_kleur';dst=output/(stem+'.png');suffix=2
+ src=Path(row['path']);output=colour_destination(src);stem=re.sub(r'(?:'+scan_legacy.COLOUR_COPY+r'(?:_\d+)?)+$','',src.stem)+'_color';dst=output/(stem+'.png');suffix=2
  while dst.exists():dst=output/(stem+'_'+str(suffix)+'.png');suffix+=1
  emit('status',message=f'New color for {i+1} of {total}: {src.name}')
- temporary=output/('.voorstel-'+uuid.uuid4().hex+'.png')
+ temporary=output/('.proposal-'+uuid.uuid4().hex+'.png')
  if scope=='vinyl':
   with contextlib.redirect_stdout(io.StringIO()) as captured:C.recolor(str(src),str(ref),str(temporary),strength,lightness=lightness,vividness=vividness,shared=target,progress=lambda fraction,phase:emit('progress',fraction=fraction,index=i+1,total=total,phase=phase))
   emit('log',message=captured.getvalue())
  else:
-  run([TOOLS/'scan_discogs.py',src,ref,'--alleen-kleur','--uit',temporary])
+  run([TOOLS/'scan_discogs.py',src,ref,'--colour-only','--out',temporary])
   if temporary.is_file() and same_pixels(src,temporary):
    temporary.unlink()
    raise ValueError('The color of this cover was not changed: there is too little color on it to compare with the photo. No copy was made; the original is kept.')
@@ -746,17 +747,17 @@ def colour_metadata(ref,strength,scope,rows,files,**extra):
  metadata_folder=output/'.sleeve'/'colour'/uuid.uuid4().hex
  reference_folder=metadata_folder/'Reference';reference_folder.mkdir(parents=True)
  shutil.copy2(ref,reference_folder/('Used-photo'+ref.suffix.lower()))
- (metadata_folder/'Studio-verwerking.json').write_text(json.dumps({'action':'colour','source_reference':str(ref),'strength':strength,'scope':scope,'inputs':rows,'outputs':files,**extra},ensure_ascii=False,indent=2))
+ (metadata_folder/'Studio-processing.json').write_text(json.dumps({'action':'colour','source_reference':str(ref),'strength':strength,'scope':scope,'inputs':rows,'outputs':files,**extra},ensure_ascii=False,indent=2))
 
 def discogs_release(url):
- import scan_naam as N
+ import scan_name as N
  match=re.search(r'/(release|master)/(\d+)',urllib.parse.urlparse(url).path)
  release=N.get('https://api.discogs.com/'+('masters' if match[1]=='master' else 'releases')+'/'+match[2])
  if match[1]=='master':release=N.get('https://api.discogs.com/releases/'+str(release['main_release']))
  return release
 
 def names_preview(req,rows):
- import scan_naam as N
+ import scan_name as N
  emit('status',message='Fetching file names from Discogs…')
  url=release_url(req.get('discogs',''));N.get=functools.lru_cache(maxsize=32)(N.get)
  proposals=[];used=set()
@@ -765,8 +766,8 @@ def names_preview(req,rows):
   p=Path(row['path']);part=row['part']
   if part not in PARTS:raise ValueError('First choose the part for each image before asking for file names.')
   # a separate label is called '…_sidea_label' during processing; renaming gives the same name
-  kant=re.fullmatch(r'label([abcd])',part)
-  name=(N.naam(url,'side'+kant[1],req.get('variant',''))+'_label' if kant else N.naam(url,part,req.get('variant','')))+p.suffix.lower()
+  side_part=re.fullmatch(r'label([abcd])',part)
+  name=(N.release_name(url,'side'+side_part[1],req.get('variant',''))+'_label' if side_part else N.release_name(url,part,req.get('variant','')))+p.suffix.lower()
   base=Path(name);i=2
   while name.casefold() in used:name=base.stem+'_'+str(i)+base.suffix;i+=1
   used.add(name.casefold());st=p.stat();proposals.append({'source':str(p),'newName':name,'part':part,'size':st.st_size,'mtime':st.st_mtime_ns})
@@ -793,17 +794,17 @@ def names_apply(req,rows):
   used.add(name.casefold());checked.append((src,name))
  output=job_folder(req,'New Names');emit('destination',path=str(output));mapping={}
  for src,name in checked:
-  dst=output/name;temporary=output/('.kopie-'+uuid.uuid4().hex+dst.suffix);independent_copy(src,temporary);os.replace(temporary,dst);mapping[str(dst)]=str(src)
+  dst=output/name;temporary=output/('.copy-'+uuid.uuid4().hex+dst.suffix);independent_copy(src,temporary);os.replace(temporary,dst);mapping[str(dst)]=str(src)
  files=report_outputs(output,mapping,parts={row['newName']:row['part'] for row in proposals if row.get('part') in PARTS})
- (output/'Naamwijzigingen.json').write_text(json.dumps(proposals,ensure_ascii=False,indent=2))
+ (output/'Name-changes.json').write_text(json.dumps(proposals,ensure_ascii=False,indent=2))
  emit('complete',message=f'{len(files)} copies saved with new names.',path=str(output))
 
 def component_quality(path):
  """Messages from stitching (seam through shifted text, label orientation not checked with Discogs) that belong to
- this result. A _kleur copy gets the messages of the original."""
- path=Path(path);base=re.sub(r'_kleur(?:_\d+)?$','',path.stem)+path.suffix
+ this result. A _color copy gets the messages of the original."""
+ path=Path(path);base=re.sub(scan_legacy.COLOUR_COPY+r'(?:_\d+)?$','',path.stem)+path.suffix
  for folder in (path.parent,colour_destination(path)):
-  try:records=json.loads((folder/'Studio-onderdelen.json').read_text()).get('files',[])
+  try:records=json.loads((folder/scan_legacy.PARTS_FILE).read_text()).get('files',[])
   except (OSError,ValueError,TypeError):continue
   for record in records:
    if isinstance(record,dict) and record.get('name') in (path.name,base):
@@ -818,7 +819,7 @@ def audit_files(req,files,action):
  rows={str(Path(row['path']).resolve()):row for row in req.get('inputs',[])}
  for i,file in enumerate(files):
   p=Path(file['path']);row=rows.get(file.get('source',''),rows.get(str(p),{}))
-  match=re.search(r'_(side[abcd]|cd\d*|front|back|inside|insert|inlay|sticker)(?:_kleur)?(?:_\d+)?$',p.stem)
+  match=re.search(r'_(side[abcd]|cd\d*|front|back|inside|insert|inlay|sticker)(?:'+scan_legacy.COLOUR_COPY+r')?(?:_\d+)?$',p.stem)
   part=file.get('part') or (match[1] if match else row.get('part','unknown'))
   emit('progress',fraction=None,index=i+1,total=len(files),phase='Final check')
   emit('status',message=f'File check {i+1} of {len(files)}: {p.name}')
@@ -887,7 +888,7 @@ def manual_crop(req,rows,work):
    alpha[start:end]=np.rint(alpha[start:end]*edge).astype(np.uint8)
    emit('progress',fraction=end/size if end<size else None,phase='Building round crop' if end<size else 'Saving image')
   cropped.putalpha(Image.fromarray(alpha));metadata=PngImagePlugin.PngInfo();metadata.add_text('sleeve_disc_cut','3')
-  destination=output/(src.stem+'_uitsnede.png');temporary=output/'.crop.png'
+  destination=output/(src.stem+'_cropped.png');temporary=output/'.crop.png'
   options={'pnginfo':metadata}
   if icc:options['icc_profile']=icc
   if dpi:options['dpi']=dpi
@@ -896,7 +897,7 @@ def manual_crop(req,rows,work):
   os.replace(temporary,destination)
  files=[{'path':str(destination),'source':str(src),'part':part,'partial':False}]
  emit('outputs',files=files)
- (output/'Studio-verwerking.json').write_text(json.dumps({'action':'manualCrop','inputs':rows,'outputs':files,'circle':{'x':cx,'y':cy,'diameter':diameter},'pixel_box':[left,top,size,size]},indent=2))
+ (output/'Studio-processing.json').write_text(json.dumps({'action':'manualCrop','inputs':rows,'outputs':files,'circle':{'x':cx,'y':cy,'diameter':diameter},'pixel_box':[left,top,size,size]},indent=2))
  emit('complete',message='New round crop saved. Compare the previous and new version; also check the text along the edge.')
 
 
@@ -921,7 +922,7 @@ def main():
     os.killpg(process.pid,signal.SIGKILL);process.communicate();raise
    finally:OCR_CHILDREN.discard(process)
   emit('releaseAdvice',advice=A.advice(req,inputs(req),recognize_command));emit('complete',message='Release suggestions fetched.');return
- if action=='decide':feiten_decide(req,work);return
+ if action=='decide':facts_decide(req,work);return
  if action=='suggestGroups':
   # fill slots in advance by facts (barcode, Discogs sleeve photo, CD of 120 mm); the rest stays empty
   files=[r['path'] for r in req.get('inputs',[]) if not r.get('reference')]
@@ -930,7 +931,7 @@ def main():
   fmt_=str(req.get('format') or '');fmt_=fmt_ if fmt_ in ('cd','vinyl') else ''
   use={p:p for p in files}
   if is_cd(req):use=cd_readable(files)
-  cmd=[sys.executable,str(tool('scan_vakken.py',req)),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*use.values()]
+  cmd=[sys.executable,str(tool('scan_slots.py',req)),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*use.values()]
   try:out=subprocess.run(cmd,capture_output=True,text=True,timeout=120+45*len(files))
   except subprocess.TimeoutExpired:emit('complete',message='Looking for facts took too long. Drag the scans into the slots.');return
   try:res=json.loads(out.stdout.strip().splitlines()[-1])
@@ -941,7 +942,7 @@ def main():
   msg=(f"{len(groups)} slots made: {named} named on facts" + (f", {len(groups)-named} to name (choose the part)" if len(groups)>named else '') + (f"; {loose} scans could not be read" if loose>0 else '') + '. Check them before processing.') if groups else 'No stacks made. Drag the scans into the slots.'
   emit('complete',message=msg);return
  if action=='releaseInfo':
-  import scan_release as RI,scan_naam as N
+  import scan_release as RI,scan_name as N
   emit('status',message='Fetching the release from Discogs…')
   info=RI.info(release_url(req.get('discogs','')))
   thumbs=[]

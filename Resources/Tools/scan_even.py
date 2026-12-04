@@ -11,7 +11,7 @@ scanned.
 Only for plain vinyl (one colour), only brightening, at most 8 L. Label and hole stay untouched. Off by default;
 when it happens, the result says so.
 
-Usage as a program: scan_vlak.py <in.png> <out.png>  (prints one json line)"""
+Usage as a program: scan_even.py <in.png> <out.png>  (prints one json line)"""
 import json, sys
 
 import cv2

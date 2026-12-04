@@ -44,18 +44,18 @@ assert not R.cd_version({'id': 1, 'format': 'LP, Album', 'major_formats': ['Viny
 # test_disc_text_tilt: the straight text lines on a CD label are horizontal; their shared angle is the tilt. Too few
 # lines, or disagreement: no fact.
 rows = [('ANOUK', -4.3, .30), ('Pretending As Always 3:50', -4.7, .25), ('Written by Anouk', -4.3, .30),
-        ('ISRC: NL-XA9-13-00002', -4.1, .15), ('rand', 12.0, .40)]
+        ('ISRC: NL-XA9-13-00002', -4.1, .15), ('rim', 12.0, .40)]
 assert abs(R.disc_text_tilt(rows) + 4.3) < .3, R.disc_text_tilt(rows)
 assert R.disc_text_tilt([('A', -4.3, .3), ('B', 3.0, .3), ('C', 0.0, .3)]) is None        # disagree
 assert R.disc_text_tilt([('A', -4.3, .3), ('B', -4.2, .3)]) is None                       # too few lines
 assert R.disc_text_tilt([('A', .1, .3), ('B', 0, .3), ('C', -.1, .3)]) == 0.0             # already straight: do nothing
 # Feet On The Ground NL: whole label at +48.8 degrees (the Discogs photo itself is tilted); rim text (-27) does not
 # count
-fotg = [('NICKY', 49.2, .18), ('MERO', 50.5, .17), ('rand', -27.1, .24), ('Feet On The Ground', 48.4, .28),
+fotg = [('NICKY', 49.2, .18), ('MERO', 50.5, .17), ('rim', -27.1, .24), ('Feet On The Ground', 48.4, .28),
         ('Written by', 48.7, .46), ('ISRC', 48.5, .2), ('UPC', 49.1, .18), ('(c) 2014', 48.9, .42)]
 assert abs(R.disc_text_tilt(fotg) - 48.8) < .3, R.disc_text_tilt(fotg)
 # Hold Me: 4 of 7 lines at about 3 degrees; the rim text (57) and the largest line (-0.7) differ: still a fact
-hold = [('rand', 57.1, .45), ('ANOUK', 3.1, .42), ('UNIVERSAL MUSIC', 3.3, .12), ('Hold Me 3:52', -0.7, .17),
+hold = [('rim', 57.1, .45), ('ANOUK', 3.1, .42), ('UNIVERSAL MUSIC', 3.3, .12), ('Hold Me 3:52', -0.7, .17),
         ('Written', 1.4, .25), ('Published by', 3.1, .43), ('(c) 2015', 3.0, .52)]
 assert abs(R.disc_text_tilt(hold) - 3.1) < .3, R.disc_text_tilt(hold)
 
@@ -86,7 +86,7 @@ for _x in range(300, 2700, 60):                                                 
     _cv.rectangle(_im, (_x, int(round(_y)) - 30), (_x + 35, int(round(_y)) + 30), 0, -1)
 assert abs(R.line_slope(_cv.GaussianBlur(_im, (0, 0), 2), (300, 255, 2700, 345)) - .4) < .05
 # test_widen_hole: the hole becomes 16.0 mm around its own centre; the rest stays equal
-import scan_cd_feiten as _SF
+import scan_cd_facts as _SF
 _d = _np.full((1200, 1200, 4), 120, _np.uint8); _d[:, :, 3] = 255 - _SF.soft_disc(1200, 75, 603, 600)
 _o = R.widen_hole(_d, 10.0); _ys, _xs = _np.nonzero(_o[:, :, 3] < 128)
 assert abs(2 * (len(_xs) / _np.pi) ** .5 - 160) < 1 and abs(_xs.mean() - 603) < 1, (len(_xs), _xs.mean())
@@ -105,10 +105,10 @@ _d[580:620, 690:800, :3] = 10                                                   
 assert (R.clear_ring(_d, 10.0) == _d).all()
 # test_levelling_allowed: levelling is allowed when the orientation is certain, or when only the levelling itself gave
 # doubt (no track lines, or levelled on the title only)
-assert R.levelling_allowed({'verdict': 'GOED'}, [])
-assert R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: label text was read, but no track rows could be levelled'])
-assert R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle'])
-assert not R.levelling_allowed({'verdict': 'TWIJFEL'}, ['which way is up: no text could be read clearly'])
+assert R.levelling_allowed({'verdict': 'GOOD'}, [])
+assert R.levelling_allowed({'verdict': 'DOUBT'}, ['which way is up: label text was read, but no track rows could be levelled'])
+assert R.levelling_allowed({'verdict': 'DOUBT'}, ['which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle'])
+assert not R.levelling_allowed({'verdict': 'DOUBT'}, ['which way is up: no text could be read clearly'])
 
 # test_version_votes: no single photo reaches 40 points, but photos of different versions agree on the same quarter
 # turn -> that orientation; not when one photo contradicts it

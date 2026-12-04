@@ -22,7 +22,7 @@ assert copy != ok and copy.endswith('.png') and 'TypeError' in reason, (copy, re
 with Image.open(copy) as im:
     im.load(); assert im.size == (40, 30) and round(im.info['dpi'][0]) == 600
 
-tof = Path(__file__).resolve().parents[3] / 'onderzoek/tof-cd-20261129/bron/front.tiff'
+tof = Path(__file__).resolve().parents[3] / 'test-scans/unreadable/front.tiff'
 if tof.exists():                                      # the real scan (13 MB), only on the development Mac
     copy, reason = I.readable(str(tof), work)
     assert copy != str(tof) and reason, reason
@@ -39,9 +39,9 @@ except ValueError as e:
 
 # test_bridge_reports_name: for CDs the bridge names the unreadable scan (not "No slots filled in")
 import json, subprocess
-req = os.path.join(work, 'req.json'); os.makedirs(os.path.join(work, 'uit'), exist_ok=True)
+req = os.path.join(work, 'req.json'); os.makedirs(os.path.join(work, 'out'), exist_ok=True)
 json.dump({'action': 'suggestGroups', 'inputs': [{'path': bad, 'reference': False}], 'format': 'cd', 'discogs': '',
-           'slots': [], 'output': os.path.join(work, 'uit')}, open(req, 'w'))
+           'slots': [], 'output': os.path.join(work, 'out')}, open(req, 'w'))
 out = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'Resources/studio_bridge.py'), req],
                      capture_output=True, text=True).stdout
 ev = [json.loads(l) for l in out.splitlines() if l.startswith('{')]

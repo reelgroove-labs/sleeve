@@ -28,7 +28,7 @@ for name, col in (('a', (40, 160, 60)), ('b', (46, 170, 64))):
     img = np.zeros((800, 800, 4), np.uint8); img[..., 0], img[..., 1], img[..., 2] = col; img[..., 3] = np.where((r < 1) & (r > .03), 255, 0)
     img[r < .33, :3] = 230
     p = os.path.join(d, f'side{name}.png'); Image.fromarray(img).save(p, dpi=(600, 600)); assert scan_icc.tag_srgb(p); paths.append(p)
-tool = os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools', 'scan_kleur_kanten.py')
+tool = os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools', 'scan_side_colours.py')
 out = subprocess.run([sys.executable, tool, *paths], capture_output=True, text=True); assert out.returncode == 0, out.stderr
 assert 'gain' in out.stdout, 'test setup: sides not evened out: ' + out.stdout
 for p in paths:

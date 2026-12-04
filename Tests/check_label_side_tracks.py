@@ -4,7 +4,7 @@ misses its last letters counts when the beginning is unambiguous; (2) with at le
 label and none of another, it is that side."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources', 'Tools'))
-import scan_vakken as V
+import scan_slots as V
 V.SIDE_TRACKS.clear()
 V.SIDE_TRACKS.update({'sidea': [V.norm_title(t) for t in ["If I Go", "Might As Well", "Make It Rain", "Modern World", "I Don't Wanna Hurt"]],
                       'sideb': [V.norm_title(t) for t in ["Good God", "The Difference", "Whatever You Say", "Ball And Chain", "Daze", "If You Were Mine"]]})

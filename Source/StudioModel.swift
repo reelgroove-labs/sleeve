@@ -24,9 +24,9 @@ func numberedPartLabel(_ value: String) -> String? {
     return nil
 }
 enum WorkMode: String, CaseIterable, Identifiable, Codable {
-    case scans = "Scans verwerken", colour = "Kleur aanpassen", names = "Namen aanpassen"
+    case scans, colour, names
     var id: String { rawValue }
-    // rawValue is the key saved in projects (unchanged); title is what the app shows.
+    // rawValue is the key saved in projects; title is what the app shows.
     var title: String { switch self {case .scans:return "Process Scans";case .colour:return "Adjust Color";case .names:return "Rename Files"} }
     var icon: String { switch self {case .scans:return "scanner";case .colour:return "slider.horizontal.3";case .names:return "tag"} }
     var caption: String { switch self {case .scans:return "One release · CD and vinyl separately";case .colour:return "Make color copies of the checked images";case .names:return "Check the names and save new copies"} }
@@ -113,7 +113,7 @@ final class PipeReader: @unchecked Sendable {
     // CD: by default the stacking ring stays (only the 16 mm spindle hole transparent); on = the whole transparent centre removed (owner, 29 Nov)
     @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}
     @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}
-    @Published var useStand = true
+    @Published var useOrientation = true
     @Published var enlargeLabel = true    // user-approved default; stored projects keep their setting
     @Published var lightCorrection = false   // light correction per scanner column; off by default, set per release (Discogs 'transparent' or your choice in the release screen)
     // Fact from the user: CD or vinyl ("auto" = from Discogs, or CD if there is a CD slot).
@@ -290,8 +290,7 @@ final class PipeReader: @unchecked Sendable {
             var part=inferredPart(url.lastPathComponent)
             var reference=false
             var group:String?=nil
-            let profile=url.deletingLastPathComponent().appendingPathComponent(".anouk-referenties.json")
-            if let data=try? Data(contentsOf:profile),let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
+            if let data=StudioLegacy.references(in:url.deletingLastPathComponent()),let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
                 reference=(json["reference_files"] as? [String] ?? []).contains(url.lastPathComponent)
                 for (index,saved) in (json["scan_groups"] as? [[String:Any]] ?? []).enumerated() where (saved["files"] as? [String] ?? []).contains(url.lastPathComponent) {
                     if let name=saved["part"] as? String,partChoices.contains(name){part=name}
@@ -308,7 +307,7 @@ final class PipeReader: @unchecked Sendable {
         scheduleReleaseAdvice()
     }
     func inferredPart(_ name:String)->String {
-        let stem=URL(fileURLWithPath:name).deletingPathExtension().lastPathComponent.lowercased().replacingOccurrences(of:#"(?:_kleur(?:_\d+)?)+$"#,with:"",options:.regularExpression)
+        let stem=URL(fileURLWithPath:name).deletingPathExtension().lastPathComponent.lowercased().replacingOccurrences(of:"(?:"+StudioLegacy.colourCopy+#"(?:_\d+)?)+$"#,with:"",options:.regularExpression)
         if let side=stem.range(of:#"_side[abcd]_label(?:_\d+)?$"#,options:.regularExpression) {return "label"+String(stem[side].dropFirst(5).prefix(1))}   // the name of a separate label during processing
         for part in partChoices.sorted(by:{$0.count>$1.count}) where stem.range(of:"_"+part+#"(?:_\d+)?$"#,options:.regularExpression) != nil{return part}
         return "unknown"
@@ -316,7 +315,7 @@ final class PipeReader: @unchecked Sendable {
     func repairLegacyResultPart(_ value:MediaItem)->MediaItem {
         guard value.partial,value.part=="front",value.url.deletingPathExtension().lastPathComponent.range(of:#"_hoes(?:_\d+)?$"#,options:.regularExpression) != nil else{return value}
         var item=value;item.part="unknown"
-        let manifest=value.url.deletingLastPathComponent().appendingPathComponent("Studio-onderdelen.json")
+        let manifest=value.url.deletingLastPathComponent().appendingPathComponent(StudioLegacy.partsFile)
         if let data=try? Data(contentsOf:manifest),let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
            let row=(json["files"] as? [[String:Any]])?.first(where:{$0["name"] as? String == value.url.lastPathComponent}),let part=row["part"] as? String,partChoices.contains(part) {item.part=part}
         return item
@@ -368,7 +367,7 @@ final class PipeReader: @unchecked Sendable {
         newEdition();mode = .colour
         // The colour copy goes next to the image: so never work inside the app itself (that makes Sleeve's signature invalid).
         let folder=(libraryURL?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("Samples")
-        let image=folder.appendingPathComponent("Voorbeeld_sidea.png"),photo=folder.appendingPathComponent("Oranje-referentie.png")
+        let image=folder.appendingPathComponent("Sample_sidea.png"),photo=folder.appendingPathComponent("Orange-reference.png")
         do {
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
             for target in [image,photo] where !FileManager.default.fileExists(atPath:target.path) {
@@ -396,21 +395,21 @@ final class PipeReader: @unchecked Sendable {
         let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Jobs/"+UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
-            var req: [String:Any] = ["action":action,"inputs":rows.map{["path":$0.url.path,"part":$0.part,"reference":$0.reference,"partial":$0.partial,"source":$0.source?.path ?? "","group":$0.group ?? ""]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"variant":variant,"useNames":useNames,"useStand":useStand,"useColour":false,"strength":strength,"lightness":colourLightness,"vividness":colourVividness,"scope":colourScope,"format":mediaFormat,"year":releaseYear,"packaging":packaging]
+            var req: [String:Any] = ["action":action,"inputs":rows.map{["path":$0.url.path,"part":$0.part,"reference":$0.reference,"partial":$0.partial,"source":$0.source?.path ?? "","group":$0.group ?? ""]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"variant":variant,"useNames":useNames,"useOrientation":useOrientation,"useColour":false,"strength":strength,"lightness":colourLightness,"vividness":colourVividness,"scope":colourScope,"format":mediaFormat,"year":releaseYear,"packaging":packaging]
             req["labelExpandMM"] = enlargeLabel ? 1 : 0
             if let folder=outputFolder{req["output"]=folder.path}
             if let ref=referenceURL{req["reference"]=ref.path}
             if action=="namesApply" {req["proposals"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(proposals))}
             for (key,value) in extra {req[key]=value}
             if action=="scan" {req["useColour"]=false}
-            activeScanRecipe=action=="scan" ? StudioScanRecipe(inputs:rows,discogs:req["discogs"] as? String ?? "",variant:req["variant"] as? String ?? "",useNames:req["useNames"] as? Bool ?? true,useStand:req["useStand"] as? Bool ?? true,useColour:req["useColour"] as? Bool ?? false,labelExpandMM:enlargeLabel ? 1 : 0) : nil
+            activeScanRecipe=action=="scan" ? StudioScanRecipe(inputs:rows,discogs:req["discogs"] as? String ?? "",variant:req["variant"] as? String ?? "",useNames:req["useNames"] as? Bool ?? true,useOrientation:req["useOrientation"] as? Bool ?? true,useColour:req["useColour"] as? Bool ?? false,labelExpandMM:enlargeLabel ? 1 : 0) : nil
             let request=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:req,options:.prettyPrinted).write(to:request)
             componentPhaseClocks=[:];componentDetails=[:];activePartCount=1
             busy=true;measuredProgress=nil;currentPart=nil;totalParts=nil;progressPhase="Preparing";phaseStartedAt=Date();lastProgressAt=Date();progressUnitsDone=nil;progressUnitsTotal=nil;completedParts=0;progressDetail="";cancelled=false;reportedError=false;receivedComplete=false;activeAction=action;activeLogFolder=cache;startedAt=Date();logText="";warnings=[];errorMessage=nil;stateText=action=="references" ? "Fetching Discogs photos…" : "Preparing…"
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
             else if ["scan","namesApply","manualCrop"].contains(action) {outputs=[];showResults=false}
             let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
-            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LICHTKOLOM"]=resources.appendingPathComponent("Tools/scanner-lichtkolom.json").path}else{env.removeValue(forKey:"SLEEVE_LICHTKOLOM")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
+            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
             let pipe=Pipe();p.standardOutput=pipe;p.standardError=pipe;let token=UUID();currentToken=token
             let lineReader=PipeReader{[weak self] event in
                 DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.receive(event)}
@@ -495,7 +494,7 @@ final class PipeReader: @unchecked Sendable {
     }
     func didFinish(_ status:Int32) {
         busy=false;activePartCount=1;process=nil;readPipe=nil;reader=nil
-        if let folder=activeLogFolder{try? logText.write(to:folder.appendingPathComponent("app-logboek.txt"),atomically:true,encoding:.utf8)}
+        if let folder=activeLogFolder{try? logText.write(to:folder.appendingPathComponent("app-log.txt"),atomically:true,encoding:.utf8)}
         if cancelled {stateText="Stopped by you"}
         else if status != 0 || !receivedComplete {
             if !reportedError{errorMessage="Processing didn't finish. See the log for the cause."}

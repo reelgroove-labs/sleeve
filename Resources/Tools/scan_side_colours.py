@@ -5,7 +5,7 @@ scanner (every side is scanned and exposed separately).
 Measures the colour of the vinyl (ring between label and edge) on both sides and evens out the difference to the
 middle. Colour and light only, no shape.
 
-Usage: scan_kleur_kanten.py sideA.png sideB.png   (the files are updated)"""
+Usage: scan_side_colours.py sideA.png sideB.png   (the files are updated)"""
 import sys, cv2, numpy as np
 
 

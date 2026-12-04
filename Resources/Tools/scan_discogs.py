@@ -11,8 +11,8 @@ as they are
 Usage:
   python3 scan_discogs.py scan.png https://www.discogs.com/release/33664818-...
   python3 scan_discogs.py scan.png own_photo.jpg      (own reference photo)
-    [--uit other.png]   default: overwrite scan.png
-    [--alleen-stand]   orientation only   [--alleen-kleur]   colour only
+    [--out other.png]   default: overwrite scan.png
+    [--orientation-only]   orientation only   [--colour-only]   colour only
 Works without a Discogs account (public API)."""
 import argparse, io, json, os, re, sys, urllib.request
 import numpy as np
@@ -112,7 +112,7 @@ def main_with_memory():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('scan'); p.add_argument('discogs', help='Discogs link or your own reference photo')
     p.add_argument('extra', nargs='*', help='more reference photos of your own')
-    p.add_argument('--uit'); p.add_argument('--alleen-stand', action='store_true'); p.add_argument('--alleen-kleur', action='store_true')
+    p.add_argument('--out'); p.add_argument('--orientation-only', action='store_true'); p.add_argument('--colour-only', action='store_true')
     a = p.parse_args()
     with Image.open(a.scan) as original:
         source_mode=original.mode
@@ -159,7 +159,7 @@ def apply_reference(a,source_mode,metadata):
     del raw
     changed=False
     # colour: compare only coloured parts of the scan with the same spot on Discogs
-    if not a.alleen_stand:
+    if not a.orientation_only:
         best = None                                           # photo with the largest coloured area
         for _, nn, MM in found:
             Mi = cv2.invertAffineTransform(MM)
@@ -192,7 +192,7 @@ def apply_reference(a,source_mode,metadata):
         else:
             print('color: too little colored area to compare, not adjusted')
     # orientation
-    if not a.alleen_kleur:
+    if not a.colour_only:
         # Record: the label is already straightened on its own text. A Discogs photo is often a few degrees off itself
         # (Urban Solitude: -1.9 to +3.5), then take over the quarter turn only. If the photo differs a lot, the label
         # text was designed at an angle (FIRE: +35 degrees): then follow the photo.
@@ -223,7 +223,7 @@ def apply_reference(a,source_mode,metadata):
                 out = cv2.warpAffine(out, R, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
             how='exactly as the Discogs photo' if rot % 90 else 'per quarter turn'
             print(f'orientation: rotated {rot:+.1f} degrees ({"record" if round_ else "cover"}, {how}; Discogs photo was {ang:+.1f})')
-    destination=a.uit or a.scan
+    destination=a.out or a.scan
     if not changed and source_mode=='RGBA' and os.path.splitext(destination)[1].lower()==os.path.splitext(a.scan)[1].lower():
         if os.path.abspath(destination)!=os.path.abspath(a.scan):
             import shutil
@@ -232,10 +232,10 @@ def apply_reference(a,source_mode,metadata):
         print('done:',destination)
         return
     if metadata:
-        Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGRA2RGBA)).save(a.uit or a.scan, compress_level=1, **metadata)
+        Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGRA2RGBA)).save(a.out or a.scan, compress_level=1, **metadata)
     else:
-        cv2.imwrite(a.uit or a.scan, out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-    print('done:', a.uit or a.scan)
+        cv2.imwrite(a.out or a.scan, out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    print('done:', a.out or a.scan)
 
 
 if __name__ == '__main__':
