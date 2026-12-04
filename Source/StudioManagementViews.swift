@@ -121,7 +121,7 @@ func choiceLabel(_ choice:String)->String {
     default:return choice
     }
 }
-/// Feitenroute: GOED of TWIJFEL. Bij twijfel de reden en de keuzes; Sleeve onthoudt je keuze voor dit onderdeel.
+/// Facts route: GOED (good) or TWIJFEL (doubt). With doubt, the reason and the choices; Sleeve remembers your choice for this part.
 struct StudioVerdictView:View {
     @ObservedObject var model:StudioModel
     let item:MediaItem

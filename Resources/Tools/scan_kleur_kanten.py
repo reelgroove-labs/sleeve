@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Feit: kant A en kant B (en C en D) zijn dezelfde plaat, dus hetzelfde vinyl.
-Verschillen in kleur komen van de scanner (elke kant apart gescand en belicht).
-Meet de kleur van het vinyl (ring tussen label en rand) op beide kanten en trek
-het verschil gelijk naar het midden ertussen. Alleen kleur/licht, geen vorm.
+"""Fact: side A and side B (and C and D) are the same record, so the same vinyl. Colour differences come from the
+scanner (every side is scanned and exposed separately).
 
-Gebruik: scan_kleur_kanten.py kantA.png kantB.png   (bestanden worden bijgewerkt)
-"""
+Measures the colour of the vinyl (ring between label and edge) on both sides and evens out the difference to the
+middle. Colour and light only, no shape.
+
+Usage: scan_kleur_kanten.py sideA.png sideB.png   (the files are updated)"""
 import sys, cv2, numpy as np
 
 
@@ -14,22 +14,21 @@ def ring_colour(img):
     r = np.hypot(xx - w / 2, yy - h / 2) / (w / 2)
     m = (r > .45) & (r < .9) & (img[:, :, 3] > 250)
     if m.sum() < 1000:
-        return None                                   # te weinig vinyl zichtbaar om te meten
-    lin = (img[:, :, :3][m].astype(np.float32) / 255) ** 2.2        # in lineair licht vergelijken
+        return None                                   # too little vinyl visible to measure
+    lin = (img[:, :, :3][m].astype(np.float32) / 255) ** 2.2        # compare in linear light
     return np.median(lin, 0)
 
 
-DARK = (12 / 255) ** 2.2        # een kleurkanaal dat in het vinyl (bijna) zwart is, meet niets
-SCANNER = (0.85, 1.18)          # zoveel kan dezelfde plaat tussen twee scans in licht verschillen
+DARK = (12 / 255) ** 2.2        # a channel in which the vinyl is (almost) black measures nothing
+SCANNER = (0.85, 1.18)          # the most one record can differ in light between two scans
 
 
 def gains(ca, cb, first_only=False):
-    """Feit: het verschil tussen twee scans van dezelfde plaat is een klein verschil in belichting
-    per kleurkanaal. Geeft per kant de correctie naar het midden, of None als het verschil groter is
-    dan een scanner kan verklaren (dan zijn de kanten echt anders, bv. gemarmerd vinyl).
-    Een kanaal waarin het vinyl bijna zwart is (rood bij blauw vinyl) zegt niets over de belichting:
-    dat kanaal blijft zoals het is. (Zonder dit werd een wit label blauwgroen: 0,5.27, Urban Solitude blauw.)"""
-    target = cb if first_only else (ca + cb) / 2; out = []   # first_only: kant 1 naar kant 2 (die is al gelijkgetrokken)
+    """Fact: two scans of the same record differ by a small change in exposure per channel. Returns the correction to
+    the middle per side, or None if the difference is larger than a scanner can explain (then the sides really
+    differ, such as marbled vinyl). A channel in which the vinyl is almost black (red on blue vinyl) says nothing
+    about exposure and stays as it is. (Without this a white label turned blue-green: 0.5.27, Urban Solitude blue.)"""
+    target = cb if first_only else (ca + cb) / 2; out = []   # first_only: side 1 to side 2 (which is already evened out)
     for c in (ca, cb):
         g = target / np.maximum(c, 1e-6)
         g[np.minimum(ca, cb) < DARK] = 1.0
@@ -58,7 +57,7 @@ def main():
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = None
         with Image.open(path) as im:
-            keep = {k: im.info[k] for k in ('dpi', 'icc_profile') if k in im.info}   # dpi en kleurprofiel blijven (archief)
+            keep = {k: im.info[k] for k in ('dpi', 'icc_profile') if k in im.info}   # dpi and colour profile stay (archive)
         out = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA))
         out.save(path, **keep)
         print(path.split('/')[-1], 'gain per channel (B,G,R):', np.round(gain, 3).tolist())

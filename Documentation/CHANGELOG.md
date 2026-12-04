@@ -62,7 +62,7 @@ All in the CD files; vinyl uses the same files as before.
 - **Packaging from the Discogs notes.** When the notes name two packagings, the one after "issued in / comes in / housed in" counts (Trails Of Fails 23252102: "…following the misprinted Digipak release. Issued in a regular jewel case." is a jewel case). Digisleeve is its own packaging (cardboard, no tray), also in the Packaging menu.
 - **Unreadable files.** A TIFF that Pillow cannot load (XMP block as tuple: TypeError in exif_transpose, Trails Of Fails) is converted with sips to a PNG copy (same pixels, size and dpi); a PSD as well. A file that cannot be read at all gives an error with its name instead of "No slots filled in". CD only.
 - **New part names (CD).** `booklet_01` … `booklet_12`, `extra_01` …, `inside_01` …, `tray`, `outside`, `spine`, `obi`, `innersleeve`, `poster`, `slipcasefront`, `slipcaseback`.
-- **Measured.** Answer sheet of 13 CD releases, 48 scans (`Tests/fixtures/cd_antwoordblad.json`, `scripts/cd_antwoorden.py`): 0.5.61 named 24 right, 23 not at all, 1 wrong (an insert as sticker); 0.5.62 names 48 of 48 right. Still in doubt after cutting: which way is up on a front without text, the super jewel back measured 144 × 124 on one scan, and a CD file that is already cut out (transparent around the disc) counts as not scanned.
+- **Measured.** Answer sheet of 13 CD releases, 48 scans: 0.5.61 named 24 right, 23 not at all, 1 wrong (an insert as sticker); 0.5.62 names 48 of 48 right. Still in doubt after cutting: which way is up on a front without text, the super jewel back measured 144 × 124 on one scan, and a CD file that is already cut out (transparent around the disc) counts as not scanned.
 - Checks: `Tests/check_input_fallback.py`, `Tests/check_cd_indeling.py`, `Tests/check_cd_shapes.py`.
 
 # 0.5.61 — Tidier layout; Show in Finder
@@ -184,7 +184,7 @@ All in the CD files; vinyl uses the same files as before.
 - App: the option "Level the tone of plain light vinyl" is only offered for side A–D (side E and F do not exist).
 - **Faster:** at full resolution the merge no longer computes a small copy of the whole tone blend that was thrown away anyway (only the coverage is needed). Queen 2021 back: 146 s to 102 s without the rule; the rule costs about 27 s more per part (edge search on half size, a plain merge on a quarter). Deena (1200 dpi, 3 parts) 18.5 minutes in 0.5.44, 22.5 now: the rule and the other changes take more time on the big releases.
 - Stitch cache key of the reference test: the part and the switches are in it. Test switches (not for use): SLEEVE_TONE=0 (rule off), SLEEVE_LOCAL_ALIGN=0.
-- Reference test of 15–16 November, all 18 releases: no FOUT, no part lost. Not recorded as new reference (sizes changed by up to 1.6 mm; not approved by André).
+- Reference test of 15–16 November, all 18 releases: no FOUT, no part lost. Not recorded as new reference (sizes changed by up to 1.6 mm; not approved yet).
 
 # 0.5.44 — Sticker: no shadow line along the edge
 
@@ -249,7 +249,7 @@ All in the CD files; vinyl uses the same files as before.
 
 - **A sticker is cut out from its own scan** (Sticker slot; the sticker sits on its plastic sleeve). `scan_sticker.py` works on facts: a closed rectangle with rounded corners (the printed frame of a Music On Vinyl sticker), with the sticker's edge at the same distance all around it (found on all four sides at once, the nearest edge that is clear on every side); or a closed rounded rectangle that is itself the edge (a strip without a frame); or a round edge that runs all around, perpendicular to the radius, measured in 180 directions. The shape of the frame, made larger all around, gives the corners; corners are then checked on colour (the corner of a sticker can be rounder than its frame). Saved with transparent corners and the size in mm.
 - **Upright on the text:** artist and title of the release (Discogs), or other clearly readable text; a round sticker is set upright to the degree, like a record label. Dark stickers whose text macOS cannot read give doubt with the turn choices.
-- Tested on André's 7 examples (6 framed rectangles, 1 round; chat images without resolution): all cut cleanly; 5 of 6 set upright on the release text.
+- Tested on 7 example scans (6 framed rectangles, 1 round; chat images without resolution): all cut cleanly; 5 of 6 set upright on the release text.
 - Help: Sticker in the scan table, and two messages explained.
 
 # 0.5.34 — A faster reference test; the CD inlay is named when arranging
@@ -336,7 +336,7 @@ Found on the first releases scanned with a purple sheet behind them (Urban Solit
 - Internal signals between the processing steps are English too and changed on both sides at once (record:, cover:, orientation: unknown, done:, building full resolution:, fits best, name via Discogs failed, warning words, disk-space and incomplete-disc errors).
 - Saved keys stay unchanged, so existing projects and queues still open (work modes keep their stored value and get an English title).
 - File naming conventions (`_kleur`, part names in file names) and internal JSON names are unchanged.
-- The reference set (formerly "gouden set") is now `Tests/reference/reference.py` with English output.
+- The reference set is now `Tests/reference/reference.py` with English output.
 
 # 0.4.9 to 0.4.22
 

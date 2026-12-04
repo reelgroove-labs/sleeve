@@ -1,40 +1,35 @@
 #!/usr/bin/env python3
-"""Vaste toets voor de feitenroute: goedgekeurde releases opnieuw maken en vergelijken.
+"""Fixed test for the facts route: make approved releases again and compare. Every release in reference.json has its
+scans, slots, Discogs link and, per part, the recorded outcome: verdict, size in mm, orientation and a small image
+print. 'run' makes the release again through the bridge (the same way as the app) and reports every difference.
 
-Elke release in reference.json heeft zijn scans, zijn vakken, zijn Discogs-link en per onderdeel
-de vastgelegde uitkomst: oordeel, maat in mm, stand en een kleine beeldafdruk. 'run' maakt de
-release opnieuw via de bridge (dezelfde weg als de app) en meldt elk verschil. Zo breekt een
-verbetering voor de ene hoes niet ongemerkt een andere.
+reference.py list    which releases there are, and whether their scans are on this Mac
+reference.py run [name ...]    make and compare (without a name: all fast ones)
+  [--groot]    also the large releases (1200 dpi, slow, needs about 5 GB free)
+  [--keep DIR]    keep the images in DIR
+reference.py run ... --hoezen    only sleeves and sheets (when snel.py says records and CDs are equal)
+reference.py ... [--no-cache]    always merge again (default: merged images from the cache while the merge code is
+equal)
+reference.py record name ... [--approved]    record the present outcome (--approved after the owner's approval)
 
-  reference.py list                     welke releases er zijn, en of de scans op deze Mac staan
-  reference.py run [naam ...]           maken en vergelijken (zonder naam: alle snelle)
-               [--groot]                ook de grote releases (1200 dpi, duurt lang, ±5 GB vrij nodig)
-               [--keep MAP]             de gemaakte beelden bewaren in MAP (om te bekijken)
-  reference.py run ... --hoezen        alleen hoezen en vellen (platen/cd's niet; als snel.py zegt dat die gelijk zijn)
-  reference.py ... [--no-cache]          altijd opnieuw samenvoegen (standaard: samengevoegde beelden uit de cache
-                                        zolang de samenvoeg-code gelijk is; zie ook snel.py voor het samenvoegen)
-  reference.py record naam ... [--approved]
-                                        de uitkomst van nu vastleggen (na akkoord van André: --approved)
-
-De scans staan buiten de repo: map SLEEVE_TESTSCANS (standaard ~/Desktop). Een release waarvan
-de scans er niet zijn, wordt overgeslagen en gemeld. Eindigt met code 1 als er iets verschilt.
-"""
+The scans are outside the repository: folder SLEEVE_TESTSCANS (default ~/Desktop). A release without scans is
+skipped and reported. Ends with code 1 when something differs."""
 import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-ROOT = Path(os.environ.get('SLEEVE_REFERENCE_ROOT') or Path(__file__).resolve().parents[2])   # andere versie toetsen: map met Resources/ en build.sh
+ROOT = Path(os.environ.get('SLEEVE_REFERENCE_ROOT') or Path(__file__).resolve().parents[2])   # test another version: folder with Resources/ and build.sh
 REF = Path(__file__).with_name('reference.json')
 SCANS = Path(os.environ.get('SLEEVE_TESTSCANS') or Path.home() / 'Desktop')
-SIZE_MM = 0.3            # zoveel mag een maat verschillen (meetruis van de randen)
-ANGLE = 1.0              # graden: zoveel mag de stand van een plaat of cd verschillen
-THUMB = 24               # beeldafdruk: 24 x 24 grijswaarden
-THUMB_DIFF = 6.0         # gemiddeld verschil (0-255) waarboven het beeld echt anders is
-CACHE_STITCH = Path.home() / 'Library/Caches/com.repriselabs.Sleeve/reference/stitch'   # samengevoegde beelden hergebruiken zolang de samenvoeg-code gelijk is (--no-cache: uit)
+SIZE_MM = 0.3            # a size may differ this much (measuring noise of the edges)
+ANGLE = 1.0              # degrees: the orientation of a record or CD may differ this much
+THUMB = 24               # image print: 24 x 24 grey levels
+THUMB_DIFF = 6.0         # mean difference (0-255) above which the image really differs
+CACHE_STITCH = Path.home() / 'Library/Caches/com.repriselabs.Sleeve/reference/stitch'   # reuse merged images while the merge code is equal (--no-cache: off)
 REMEMBERED = ('.anouk-referenties.json', '.sleeve-beslissingen.json', '.sleeve-release.json', '.sleeve-glas.json')
 
 
 def version():
-    """Versie van wat getoetst wordt: build.sh in de repo, of Info.plist in een gebouwde app (Contents)."""
+    """Version under test: build.sh in the repository, or Info.plist in a built app (Contents)."""
     for f in (ROOT / 'build.sh', ROOT / 'Info.plist'):
         if f.exists():
             m = re.search(r'CFBundleShortVersionString</key>\s*<string>([^<]+)', f.read_text(errors='ignore'))
@@ -48,7 +43,7 @@ def key(part, files):
 
 
 def thumb(path):
-    """Kleine beeldafdruk: vangt een andere stand of een verschoven snede, ook als de maat gelijk is."""
+    """Small image print: catches another orientation or a shifted cut, also when the size is equal."""
     import cv2, numpy as np
     im = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if im is None:
@@ -66,18 +61,18 @@ DISC_PARTS = ('sidea', 'sideb', 'sidec', 'sided', 'cd', 'cd1', 'cd2')
 
 
 def make(case, keep=None, sleeves_only=False):
-    """De release maken via de bridge; geeft {sleutel: uitkomst} of een foutmelding (str)."""
+    """Make the release through the bridge; returns {key: outcome} or an error message (str)."""
     folder = SCANS / case['folder']
     rows = []
     for i, slot in enumerate(case['slots']):
         if sleeves_only and slot['part'] in DISC_PARTS:
-            continue                                       # --hoezen: platen en cd's niet maken (voortoets: onveranderd)
+            continue                                       # --hoezen: do not make records and CDs (pre-test: unchanged)
         for f in slot['files']:
             if not (folder / f).is_file():
                 return f'scans not on this Mac: {folder / f}'
             rows.append({'path': str(folder / f), 'part': slot['part'], 'group': f'g{i}', 'reference': False, 'partial': False, 'source': ''})
     saved = {n: (folder / n).read_bytes() for n in REMEMBERED if (folder / n).exists()}
-    for n in ('.sleeve-beslissingen.json',):               # de toets meet de feiten, niet eerdere beslissingen
+    for n in ('.sleeve-beslissingen.json',):               # the test measures the facts, not earlier decisions
         if (folder / n).exists():
             (folder / n).unlink()
     work = Path(tempfile.mkdtemp(prefix='sleeve-reference-'))
@@ -111,7 +106,7 @@ def make(case, keep=None, sleeves_only=False):
         return got
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        for n in REMEMBERED:                               # de map met scans blijft zoals hij was
+        for n in REMEMBERED:                               # the folder with scans stays as it was
             if n in saved:
                 (folder / n).write_bytes(saved[n])
             elif (folder / n).exists():
@@ -123,7 +118,7 @@ def angle_diff(a, b):
 
 
 def compare(want, got):
-    """Verschillen tussen de vastgelegde en de nieuwe uitkomst van één onderdeel (lijst met tekst)."""
+    """Differences between the recorded and the new outcome of one part (list of texts)."""
     out = []
     if want['verdict'] != got['verdict']:
         out.append(f"verdict {want['verdict']} -> {got['verdict']}" + (f" ({'; '.join(got['why'])[:160]})" if got['why'] else ''))
@@ -178,7 +173,7 @@ def main():
             print('   SKIPPED:' if got.startswith('scans not') else '   FAILED:', got, flush=True)
             skipped += got.startswith('scans not'); bad += not got.startswith('scans not'); continue
         if a.command == 'record':
-            if a.hoezen:                                   # alleen hoezen en vellen vervangen; platen en cd's blijven
+            if a.hoezen:                                   # replace only sleeves and sheets; records and CDs stay
                 c['expect'] = [e for e in c.get('expect', []) if e['part'] in DISC_PARTS] + list(got.values())
             else:
                 c['expect'] = list(got.values())

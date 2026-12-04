@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
-"""Release-gegevens van Discogs voor het bevestigingsvenster in de app.
+"""Release data from Discogs for the confirmation window in the app.
 
-Haalt de release op en vat samen wat Sleeve nodig heeft: artiest, titel, jaar, land,
-label, catalogusnummer, formaat (cd/vinyl), aantal schijven, kleur, verpakking en de
-kanten uit de tracklist. Daaruit volgen de vakken die bij deze uitgave horen.
+Fetches the release and summarises what Sleeve needs: artist, title, year, country, label, catalogue number, format
+(cd/vinyl), number of discs, colour, packaging and the sides from the tracklist. The slots that belong to this
+release follow from that.
 
-Verpakking (feit van Discogs, uit de formaatomschrijving en de notities):
-  jewel        Jewel Case (gewone cd-doos)
-  slimjewel    Slim Jewel Case
-  superjewel   Super Jewel Box
-  digipak      Digipak / Digipack / Digifile
-  cardsleeve   Cardboard / Card / Paper Sleeve (kartonnen hoesje)
-  gatefold     Gatefold (uitklaphoes, vinyl)
-  sleeve       gewone platenhoes (vinyl, geen uitklap)
-  unknown      niet vermeld: de gebruiker kiest
-"""
+Packaging (a Discogs fact, from the format description and the notes):
+  jewel       Jewel Case (normal CD case)
+  slimjewel   Slim Jewel Case
+  superjewel  Super Jewel Box
+  digipak     Digipak / Digipack / Digifile
+  cardsleeve  Cardboard / Card / Paper Sleeve
+  gatefold    Gatefold (fold-out sleeve, vinyl)
+  sleeve      normal record sleeve (vinyl, does not fold out)
+  unknown     not mentioned: the user chooses"""
 import json, re, sys, os
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import scan_naam as N
 
-PACKAGING = [  # (sleutel, woorden waarop Discogs hem noemt) - volgorde: specifiek eerst
+PACKAGING = [  # (key, words Discogs uses for it), in order: specific first
     ('superjewel', ['super jewel']),
     ('slimjewel', ['slim jewel', 'slimline']),
     ('digipak', ['digipak', 'digipack', 'digifile', 'digisleeve']),
@@ -53,12 +52,12 @@ def packaging_of(fmt_names, texts):
 
 
 def slots_for(fmt, qty, packaging, sides):
-    """Vakken die bij deze uitgave horen (feit: formaat, aantal schijven, verpakking, kanten)."""
+    """Slots that belong to this release (fact: format, number of discs, packaging, sides)."""
     if fmt == 'vinyl':
         out = ['front', 'back']
         if packaging == 'gatefold':
             out.append('inside')
-        # feit: elke plaat heeft twee kanten (ook een kant zonder tracks, bv. een etched of picture disc)
+        # fact: every record has two sides (also a side without tracks, such as an etched or picture disc)
         n = max(len(sides), 2 * qty)
         out += ['side' + c for c in 'abcdefghijkl'[:n]]
         return out
@@ -68,7 +67,7 @@ def slots_for(fmt, qty, packaging, sides):
             return ['front', 'back', 'inlay'] + discs + ['insert']
         if packaging == 'slimjewel':
             return ['front', 'back'] + discs
-        return ['front', 'back', 'inside'] + discs   # kartonnen hoesje, digipak
+        return ['front', 'back', 'inside'] + discs   # cardboard sleeve, digipak
     return ['front', 'back']
 
 
@@ -77,9 +76,10 @@ OPAQUE = r'black|white|silver|gold|opaque|solid|metallic|picture disc'
 
 
 def transparency(fmt, formats, notes):
-    """Feit uit Discogs: is de plaat doorzichtig? 'yes', 'no' of 'unknown' (dan vraagt Sleeve het), met de gevonden tekst.
-    Formaattekst ('Transparent Green', 'Clear') telt overal; in de notities alleen een kleur vlak voor 'vinyl'
-    ('on transparent yellow vinyl'), zodat 'clear sound' e.d. niet meetelt. Zonder kleurtekst is vinyl zwart."""
+    """Fact from Discogs: is the record transparent? 'yes', 'no' or 'unknown' (then Sleeve asks), with the text that
+    was found. Format text ('Transparent Green', 'Clear') always counts; in the notes only a colour right before
+    'vinyl' counts ('on transparent yellow vinyl'), so 'clear sound' and the like do not. Without colour text the
+    vinyl is black."""
     if fmt != 'vinyl':
         return 'no', ''
     text = ' / '.join(f.get('text') or '' for f in formats if (f.get('name') or '').lower() == 'vinyl').strip(' /')

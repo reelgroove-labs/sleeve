@@ -21,7 +21,7 @@ with patch('scan_memory.shutil.disk_usage',return_value=SimpleNamespace(free=20*
   assert np.array_equal(store[0],a) and np.array_equal(store[1],a+1)
   assert not store[0].flags.writeable
   store.drop_pages();assert np.array_equal(store[0],a)
-  assert sorted(p.name for p in root.iterdir() if p.name!='RESULTAAT.json')==['0.png','1.png']
+  assert sorted(p.name for p in root.iterdir() if p.name!='RESULT.json')==['0.png','1.png']
  assert not store.maps and not store.arrays
  def failing(path,scale):
   if path==paths[1]:raise RuntimeError('intentional')
@@ -76,10 +76,10 @@ with MappedArrayStore(4096,scratch=root) as work:
  work.keep_only({'image'});assert set(work.maps)=={'image'}
  del stored
  work.discard('image');assert not work.maps
- assert sorted(p.name for p in root.iterdir() if p.name!='RESULTAAT.json')==['0.png','1.png']
+ assert sorted(p.name for p in root.iterdir() if p.name!='RESULT.json')==['0.png','1.png']
 assert not work.maps and not work.arrays
 with patch('scan_memory.shutil.disk_usage',return_value=SimpleNamespace(free=0)):
  try:MappedArrayStore(4096,scratch=root);raise AssertionError('Expected space check')
  except ValueError as error:assert 'disk space' in str(error)
 checks={'work_buffers_preserve_pixels_and_cleanup':True,'source_pixels_exact' :True,'decode_once_per_source':True,'scratch_is_anonymous_and_closed':True,'failure_closes_scratch':True,'insufficient_space_rejected':True,'tile_size_matches_memory_budget':True,'large_group_checked_against_real_resources':True,'oversized_single_source_rejected':True}
-(root/'RESULTAAT.json').write_text(json.dumps(checks,indent=2));print(checks)
+(root/'RESULT.json').write_text(json.dumps(checks,indent=2));print(checks)

@@ -97,4 +97,4 @@ subprocess.run([sys.executable, str(root / 'Resources/Tools/scan_kleur_kanten.py
 assert sb.read_bytes() == before
 
 checks = {'two_sides_matched_without_tinting_the_label': True, 'discogs_remembered_and_retried': True, 'side_letter_spellings': True, 'hanging_part_stopped_and_reported': True, 'decision_uses_first_run_facts': True}
-(work / 'RESULTAAT.json').write_text(json.dumps(checks, indent=2)); print(checks)
+(work / 'RESULT.json').write_text(json.dumps(checks, indent=2)); print(checks)

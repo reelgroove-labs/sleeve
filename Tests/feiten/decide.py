@@ -1,6 +1,6 @@
-"""Jouw beslissingen toepassen op een onderdeel dat TWIJFEL gaf (uit beslissingen.json).
-Gebruik: decide.py square <raw.png> <crop.png> <words.json> <out.png>   (vierkant: zwakste zijde schuift in)
-         decide.py rotate <crop.png> <graden met de klok mee> <out.png>"""
+"""Apply your decisions to a part that gave doubt (from beslissingen.json). Usage:
+decide.py square <raw.png> <crop.png> <words.json> <out.png>  (square: the weakest side moves in)
+decide.py rotate <crop.png> <degrees clockwise> <out.png>"""
 import sys, json, subprocess, cv2, numpy as np
 P = sys.executable; T = '/Users/andrevanos/Documents/Codex/2026-11-04/referenced-chatgpt-conversation-this-is-an/outputs/Sleeve/Resources/Tools'
 if sys.argv[1] == 'square':

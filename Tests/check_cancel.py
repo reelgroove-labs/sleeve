@@ -16,8 +16,8 @@ for _ in range(30):
  if all(not st or st.startswith('Z') for st in statuses):break
  time.sleep(.1)
 assert all(not st or st.startswith('Z') for st in statuses),statuses
-# Parallelle onderdelen (4 dec 2026): na Stop begonnen de onderdelen die nog in de rij stonden gewoon nog.
-started=folder/'gestart';started.mkdir(exist_ok=True)
+# Parallel parts (4 Dec 2026): after Stop, the parts still waiting simply started.
+started=folder/'started';started.mkdir(exist_ok=True)
 part=folder/'part_worker.py'
 part.write_text('import os,time,uuid\nopen('+repr(str(started))+'+"/"+uuid.uuid4().hex,"w").close()\ntime.sleep(60)\n')
 code='''import sys;sys.path.insert(0,%r)
@@ -36,7 +36,7 @@ for _ in range(150):
 assert len(list(started.iterdir()))==2,list(started.iterdir())
 begin=time.time();p.terminate()
 try:stdout,stderr=p.communicate(timeout=20)
-except subprocess.TimeoutExpired:p.kill();subprocess.run(['/usr/bin/pkill','-f',str(part)]);raise AssertionError('stoppen wacht op onderdelen in de rij')
+except subprocess.TimeoutExpired:p.kill();subprocess.run(['/usr/bin/pkill','-f',str(part)]);raise AssertionError('stopping waits for parts in the queue')
 assert p.returncode==130,(p.returncode,stdout,stderr)
 assert time.time()-begin<8 and len(list(started.iterdir()))==2,(time.time()-begin,len(list(started.iterdir())))
-(folder/'RESULTAAT.json').write_text(json.dumps({'cancel_stops_worker_and_descendants':True,'cancel_starts_no_waiting_parts':True},indent=2));print('Stoppen beëindigt ook onderliggende processen.')
+(folder/'RESULT.json').write_text(json.dumps({'cancel_stops_worker_and_descendants':True,'cancel_starts_no_waiting_parts':True},indent=2));print('Stopping also ends child processes.')

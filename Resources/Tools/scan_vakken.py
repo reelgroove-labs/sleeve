@@ -1,33 +1,30 @@
 #!/usr/bin/env python3
-"""Vakken vooraf invullen. Eerst stapels: welke deelscans horen bij één onderdeel. Dan per stapel de
-naam, alleen op feiten. Een stapel zonder vaststaande naam komt als naamloos vak ('unknown'): jij kiest
-het onderdeel met één klik in plaats van elke scan apart te slepen.
+"""Fills the slots in advance. First stacks: which part scans belong to one part. Then the name per stack, by facts
+only. A stack without a certain name becomes an unnamed slot ('unknown'): you choose the part with one click
+instead of dragging every scan.
 
-Stapels (feiten, gemeten op de 17 releases van de vaste toets, 14 nov):
-  - deelscans van één onderdeel delen drukwerk (overlap, op schaal 1: zelfde scanner, zelfde dpi);
-    zonder overlap met de lopende stapel begint een nieuw onderdeel
-  - de scans worden in bestandsvolgorde gelopen (jij scant onderdeel na onderdeel)
-  - een scan die op dezelfde plek ligt als een scan uit de lopende stapel (< 12 mm, < 20 graden),
-    is een volgend onderdeel met hetzelfde drukwerk (kant B na kant A, twee gelijke inserts)
-  - een scan die veel zwakker overeenkomt (< 0,35 x wat binnen de stapel gewoon is) ook: hetzelfde
-    drukwerk in een ander onderdeel (de hoes herhaald op een insert)
-  - een scan met een cd van 120 mm hoort nooit bij een scan zonder cd
+Stacks (facts, measured on the 17 releases of the fixed test, 14 Nov):
+- part scans of one part share print (overlap, at scale 1: same scanner, same dpi); without overlap with the
+current stack a new part starts
+- the scans are walked in file order (you scan part after part)
+- a scan at the same place as a scan of the current stack (< 12 mm, < 20 degrees) is a next part with the same
+print (side B after side A, two equal inserts)
+- so is a scan that matches much more weakly (< 0.35 x what is normal within the stack): the same print in another
+part (the sleeve repeated on an insert)
+- a scan with a CD of 120 mm never belongs with a scan without a CD
 
-Namen:
-  back   de scan bevat de barcode van deze release (Discogs-barcode, cijfer voor cijfer)
-  front  de scan komt aantoonbaar overeen met de hoesfoto van Discogs (type 'primary'),
-         of, zonder primary, de eerste foto die Discogs als hoes toont; en met geen
-         andere Discogs-foto beter (genoeg overeenkomende punten)
-  cd     (cd-uitgave, één schijf) er ligt een cirkel van 120 mm in de scan, gemeten
-         met de resolutie uit het bestand
-  kant   (vinyl) de stapel toont de doorlopende rand van een plaat van ±30 cm; de kanten krijgen
-         A, B, C, D in scanvolgorde. Dat is een voorstel: na het verwerken leest Sleeve de letter op
-         het label en twijfelt als die niet klopt.
-  front/back komen maar één keer voor: twee stapels met hetzelfde feit zijn één onderdeel (opnieuw gescand).
+Names:
+  back    the scan holds the barcode of this release (Discogs barcode, digit for digit)
+  front   the scan demonstrably matches the sleeve photo of Discogs (type 'primary'), or without a primary the
+first photo Discogs shows as the sleeve; and no other Discogs photo better (enough matching points)
+  cd      (CD release, one disc) there is a circle of 120 mm in the scan, measured with the resolution from the
+file
+  side    (vinyl) the stack shows the continuous edge of a record of about 30 cm; the sides get A, B, C, D in scan
+order. That is a proposal: after processing Sleeve reads the letter on the label and doubts if it is wrong.
+front/back exist only once: two stacks with the same fact are one part (scanned again).
 
-Gebruik: scan_vakken.py <discogs-url> <cd|vinyl> <vakken,komma> <scan> ...
-Uitvoer: één JSON-regel {"groups": [{"part": ..., "files": [...]}], "why": {scan: reden}}
-"""
+Usage: scan_vakken.py <discogs-url> <cd|vinyl> <slots,comma> <scan> ...
+Output: one JSON line {"groups": [{"part": ..., "files": [...]}], "why": {scan: reason}}"""
 import json, os, re, subprocess, sys, tempfile, math, statistics
 import numpy as np, cv2
 
@@ -37,19 +34,20 @@ import scan_discogs as D
 
 OCR = os.path.join(HERE, 'sleeve_ocr')
 THUMB = 1600
-MIN_FRONT = 30          # overeenkomende punten met de hoesfoto
-FRONT_MIN_MM = {'vinyl': 250, 'cd': 96}   # zo breed staat de hoesfoto op de voorkant zelf (lp-hoes 305-318 mm, cd 120-125 mm: 80%)
-PXMM = 2.0              # stapels: kleine beelden op 2 px/mm (genoeg drukwerk, snel)
-MIN_LINK = 15           # zoveel overeenkomende punten = overlap
+MIN_FRONT = 30          # matching points with the sleeve photo
+FRONT_MIN_MM = {'vinyl': 250, 'cd': 96}   # how wide the sleeve photo is on the front itself (LP sleeve 305-318 mm, CD 120-125 mm: 80%)
+PXMM = 2.0              # stacks: small images at 2 px/mm (enough print, fast)
+MIN_LINK = 15           # this many matching points = overlap
 SAME_PLACE_MM, SAME_PLACE_DEG = 12.0, 20.0
 WEAK = 0.35
-RECORD_RIM = 0.21       # deel van de cirkel (r 147-151 mm) dat als doorlopende rand te zien is (mediaan van de stapel)
+RECORD_RIM = 0.21       # part of the circle (r 147-151 mm) visible as a continuous edge (median of the stack)
 SIDES = ['sidea', 'sideb', 'sidec', 'sided']
 
 
 def thumb(path, work):
-    """Kleine versie via ImageIO (snel, ook bij grote png's); geeft beeld en schaal t.o.v. het origineel."""
-    # de hele map telt mee: twee scans met dezelfde naam uit verschillende mappen mogen elkaars miniatuur niet lezen
+    """Small version through ImageIO (fast, also for large PNGs); returns image and scale relative to the original."""
+    # the whole folder counts: two scans with the same name from different folders must not read each other's
+    # thumbnail
     import hashlib
     out = os.path.join(work, hashlib.sha1(os.path.abspath(path).encode()).hexdigest()[:10] + '_' + os.path.basename(path) + '.jpg')
     subprocess.run(['/usr/bin/sips', '-Z', str(THUMB), '-s', 'format', 'jpeg', path, '--out', out], capture_output=True)
@@ -60,18 +58,18 @@ def thumb(path, work):
     return im, im.shape[1] / max(1, w)
 
 
-BARCODE_PROBLEMS = {}     # scan -> waarom de barcode niet gelezen kon worden (niet: 'geen barcode gevonden')
+BARCODE_PROBLEMS = {}     # scan -> why the barcode could not be read (not: 'no barcode found')
 
 
 def barcodes(path):
-    """Barcodes op de scan. Lukt het lezen zelf niet (te lang, bestand onleesbaar, tekstherkenning faalt), dan één keer
-    opnieuw; lukt het dan nog niet, dan staat de reden in BARCODE_PROBLEMS. Sleeve 0.5.53: Graduated Fool 2022 groen
-    0009 gaf in één run stil niets (de achterkant bleef open), in vijf latere runs wel de barcode (2,8 s; 5,8 s met drie
-    tegelijk). Een mislukte lezing is iets anders dan 'geen barcode op deze scan' en wordt zo ook gezegd."""
+    """Barcodes on the scan. If reading itself fails (too long, unreadable file, text recognition fails), try once
+    more; if it still fails, the reason is in BARCODE_PROBLEMS. Sleeve 0.5.53: Graduated Fool 2022 green 0009
+    silently gave nothing in one run (the back stayed open) and the barcode in five later runs (2.8 s; 5.8 s with
+    three at once). A failed read is not the same as 'no barcode on this scan' and is reported as such."""
     problem = None
     for _ in range(2):
         try:
-            # Sleeve Transparant: een volle tif van de NAS lezen duurt 14-20 s (TA clear 0008: 14,4 s); 20 s was te krap
+            # reading a full tif from the NAS takes 14-20 s (TA clear 0008: 14.4 s); 20 s was too tight
             r = subprocess.run([OCR, path, '--identify'], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             problem = 'reading the scan took longer than 120 s'
@@ -94,7 +92,7 @@ def barcodes(path):
     return []
 
 
-SIDE_TRACKS = {}       # Sleeve 0.5.56: kant -> tracktitels volgens Discogs (A1, A2 ... -> 'sidea'), gezet in main()
+SIDE_TRACKS = {}       # Sleeve 0.5.56: side -> track titles according to Discogs (A1, A2 ... -> 'sidea'), set in main()
 
 
 def norm_title(t):
@@ -102,9 +100,9 @@ def norm_title(t):
 
 
 def tracks_side(lines):
-    """Feit: de nummers op een label zijn de nummers van die kant volgens Discogs (A1-A5 kant A, B1-B6 kant B).
-    Een kant telt als minstens twee titels van die kant op het label staan en geen enkele van een andere kant.
-    Geeft 'sidea'... of None."""
+    """Fact: the songs on a label are the songs of that side according to Discogs (A1-A5 side A, B1-B6 side B). A side
+    counts if at least two titles of that side are on the label and none of another side. Returns 'sidea'... or
+    None."""
     if not SIDE_TRACKS:
         return None
     text = [norm_title(l) for l in lines]
@@ -117,9 +115,10 @@ def printed_record_side(path, work):
     """Read side lettering on the dark label at multiple physical rotations."""
     import scan_rechtop as upright
     from pathlib import Path
-    # Sleeve 0.5.56: de scan één keer helemaal lezen (van de NAS ±107 MB) en daaruit zowel de kopie van 2200 px (het label
-    # zoeken) als het label op volle resolutie (de tekst lezen) halen. Feit: op 2200 px (het label ±730 px) is kleine labeltekst
-    # niet te lezen (Who's Your Momma 2016 zilver: "SIDP. ONF"), uit de scan zelf wel ("SIDE TW", tracklist leesbaar).
+    # Sleeve 0.5.56: read the whole scan once (about 107 MB from the NAS) and take from it both the 2200 px copy (to
+    # find the label) and the label at full resolution (to read the text). Fact: at 2200 px (the label about 730 px)
+    # small label text cannot be read (Who's Your Momma 2016 silver: "SIDP. ONF"), from the scan itself it can ("SIDE
+    # TW", tracklist readable).
     try:
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = None
@@ -144,8 +143,8 @@ def printed_record_side(path, work):
             continue
         candidates.append((area, x, y, width, height))
     if not candidates:
-        # Sleeve Transparant: een licht label (US white: lichtgrijs op wit vinyl) is geen donkere vlek.
-        # Dan het label als cirkel zoeken (scan_label.label_boundary, het hele label moet op de scan staan).
+        # A light label (US white: light grey on white vinyl) is not a dark spot. Then find the label as a circle
+        # (scan_label.label_boundary; the whole label must be on the scan).
         try:
             import scan_label
             from PIL import Image
@@ -161,8 +160,8 @@ def printed_record_side(path, work):
     _, x, y, width, height = max(candidates)
     pad = max(8, round(.12*max(width,height)))
     box = (max(0,x-pad), max(0,y-pad), min(image.shape[1],x+width+pad), min(len(image),y+height+pad))
-    crop = full[round(box[1] / k):round(box[3] / k), round(box[0] / k):round(box[2] / k)]   # het label op volle resolutie
-    side_px = 1600                                                 # op 1600 px is de tracklist leesbaar
+    crop = full[round(box[1] / k):round(box[3] / k), round(box[0] / k):round(box[2] / k)]   # the label at full resolution
+    side_px = 1600                                                 # at 1600 px the tracklist can be read
     crop = cv2.resize(crop, None, fx=side_px/max(crop.shape[:2]), fy=side_px/max(crop.shape[:2]),
                       interpolation=cv2.INTER_AREA if max(crop.shape[:2]) > side_px else cv2.INTER_CUBIC)
     values = {'ONE':'a','TWO':'b','THREE':'c','FOUR':'d','1':'a','2':'b','3':'c','4':'d'}
@@ -178,14 +177,14 @@ def printed_record_side(path, work):
                 match = re.fullmatch(r'\s*SIDE[ :.-]*(ONE|TWO|THREE|FOUR|[ABCD1-4]|ON|TW|THR|FOU)\s*',
                                      line.strip(' -._:').upper())
                 if match:
-                    # feit: een streep onder de kanttekst valt over de laatste letter ("SIDE TWO" onderstreept: "SIDE TW");
-                    # het begin van het woord is dan nog eenduidig
+                    # fact: a line below the side text covers the last letter ("SIDE TWO" underlined: "SIDE TW"); the
+                    # start of the word is still unambiguous then
                     word = {'ON':'ONE','TW':'TWO','THR':'THREE','FOU':'FOUR'}.get(match[1], match[1])
                     choices.add('side'+values.get(word,word.lower()))
     if len(choices) == 1:
         return choices.pop()
-    # Sleeve 0.5.56 - feit: de kanttekst is niet altijd te lezen (Who's Your Momma 2016 zilver: "SIDE TWO" onderstreept,
-    # gelezen als "SIDE TW" of helemaal niet), de tracklist op het label wel: die nummers zijn de nummers van die kant
+    # Sleeve 0.5.56, fact: the side text cannot always be read (Who's Your Momma 2016 silver: "SIDE TWO" underlined,
+    # read as "SIDE TW" or not at all), the tracklist on the label can: those songs are the songs of that side
     by_tracks = tracks_side(all_lines)
     return by_tracks if not choices or by_tracks in choices else None
 
@@ -219,11 +218,11 @@ def assign_printed_sides(named):
 
 
 def partial_printed_sides(named, record_groups, read):
-    """Sleeve Transparant: het label is niet op elke scan te lezen (randscans, glans). Feit: wat wel gelezen is, klopt.
-    Per stapel de gelezen kant(en); een stapel met één gelezen kant is die kant; een stapel met twee leest de kant die
-    nog niet aan een andere stapel toekomt (GF green: stapel 0010-0015 las A op 0014 en B op 0015; stapel 0016-0019
-    las B). Een scan waarvan het label een andere kant leest dan zijn stapel, gaat naar de stapel van die kant.
-    Alleen als elke stapel zo precies één eigen kant krijgt; anders niets veranderen."""
+    """The label cannot be read on every scan (edge scans, gloss). Fact: what was read is right. Per stack the side(s)
+    that were read; a stack with one side read is that side; a stack with two reads the side that does not belong
+    to another stack yet (GF green: stack 0010-0015 read A on 0014 and B on 0015; stack 0016-0019 read B). A scan
+    whose label reads another side than its stack moves to the stack of that side. Only if every stack gets exactly
+    one side of its own that way; otherwise nothing changes."""
     seen = [{read[p] for p in item[1] if read.get(p)} for item in record_groups]
     side_of = [None] * len(record_groups)
     for _ in range(len(record_groups)):
@@ -233,9 +232,9 @@ def partial_printed_sides(named, record_groups, read):
                 left = got - taken
                 if len(left) == 1:
                     side_of[i] = left.pop(); taken.add(side_of[i])
-    # Sleeve Transparant: twee stapels, één leest twee kanten en de ander niets (US white: 0010 leest A en
-    # de losse labelscan 0015 leest B, 0016-0019 tonen maar een stuk label). De lezende stapel is de kant
-    # van zijn eerste gelezen scan; de andere stapel is de andere gelezen kant.
+    # Two stacks, one reads two sides and the other nothing (US white: 0010 reads A and the separate label scan 0015
+    # reads B, 0016-0019 show only part of a label). The reading stack is the side of its first scan that was read;
+    # the other stack is the other side that was read.
     if None in side_of and len(record_groups) == 2 and sorted(len(s) for s in seen) == [0, 2]:
         i = 0 if len(seen[0]) == 2 else 1
         first = min((p for p in record_groups[i][1] if read.get(p)), key=number_key)
@@ -261,7 +260,7 @@ def partial_printed_sides(named, record_groups, read):
 
 
 def other_version_covers(rel, fmt, limit=4):
-    """Hoesfoto's (primary) van andere uitgaven van hetzelfde album (Discogs-master), zelfde soort drager."""
+    """Sleeve photos (primary) of other releases of the same album (Discogs master), same kind of medium."""
     want = 'cd' if str(fmt).startswith('cd') else 'vinyl'
     out = []
     try:
@@ -291,7 +290,7 @@ def same_barcode(a, b):
 
 
 def has_cd(im, px_mm):
-    """Cirkel van 120 mm (±2 mm) met een duidelijke rand rondom."""
+    """Circle of 120 mm (within 2 mm) with a clear edge all around."""
     if px_mm <= 0:
         return False
     g = cv2.medianBlur(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), 5)
@@ -315,27 +314,27 @@ def has_cd(im, px_mm):
     return False
 
 
-NAME_ORDER = False      # main(): True als de getallen in de namen geen doorlopende teller zijn
+NAME_ORDER = False      # main(): True if the numbers in the names are not a running counter
 
 
 def natural(path):
-    """Natuurlijke naamvolgorde zoals de Finder: 'Scan' voor 'Scan 1' voor 'Scan 2' voor 'Scan 10'."""
+    """Natural name order as in the Finder: 'Scan' before 'Scan 1' before 'Scan 2' before 'Scan 10'."""
     stem = os.path.splitext(os.path.basename(path))[0]
     return [(0, int(x)) if x.isdigit() else (1, x.lower()) for x in re.split(r'(\d+)', stem) if x]
 
 
 def numbers(path):
-    """Alle getallen in de naam, van links naar rechts: datum, tijd en volgnummer van de scanner
-    (IMG_20261112_0012 -> 20261112, 12; 'Scan 2026-11-14 at 10.32.05' -> 2026, 11, 14, 10, 32, 5; 'Scan' -> geen)."""
+    """All numbers in the name, from left to right: date, time and sequence number of the scanner (IMG_20261112_0012
+    -> 20261112, 12; 'Scan 2026-11-14 at 10.32.05' -> 2026, 11, 14, 10, 32, 5; 'Scan' -> none)."""
     return tuple(int(x) for x in re.findall(r'\d+', os.path.splitext(os.path.basename(path))[0]))
 
 
 def set_order(scans):
-    """Feit: een doorlopende teller (de scanner nummert elke scan) loopt door, ook als jij tussendoor een andere naam
-    geeft (queen_..._0017, queen_sidea_label_..._0018, queen_..._0019). Tellen twee reeksen met een eigen naam elk
-    opnieuw over dezelfde getallen (us_white_sidea_20261114_0001 .. 0004, us_white_sideb_20261114_0001 .. 0004),
-    dan is er per naam een teller en is de naam de volgorde. Voorheen telde alleen het laatste getal: alle 0001's
-    eerst, de onderdelen door elkaar (us_new_white_back3, 15 nov)."""
+    """Fact: a running counter (the scanner numbers every scan) runs on, also if you give another name in between
+    (queen_..._0017, queen_sidea_label_..._0018, queen_..._0019). If two series with an own name each count the
+    same numbers again (us_white_sidea_20261114_0001 .. 0004, us_white_sideb_20261114_0001 .. 0004), there is a
+    counter per name and the name is the order. Before, only the last number counted: all 0001's first, the parts
+    mixed up (us_new_white_back3, 15 Nov)."""
     global NAME_ORDER
     series = {}
     for s in scans:
@@ -345,14 +344,14 @@ def set_order(scans):
 
 
 def number_key(path):
-    """Scanvolgorde. Doorlopende teller: alle getallen in de naam, van links naar rechts (zo ook over twee dagen
-    heen, en een eigen woord in de naam verandert niets: queen_sidea_label_20261114_0018 hoort tussen 0017 en 0019).
-    Een teller per naam (set_order): de naam, in natuurlijke volgorde."""
+    """Scan order. Running counter: all numbers in the name, from left to right (so also across two days, and an own
+    word in the name changes nothing: queen_sidea_label_20261114_0018 belongs between 0017 and 0019). A counter per
+    name (set_order): the name, in natural order."""
     return (natural(path),) if NAME_ORDER else (numbers(path), natural(path))
 
 
 def small(path, work):
-    """Kleine grijze versie op PXMM pixels per mm (via de resolutie uit het bestand)."""
+    """Small grey version at PXMM pixels per mm (through the resolution in the file)."""
     dpi = scan_dpi.read(path) or 300.0
     try:
         w = int(subprocess.run(['/usr/bin/sips', '-g', 'pixelWidth', path], capture_output=True, text=True).stdout.split()[-1])
@@ -374,8 +373,8 @@ def features(im):
 
 
 def link(a, b):
-    """Overlap tussen twee scans: (aantal overeenkomende punten, verschuiving in mm, draaiing in graden).
-    Alleen op schaal 1 (zelfde scanner, zelfde dpi); anders geen overlap."""
+    """Overlap between two scans: (number of matching points, shift in mm, rotation in degrees). Only at scale 1 (same
+    scanner, same dpi); otherwise no overlap."""
     (pa, da, sa), (pb, db, sb) = a, b
     if da is None or db is None or len(da) < 10 or len(db) < 10:
         return 0, 0.0, 0.0
@@ -388,7 +387,7 @@ def link(a, b):
         return 0, 0.0, 0.0
     moved = M @ np.array([sa[1] / 2, sa[0] / 2, 1.0]) - np.array([sb[1] / 2, sb[0] / 2])
     ang = abs((np.degrees(np.arctan2(M[1, 0], M[0, 0])) + 180) % 360 - 180)
-    LINKS[id(a), id(b)] = M                                  # voor de maat van de hele stapel (extent)
+    LINKS[id(a), id(b)] = M                                  # for the size of the whole stack (extent)
     return int(inl.sum()), float(np.hypot(*moved) / PXMM), float(ang)
 
 
@@ -396,8 +395,8 @@ LINKS = {}
 
 
 def extent_mm(g, feats):
-    """Breedte en hoogte (mm) van wat de deelscans van een stapel samen bedekken: elke scan op zijn plek via
-    de overlap met een eerdere scan uit de stapel. Een opengeklapte hoes is ±62 cm breed, een vel ±30 cm."""
+    """Width and height (mm) of what the part scans of a stack cover together: every scan in its place through the
+    overlap with an earlier scan of the stack. An opened sleeve is about 62 cm wide, a sheet about 30 cm."""
     T = {g[0]: np.eye(3)}
     for s in g[1:]:
         best = None
@@ -419,8 +418,8 @@ def extent_mm(g, feats):
 
 
 def sheet_extent(g, feats):
-    """Zoals extent_mm, maar elke scan op zijn plek via zijn STERKSTE overlap met een al geplaatste scan (een zwakke
-    overlap van een bijna leeg stuk papier mag de maat niet bepalen). None als niet alles te plaatsen is."""
+    """Like extent_mm, but every scan in its place through its strongest overlap with a scan already placed (a weak
+    overlap of an almost empty piece of paper must not determine the size). None if not everything can be placed."""
     T = {g[0]: np.eye(3)}; todo = list(g[1:])
     while todo:
         best = None
@@ -449,9 +448,9 @@ def sticker_on(path):
 
 
 def record_rim(im, center=None):
-    """Deel van een cirkel van een lp (straal 147-151 mm) dat als doorlopende rand in de scan staat, ook als
-    het middelpunt buiten de scan ligt. Stemmen langs de gradiënt; dan de rand natellen: loodrecht op de
-    straal en in stukken van ten minste 10 graden (een plaatrand loopt door, drukwerk niet)."""
+    """Part of a circle of an LP (radius 147-151 mm) that is a continuous edge in the scan, also if the centre lies
+    outside the scan. Votes along the gradient; then count the edge: perpendicular to the radius and in pieces of
+    at least 10 degrees (a record edge runs on, print does not)."""
     g = cv2.GaussianBlur(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (0, 0), 1.0).astype(np.float32)
     gx = cv2.Sobel(g, cv2.CV_32F, 1, 0); gy = cv2.Sobel(g, cv2.CV_32F, 0, 1); mag = np.hypot(gx, gy)
     h, w = g.shape
@@ -541,9 +540,10 @@ def related_paper_groups(groups, feats, rims, paper_notes):
                      for _, _, count, shift, angle in strong)
         corroborated = len(linked_left) >= 2 and len(linked_right) >= 2 and len(strong) >= 3
         duplicate = repeat and len(strong) >= 3
-        # Sleeve 0.5.53 - feit: een tweede scanronde van hetzelfde vel brengt elk stuk met drukwerk op dezelfde plek terug.
-        # Twee vellen met dezelfde opmaak (Queen For A Day 2021: tekstvel kant A en kant B, zelfde foto en logo; 31-35 217,
-        # 34-38 411 punten op dezelfde plek) delen het tekstkwart niet (32 en 36: 0 punten): dat is een ander vel.
+        # Sleeve 0.5.53, fact: a second scan round of the same sheet brings every piece with print back to the same
+        # place. Two sheets with the same layout (Queen For A Day 2021: lyric sheet side A and side B, same photo and
+        # logo; 31-35 217, 34-38 411 points at the same place) do not share the text quarter (32 and 36: 0 points):
+        # that is another sheet.
         if duplicate:
             def same_place(right):
                 return any((lambda c: c[0] >= MIN_LINK and c[1] <= SAME_PLACE_MM and c[2] <= 5)(link(feats[right], feats[left]))
@@ -584,8 +584,8 @@ def related_paper_groups(groups, feats, rims, paper_notes):
 
 
 def is_sticker(scan, work):
-    """Feit: een sticker is een kleine gesloten vorm met afgeronde hoeken (of een cirkel) op een verder lege scan
-    (zijn plastic hoes). Een cd-boekje of kaartje heeft scherpe hoeken; een cd is een cirkel van 120 mm."""
+    """Fact: a sticker is a small closed shape with rounded corners (or a circle) on an otherwise empty scan (its
+    plastic sleeve). A CD booklet or card has sharp corners; a CD is a circle of 120 mm."""
     out = os.path.join(work, 'sticker_probe.png')
     try:
         r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_sticker.py'), scan, '--out', out], capture_output=True, text=True, timeout=180)
@@ -594,27 +594,27 @@ def is_sticker(scan, work):
         return None
     if res.get('verdict') == 'FOUT' or not res.get('area_frac') or res['area_frac'] > .15:
         return None
-    # Sleeve Transparant: een sticker is minstens 25 mm in beide richtingen (MOV: ±50 x 80 mm). TA clear 0003: een
-    # vorm van 11 x 31 mm in het drukwerk van de hoes telde anders als sticker.
+    # A sticker is at least 25 mm in both directions (MOV: about 50 x 80 mm). TA clear 0003: a shape of 11 x 31 mm in
+    # the print of the sleeve otherwise counted as a sticker.
     if res.get('size_mm') and min(res['size_mm']) < 25:
         return None
     dpi = res.get('dpi') or 0
     if res.get('shape') == 'circle':
         if res.get('verdict') != 'GOED':
-            return None                                     # rand van de cirkel maar deels te zien: geen sticker (Paradise 2014 Scan 6: 61%)
+            return None                                     # edge of the circle only partly visible: no sticker (Paradise 2014 Scan 6: 61%)
         d = (res.get('size_mm') or [0])[0]
         if dpi and 112 <= d <= 125:
-            return None                                     # een cd, geen sticker
+            return None                                     # a CD, not a sticker
         return 'a round sticker'
     if dpi and res.get('corner_px', 0) / dpi * 25.4 < 1.5:
-        return None                                         # scherpe hoeken: een kaartje of boekje
+        return None                                         # sharp corners: a card or booklet
     return 'a small card with rounded corners (a sticker)'
 
 
 def shape_in_print(scan, others, work):
-    """Feit: staat de gevonden kleine vorm (scan_sticker) ook op een andere scan van dezelfde stapel, dan is hij deel
-    van het drukwerk van de hoes, geen sticker erop. Vergelijken op 2 px/mm, binnen de afgeronde hoeken, in vier
-    standen (een hoes wordt halverwege een halve slag gedraaid). Drukwerk: 0,91-0,98; sticker op de folie: 0,23-0,25."""
+    """Fact: if the small shape that was found (scan_sticker) is also on another scan of the same stack, it is part of
+    the print of the sleeve, not a sticker on it. Compared at 2 px/mm, inside the rounded corners, in four
+    orientations (a sleeve is turned half way). Print: 0.91-0.98; sticker on the wrap: 0.23-0.25."""
     out = os.path.join(work, 'shape_probe.png')
     try:
         r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_sticker.py'), scan, '--out', out], capture_output=True, text=True, timeout=180)
@@ -642,8 +642,8 @@ def shape_in_print(scan, others, work):
 
 
 def card_size(scan, work):
-    """Maat (mm) van het kaartje op één cd-scan, gemeten zoals bij het uitsnijden (scan_feiten, als achterkaart
-    van een jewelcase: 136-154 x 114-120 mm). Geeft (breedte, hoogte) of None als zo'n kaart er niet in ligt."""
+    """Size (mm) of the card on one CD scan, measured as in cutting (scan_feiten, as the back card of a jewel case:
+    136-154 x 114-120 mm). Returns (width, height), or None if there is no such card."""
     import shutil as _sh
     d = tempfile.mkdtemp(dir=work); src = os.path.join(d, 'scan' + os.path.splitext(scan)[1])
     try:
@@ -673,12 +673,12 @@ def card_size(scan, work):
 
 
 def real(M):
-    """Een echte overeenkomst met een Discogs-foto heeft een schaal; schaal 0 is een ontaarde oplossing."""
+    """A real match with a Discogs photo has a scale; scale 0 is a degenerate solution."""
     return M is not None and float(np.hypot(M[0, 0], M[1, 0])) > .05
 
 
 def background(sm):
-    """Achtergrond langs de scanrand: 'lid' (witte klep: licht en kleurloos) of 'sheet' (gekleurd of donker vel)."""
+    """Background along the scan edge: 'lid' (white lid: light and colourless) or 'sheet' (coloured or dark sheet)."""
     h, w = sm.shape[:2]; b = max(3, int(.03 * min(h, w)))
     lab = cv2.cvtColor(sm, cv2.COLOR_BGR2LAB).astype(np.float32)
     ring = np.concatenate([lab[:b].reshape(-1, 3), lab[-b:].reshape(-1, 3), lab[:, :b].reshape(-1, 3), lab[:, -b:].reshape(-1, 3)])
@@ -687,17 +687,17 @@ def background(sm):
 
 
 def complete(g, feats):
-    """Bedekt deze stapel al een hele hoes (minstens 305 mm in beide richtingen)? Zo niet, dan mag een zwakke maar
-    echte overlap erbij: een hoes die halverwege een halve slag is gedraaid, deelt weinig drukwerk tussen de twee
-    helften (US wit voorkant: 39 punten tegen 151 binnen een helft) - maar alleen als de stapel daardoor een hele
-    hoes wordt. Een insert met de hoes erop komt na een complete hoes-stapel en blijft apart; twee boekjespagina's
-    van 29 cm worden samen geen hoes en blijven ook apart (US groen)."""
+    """Does this stack already cover a whole sleeve (at least 305 mm in both directions)? If not, a weak but real
+    overlap may join: a sleeve turned half way shares little print between the two halves (US white front: 39
+    points against 151 within a half), but only if that makes the stack a whole sleeve. An insert with the sleeve
+    on it comes after a complete sleeve stack and stays separate; two booklet pages of 29 cm together are not a
+    sleeve and also stay separate (US green)."""
     e = extent_mm(g, feats) if len(g) > 1 else None
     return e is not None and min(e) >= 305
 
 
 def stacks(scans, feats, discs):
-    """Deelscans in bestandsvolgorde tot stapels: zie de feiten bovenaan."""
+    """Part scans in file order into stacks: see the facts at the top."""
     order = sorted(scans, key=number_key)
     groups, strengths = [[order[0]]], [[]]
     for s in order[1:]:
@@ -712,11 +712,12 @@ def stacks(scans, feats, discs):
             groups.append([s]); strengths.append([])
         else:
             g.append(s); strengths[-1].append(best)
-    # Sleeve 0.5.51 - feit: een vel waarvan één stuk bijna leeg is (Urban Solitude 2025 crystal clear, achterkant 0007:
-    # crème papier, 7-10 punten met de scans ervoor) begon een nieuwe stapel, terwijl de scans daarna (0008, 0009) wél
-    # duidelijk op de eerste stukken passen (53-82 punten, een andere plek op het vel). Twee opeenvolgende stapels die elk
-    # nog geen hele hoes zijn, horen bij elkaar als een scan van de tweede echt overlapt met de eerste (minstens MIN_LINK
-    # punten, minstens WEAK x de mediaan binnen die stapels) en ze samen precies één vel bedekken (305-470 mm beide kanten).
+    # Sleeve 0.5.51, fact: a sheet of which one piece is almost empty (Urban Solitude 2025 crystal clear, back 0007:
+    # cream paper, 7-10 points with the scans before it) started a new stack, while the scans after it (0008, 0009) do
+    # clearly fit the first pieces (53-82 points, another place on the sheet). Two consecutive stacks that are not a
+    # whole sleeve yet belong together if a scan of the second really overlaps the first (at least MIN_LINK points, at
+    # least WEAK x the median within those stacks) and together they cover exactly one sheet (305-470 mm on both
+    # sides).
     merged = [groups[0]] if groups else []
     for g in groups[1:]:
         a = merged[-1]
@@ -730,11 +731,11 @@ def stacks(scans, feats, discs):
                 continue
         merged.append(g)
     groups = merged
-    # Feit: twee pagina's met dezelfde opmaak (kolommen, cijfers) delen wat punten, maar veel minder dan de
-    # twee scans van één pagina onderling (US boekje x0003-4 en x0005-6: 1254 en 1402 binnen, hooguit 50
-    # ertussen = 4%). Eén pagina in vier stukken deelt tussen de helften veel meer (GF gezicht: 100 en 338
-    # binnen, 40 ertussen = 40%; TA ±36%; US-voorkant halve slag 26%). Een stapel van minstens 4 scans die
-    # zo in twee delen (elk minstens 2 scans, op volgorde) uiteenvalt, zijn twee vellen.
+    # Fact: two pages with the same layout (columns, digits) share some points, but far fewer than the two scans of
+    # one page do (US booklet x0003-4 and x0005-6: 1254 and 1402 within, at most 50 between = 4%). One page in four
+    # pieces shares much more between its halves (GF face: 100 and 338 within, 40 between = 40%; TA about 36%; US
+    # front half turn 26%). A stack of at least 4 scans that falls apart in two like this (each at least 2 scans, in
+    # order) is two sheets.
     out = []
     for g in groups:
         best_k = None
@@ -750,21 +751,21 @@ def stacks(scans, feats, discs):
     return out
 
 
-CLOSEUP_MM = 140       # Sleeve Transparant: een losse uitsnede (label, sticker) is in beide richtingen hooguit zo groot
-LOOKALIKE = str.maketrans({'А': 'A', 'В': 'B', 'С': 'C', 'Д': 'D', 'а': 'A', 'в': 'B', 'с': 'C'})   # Cyrillisch dat Vision soms leest
+CLOSEUP_MM = 140       # the largest size of a separate crop (label, sticker) in both directions
+LOOKALIKE = str.maketrans({'А': 'A', 'В': 'B', 'С': 'C', 'Д': 'D', 'а': 'A', 'в': 'B', 'с': 'C'})   # Cyrillic that Vision sometimes reads
 SIDE_WORDS = {'ONE': 'a', 'TWO': 'b', 'THREE': 'c', 'FOUR': 'd', '1': 'a', '2': 'b', '3': 'c', '4': 'd'}
 
 
 def scan_mm(path):
-    """Breedte en hoogte van de scan zelf in mm (pixels en dpi uit het bestand), of None."""
+    """Width and height of the scan itself in mm (pixels and dpi from the file), or None."""
     sz = scan_dpi.size_px(path); dpi = scan_dpi.read(path)
     return (sz[0] / dpi * 25.4, sz[1] / dpi * 25.4) if sz and dpi else None
 
 
 def label_circle(path, work):
-    """Sleeve Transparant: een losse labelscan. Feit: de scanner snijdt bij tot alleen het label (±100-130 mm), en een
-    label is een cirkel van 80-106 mm (lp-label ±100 mm). Geeft (x, y, r) in mm op de scan, of None. Gemeten op 4 px/mm
-    (getest op 24 releases: elk label 89-100 mm; geen sticker, tekststrook of kaartje gaf zo'n cirkel)."""
+    """A separate label scan. Fact: the scanner crops to the label only (about 100-130 mm), and a label is a circle of
+    80-106 mm (LP label about 100 mm). Returns (x, y, r) in mm on the scan, or None. Measured at 4 px/mm (tested on
+    24 releases: every label 89-100 mm; no sticker, text strip or card gave such a circle)."""
     sz = scan_dpi.size_px(path); dpi = scan_dpi.read(path)
     if not sz or not dpi:
         return None
@@ -776,9 +777,9 @@ def label_circle(path, work):
     g = cv2.medianBlur(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), 5)
     sat = cv2.medianBlur(cv2.cvtColor(im, cv2.COLOR_BGR2HSV)[:, :, 1], 5)
     c = None
-    # tweede en derde poging: een gekleurd label op doorzichtig vinyl heeft weinig contrast in grijs (Fake It 2021
-    # Scan 10: oranje op roze-doorzichtig); op verzadiging of met een iets lagere drempel wel (geen valse cirkels
-    # op de 24 releases)
+    # second and third attempt: a coloured label on transparent vinyl has little contrast in grey (Fake It 2021 Scan
+    # 10: orange on transparent pink); in saturation or with a slightly lower threshold it does (no false circles on
+    # the 24 releases)
     for img_, p2 in ((g, 40), (sat, 40), (g, 30)):
         c = cv2.HoughCircles(img_, cv2.HOUGH_GRADIENT, dp=1, minDist=50, param1=80, param2=p2, minRadius=160, maxRadius=212)
         if c is not None:
@@ -790,9 +791,9 @@ def label_circle(path, work):
 
 
 def label_side(path, circle):
-    """Sleeve Transparant: de kant op een losse labelscan, gelezen op het label zelf (nauwkeurig lezen, 8 standen).
-    Feit: 'SIDE A', 'SIDE ONE', 'A SIDE' is de kant. Een losse letter ('A', '- A -') ook, maar alleen als hij in minstens
-    twee standen gelezen wordt (een losse D uit 'DEENA' kwam in één stand voor). Eén kant, anders None."""
+    """The side on a separate label scan, read from the label itself (accurate reading, 8 orientations). Fact: 'SIDE
+    A', 'SIDE ONE', 'A SIDE' is the side. So is a single letter ('A', '- A -'), but only if it is read in at least
+    two orientations (a loose D from 'DEENA' appeared in one). One side, otherwise None."""
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
     dpi = scan_dpi.read(path)
@@ -809,9 +810,9 @@ def label_side(path, circle):
     f = 2000 / max(crop.shape[:2]); crop = cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     strong, letters = _read_label_sides(crop)
     if not strong and _LAST_READ_TIMED_OUT and _warm_up_text_recognition():
-        # Feit (For Bitter Or Worse 2009, Scan 16): de eerste labelscan viel in de koude start van het nauwkeurige lezen
-        # (60 s; daarna 3,7 s per scan); de standen die op 30 s afbraken lazen niets, en het label bleef bij de verkeerde
-        # kant liggen. Na het opwarmen nog één keer lezen.
+        # Fact (For Bitter Or Worse 2009, Scan 16): the first label scan fell in the cold start of accurate reading
+        # (60 s; then 3.7 s per scan); the orientations that stopped at 30 s read nothing, and the label stayed with
+        # the wrong side. Read once more after warming up.
         strong, letters = _read_label_sides(crop)
     got = set(strong) or {sd for sd, n in letters.items() if n >= 2}
     return got.pop() if len(got) == 1 else None
@@ -822,10 +823,10 @@ _WARMED = False
 
 
 def _warm_up_text_recognition():
-    """Het nauwkeurige lezen van macOS eenmalig laten opstarten (koud tot ±100 s). True als het daarna werkt."""
+    """Starts the accurate reading of macOS once (cold up to about 100 s). True if it works afterwards."""
     global _WARMED
     if _WARMED:
-        return False                                       # al opgewarmd: opnieuw lezen helpt dan niet
+        return False                                       # already warmed up: reading again does not help
     _WARMED = True
     img = np.full((80, 400, 3), 255, np.uint8); cv2.putText(img, 'SIDE A', (10, 55), 0, 1.2, (0, 0, 0), 2)
     with tempfile.TemporaryDirectory() as td:
@@ -838,7 +839,7 @@ def _warm_up_text_recognition():
 
 
 def _read_label_sides(crop):
-    """De kantaanduiding op een label, gelezen in 8 standen. Geeft (sterke treffers, losse letters) per kant."""
+    """The side mark on a label, read in 8 orientations. Returns (strong hits, single letters) per side."""
     global _LAST_READ_TIMED_OUT
     _LAST_READ_TIMED_OUT = False
     strong, letters = {}, {}
@@ -871,11 +872,11 @@ def _read_label_sides(crop):
 
 
 def small_sticker(path, mm, work):
-    """Sleeve Transparant: een losse stickerscan (de scanner snijdt bij tot de sticker). Feit: een kaartje met ronde
-    hoeken dat het grootste deel van een kleine scan vult, of een kleine scan (hooguit 125 mm) waarvan het kaartje tot de
-    rand loopt (dan is er geen rand rondom te vinden). Geeft de reden of None."""
+    """A separate sticker scan (the scanner crops to the sticker). Fact: a card with round corners that fills most of
+    a small scan, or a small scan (at most 125 mm) whose card runs to the edge (then no edge can be found all
+    around). Returns the reason or None."""
     out = os.path.join(work, 'closeup_probe.png')
-    # herkennen kan op ±2000 px (1200 dpi duurde langer dan de tijdgrens: Trails of Fails Scan 23)
+    # about 2000 px is enough to recognise it (1200 dpi took longer than the time limit: Trails of Fails Scan 23)
     src, extra = path, []
     sz = scan_dpi.size_px(path); dpi0 = scan_dpi.read(path)
     if sz and dpi0 and max(sz) > 2000:
@@ -897,10 +898,10 @@ def small_sticker(path, mm, work):
 
 
 def place_label_scans(named, label_scans, feats, expected_sides=None):
-    """Sleeve Transparant: losse labelscans naar hun kant. Feit 1: de kant die op het label staat (label_side). Feit 2:
-    dezelfde opname op dezelfde plek als een gelezen labelscan heeft dezelfde kant. Feit 3: geen kant gelezen en hij
-    ligt al bij een kant: daar laten. Feit 4: anders de kant van de plaatscan waar hij het meest mee overlapt. Een
-    labelscan die zo nergens heen kan, is geen insert of sticker maar een label waarvan jij de kant kiest."""
+    """Separate label scans to their side. Fact 1: the side on the label (label_side). Fact 2: the same picture at the
+    same place as a label scan that was read has the same side. Fact 3: no side read and it already lies with a
+    side: leave it there. Fact 4: otherwise the side of the record scan it overlaps most. A label scan that has
+    nowhere to go is not an insert or sticker but a label of which you choose the side."""
     sides = {x[0]: x for x in named if x[0] in SIDES}
     read = {s: label_side(s, c) for s, c in label_scans.items()}
     for s in label_scans:
@@ -911,14 +912,14 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
                     if n >= MIN_LINK and shift < SAME_PLACE_MM and deg < SAME_PLACE_DEG:
                         read[s] = read[t]; break
     if not sides:
-        # Alleen labels gescand, geen plaat (Fake It 2021): elk label is het label van zijn kant (vak labela, labelb ...).
-        # Feit: de kant die erop staat; anders scanvolgorde (zoals bij de plaatkanten), dezelfde opname dezelfde kant.
+        # Only labels scanned, no record (Fake It 2021): every label is the label of its side (slot labela, labelb
+        # ...). Fact: the side that is on it; otherwise scan order (as for the record sides), same picture same side.
         if any(('rim of a 30 cm record' in x[2] or 'printed label reads' in x[2]) and any(t not in label_scans for t in x[1]) for x in named):
-            return named                                   # er zijn plaatscans (zonder vaste kant): niet raden
-        # Plaatscans waarvan de rand niet te zien is (doorzichtig vinyl: Who's Your Momma 2022, roze): een grotere scan
-        # (150-330 mm) in een insert/onbekend vak met een compleet label erop. Dan zijn er wél plaatkanten: elke plaatscan
-        # naar de kant op zijn label, anders naar de gelezen labelscan waar hij het meest mee overlapt (en duidelijk
-        # meer dan met een andere kant). Lukt dat niet voor elke plaatscan, dan niets veranderen (niet raden).
+            return named                                   # there are record scans (without a fixed side): do not guess
+        # Record scans whose edge cannot be seen (transparent vinyl: Who's Your Momma 2022, pink): a larger scan
+        # (150-330 mm) in an insert/unknown slot with a complete label on it. Then there are record sides: every
+        # record scan to the side on its label, otherwise to the label scan it overlaps most (and clearly more than
+        # another side). If that does not work for every record scan, change nothing (do not guess).
         with tempfile.TemporaryDirectory() as work6:
             recs = {}
             for x in named:
@@ -926,8 +927,8 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
                     continue
                 for t in x[1]:
                     mm = scan_mm(t) if t not in label_scans else None
-                    # en hij deelt drukwerk met een labelscan (hetzelfde label); een rond plaatje op een tekstvel niet
-                    # (Fake It 2021: Scan 14-15, 0 punten met de labels)
+                    # and it shares print with a label scan (the same label); a round picture on a lyric sheet does
+                    # not (Fake It 2021: Scan 14-15, 0 points with the labels)
                     if mm and 150 <= max(mm) <= 330 and feats.get(t) and any(
                             feats.get(u) and link(feats[t], feats[u])[0] >= 2 * MIN_LINK for u in label_scans):
                         c = label_circle(t, work6)
@@ -969,8 +970,8 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
         for s in sorted(label_scans, key=number_key):
             sd = read[s]
             if sd is None and feats.get(s):
-                # hetzelfde label nog eens gescand (iets anders bijgesneden of verschoven, niet gedraaid): zelfde kant
-                # (Fake It 2021: Scan 9 en 10 zijn allebei label A)
+                # the same label scanned again (cropped slightly differently or shifted, not rotated): same side (Fake
+                # It 2021: Scan 9 and 10 are both label A)
                 for sd_, fs_ in by_side.items():
                     if any(feats.get(t) and (lambda r: r[0] >= MIN_LINK and r[1] < 40 and r[2] < SAME_PLACE_DEG)(link(feats[s], feats[t])) for t in fs_):
                         sd = sd_; break
@@ -987,7 +988,7 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
         for sd, fs in sorted(by_side.items()):
             named.append(['label' + sd[-1], fs, f'a separate scan of the label of side {sd[-1].upper()}; no record scans: only the label'
                           + ('' if any(read0.get(t) for t in fs) else ' (side by scan order)')])
-        for s in left:                                     # nooit een scan kwijtraken
+        for s in left:                                     # never lose a scan
             named.append(['unknown', [s], 'a separate scan of a record label; its side could not be read and all sides have a label: choose it'])
         return named
     where = {s: x for x in named for s in x[1]}
@@ -997,8 +998,8 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
         side = read[s] if read[s] in sides else None
         how = f'its label reads SIDE {side[-1].upper()}' if side else None
         if side is None and cur is not None and cur[0] in SIDES:
-            # ligt al bij een kant, maar de kant op het label is niet gelezen: laten liggen, wel zeggen (A en B lijken
-            # vaak op elkaar, dus de overlap alleen bewijst de kant niet)
+            # already lies with a side, but the side on the label was not read: leave it, but say so (A and B often
+            # look alike, so the overlap alone does not prove the side)
             cur[2] += f'; {os.path.basename(s)} is a separate scan of a label whose side could not be read: left here, check it'
             continue
         if side is None and feats.get(s):
@@ -1015,9 +1016,9 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
             cur[1].remove(s)
         sides[side][1].append(s); sides[side][1].sort(key=number_key); where[s] = sides[side]
         sides[side][2] += f'; {os.path.basename(s)} is a separate scan of the label, placed here: {how}'
-    # Plaatscan zonder zichtbare rand (doorzichtig vinyl: To Get Her Together 2022 Scan 17) in een insert of onbekend
-    # vak: staat er een compleet label op en overlapt hij met de scans van één kant (de labelscans van die kant), dan
-    # hoort hij bij die kant. Twee kanten even goed: niets doen.
+    # Record scan without a visible edge (transparent vinyl: To Get Her Together 2022 Scan 17) in an insert or unknown
+    # slot: if it shows a complete label and overlaps the scans of one side (the label scans of that side), it belongs
+    # to that side. Two sides equally good: do nothing.
     with tempfile.TemporaryDirectory() as work5:
         for x in [x for x in named if x[0] in ('insert', 'unknown') and x[1]]:
             for s in list(x[1]):
@@ -1032,8 +1033,8 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
                     score[sd] = max((link(feats[s], feats[t])[0] for t in g[1] if feats.get(t)), default=0)
                 ranked = sorted(score.items(), key=lambda kv: -kv[1])
                 if not ranked or ranked[0][1] < 2 * MIN_LINK:
-                    continue                                # overlapt met geen enkele kant: geen plaatscan van deze plaat
-                sd = label_side(s, circ)                    # de kant die op het label staat (A en B lijken vaak op elkaar)
+                    continue                                # overlaps no side at all: not a scan of this record
+                sd = label_side(s, circ)                    # the side on the label (A and B often look alike)
                 how = f'its label reads SIDE {sd[-1].upper()}' if sd in sides else None
                 if how is None and (len(ranked) == 1 or ranked[0][1] >= 2 * ranked[1][1]):
                     sd, how = ranked[0][0], f'it overlaps with this side ({ranked[0][1]} points)'
@@ -1048,17 +1049,17 @@ def main():
     url, fmt, slots = sys.argv[1], sys.argv[2], [s for s in sys.argv[3].split(',') if s]
     scans = sys.argv[4:]
     set_order(scans)
-    # Sleeve Transparant: feit van de gebruiker. Staat 'sticker' in de bestandsnaam van een scan, dan is het de
-    # sticker, ook als er een stuk voorkant mee op de scan staat (dan herkent de app hem anders als voorkant).
+    # Fact from the user. If 'sticker' is in the file name of a scan, it is the sticker, also if part of the front is
+    # on the scan too (otherwise the app recognises it as the front).
     named_stickers = [s for s in scans if 'sticker' in os.path.basename(s).lower()]
     scans = [s for s in scans if s not in named_stickers]
     derived = [(s, scan_dpi.derived_by(s)) for s in scans]
-    derived = [(s, d) for s, d in derived if d]               # Sleeve 0.5.52: samengevoegd/gemerkt bestand, geen scan
+    derived = [(s, d) for s, d in derived if d]               # Sleeve 0.5.52: stitched/marked file, not a scan
     scans = [s for s in scans if s not in {x for x, _ in derived}]
     codes, imgs, roles = [], [], []
     if url:
         rid = re.search(r'/release/(\d+)', url); mid = re.search(r'/master/(\d+)', url)
-        if not rid and mid:                                # master-link: de hoofduitgave daarvan
+        if not rid and mid:                                # master link: its main release
             main_ = json.loads(D.get(f'https://api.discogs.com/masters/{mid.group(1)}')).get('main_release')
             rid = re.search(r'/release/(\d+)', f'/release/{main_}') if main_ else None
         rel = json.loads(D.get(f'https://api.discogs.com/releases/{rid.group(1)}')) if rid else {}
@@ -1076,22 +1077,22 @@ def main():
                     imgs.append(arr); roles.append(im.get('type', 'secondary'))
             except Exception:
                 pass
-    # Discogs' eigen hoesfoto: type 'primary'; zonder primary toont Discogs de eerste foto als hoes
+    # Discogs' own sleeve photo: type 'primary'; without a primary Discogs shows the first photo as the sleeve
     primary = roles.index('primary') if 'primary' in roles else (0 if imgs else None)
-    # Discogs-foto's van de hoes: de hoofdfoto en de foto's die er duidelijk op lijken (vaak twee hoesfoto's)
+    # Discogs photos of the sleeve: the main photo and the photos that clearly resemble it (often two sleeve photos)
     front_photos = set()
     if primary is not None:
-        # alleen foto's waarin de hoes de hele foto vult (een foto van een tekstvel met de hoes er klein op telt niet:
-        # Queen 2021, foto's 2 en 3)
+        # only photos in which the sleeve fills the whole photo (a photo of a lyric sheet with the sleeve small on it
+        # does not count: Queen 2021, photos 2 and 3)
         front_photos = {primary} | {n for k, n, M in D.matches(imgs[primary], imgs)
                                     if k >= 40 and real(M) and imgs[primary].shape[1] * float(np.hypot(M[0, 0], M[1, 0])) >= .7 * imgs[n].shape[1]}
     facts, why, feats, discs, rims, photo, backs = {}, {}, {}, {}, {}, {}, {}
-    shown_mm = {}                                        # zo breed staat de hoesfoto op deze scan (mm)
+    shown_mm = {}                                        # how wide the sleeve photo is on this scan (mm)
     scale_candidates = set()
     scaled_records = set()
     paper_notes = {}
     with tempfile.TemporaryDirectory() as work:
-        # Verkleinen en barcode lezen zijn losse programma's (sips, sleeve_ocr): drie scans tegelijk
+        # Reducing and reading barcodes are separate programs (sips, sleeve_ocr): three scans at once
         from concurrent.futures import ThreadPoolExecutor
         def prep(s):
             return small(s, work), thumb(s, work), (barcodes(s) if codes else [])
@@ -1115,16 +1116,16 @@ def main():
             if imgs:
                 m = [x for x in D.matches(im, imgs) if real(x[2])]
                 if m:
-                    photo[s] = (m[0][1], m[0][0])          # de Discogs-foto die het best op deze scan past
-                # Sleeve Transparant: een scan met de sticker op de hoes past soms beter op een andere Discogs-foto
-                # (GF green 0001: 294 punten op een stickerfoto, 37 op de hoesfoto); dan de best passende hoesfoto.
+                    photo[s] = (m[0][1], m[0][0])          # the Discogs photo that fits this scan best
+                # A scan with the sticker on the sleeve sometimes fits another Discogs photo better (GF green 0001:
+                # 294 points on a sticker photo, 37 on the sleeve photo); then the best matching sleeve photo.
                 fm = next((x for x in m if x[1] in front_photos), None)
                 if fm is not None and fm is not m[0] and fm[0] >= MIN_FRONT:
                     m = [fm] + [x for x in m if x is not fm]
                 if m and m[0][1] in front_photos and m[0][0] >= MIN_FRONT:
-                    # Feit: op de voorkant staat de hoesfoto op ware grootte (±31 cm); een tekstvel of insert met de
-                    # hoes erop toont hem kleiner (Queen 2021: twee tekstvellen met de hoesfoto). Grootte van de
-                    # Discogs-foto in deze scan: zijn breedte via de overeenkomst (schaal) en de resolutie in mm.
+                    # Fact: the front shows the sleeve photo at true size (about 31 cm); a lyric sheet or insert with
+                    # the sleeve on it shows it smaller (Queen 2021: two lyric sheets with the sleeve photo). Size of
+                    # the Discogs photo in this scan: its width through the match (scale) and the resolution in mm.
                     dpi_ = scan_dpi.read(s)
                     sM = float(np.hypot(m[0][2][0, 0], m[0][2][1, 0]))
                     shown = (imgs[m[0][1]].shape[1] / sM) / (dpi_ * scale / 25.4) if dpi_ and sM > 0 else None
@@ -1139,13 +1140,13 @@ def main():
                 if dpi and has_cd(im, dpi * scale / 25.4):
                     discs[s] = True
                     found.append(('cd', 'a 120 mm disc lies on this scan'))
-            if len(found) == 1:            # twee feiten die elkaar tegenspreken: niet kiezen
+            if len(found) == 1:            # two facts that contradict each other: do not choose
                 facts[s] = found[0]
             elif found:
                 why[s] = 'conflicting facts: ' + ', '.join(p for p, _ in found)
-        # Sleeve Transparant: geen enkele scan past (genoeg) op de hoesfoto van deze release (slechte foto op Discogs,
-        # GF green 2022: 25-29 punten). Feit: andere uitgaven van hetzelfde album (zelfde master) hebben dezelfde hoes;
-        # dan hun hoesfoto's, met dezelfde eisen (genoeg punten, op ware grootte).
+        # No scan fits the sleeve photo of this release (well enough) (bad photo on Discogs, GF green 2022: 25-29
+        # points). Fact: other releases of the same album (same master) have the same sleeve; then use their sleeve
+        # photos, with the same requirements (enough points, at true size).
         if imgs and rel.get('master_id') and not any(f[0] == 'front' for f in facts.values()):
             extra = other_version_covers(rel, fmt)
             for s in scans:
@@ -1164,11 +1165,11 @@ def main():
                     facts[s] = ('front', f'matches the cover photo of another release of this album on Discogs ({m[0][0]} points'
                                 + (f', shown {shown:.0f} mm wide)' if shown else ')'))
     usable = [s for s in scans if s in feats] or scans
-    # Sleeve Transparant: losse uitsneden (vinyl). Een labelscan blijft gewoon meedoen in de stapels (hij hoort bij
-    # zijn kant en overlapt vaak met de plaatscans); na de kanten gaat hij naar de juiste kant (place_label_scans).
-    # Een stickerscan gaat uit de reeks voordat de stapels gemaakt worden: hij overlapt met niets en brak anders een
-    # stapel in tweeën (Paradise 2014: een strook-sticker tussen de scans van de hoes). Niet als hij overlapt met een
-    # buurscan: dan is het een stuk van een groter vel (Hotel New York: tekststroken in delen).
+    # Separate crops (vinyl). A label scan simply takes part in the stacks (it belongs to its side and often overlaps
+    # the record scans); after the sides it goes to the right side (place_label_scans). A sticker scan leaves the
+    # series before the stacks are made: it overlaps nothing and would break a stack in two (Paradise 2014: a strip
+    # sticker between the scans of the sleeve). Not if it overlaps a neighbouring scan: then it is a piece of a larger
+    # sheet (Hotel New York: text strips in parts).
     label_scans, sticker_closeups = {}, []
     if fmt == 'vinyl':
         order_ = sorted(usable, key=number_key)
@@ -1197,14 +1198,14 @@ def main():
                 scaled_records.update(supported)
         for path in scaled_records:
             rims[path] = RECORD_RIM
-    # alleen scans van een plaat (de rand van een lp is te zien): optie A bestaat alleen bij vinyl. Een hoes kan
-    # toevallig scans met en zonder witte klep langs de rand hebben (Deena inside).
+    # only scans of a record (the edge of an LP is visible): option A exists for vinyl only. A sleeve can happen to
+    # have scans with and without white lid along the edge (Deena inside).
     rec = [s for s in usable if rims.get(s, 0.0) >= RECORD_RIM]
     lids = [s for s in rec if backs.get(s) == 'lid']; sheets = [s for s in rec if backs.get(s) == 'sheet']
     if len(lids) >= 2 and len(sheets) >= 2:
-        # Optie A (doorschijnend vinyl): per positie een scan met de witte klep en een met een vel op de plaat. Een
-        # vel-scan ligt op dezelfde plek als zijn klep-scan: eerst de klep-scans tot stapels, dan elke vel-scan bij de
-        # stapel waar hij het best op past. (Anders begon bij elke vel-scan een nieuwe stapel: 'zelfde plek'.)
+        # Option A (translucent vinyl): per position one scan with the white lid and one with a sheet on the record. A
+        # sheet scan lies at the same place as its lid scan: first make stacks of the lid scans, then add every sheet
+        # scan to the stack it fits best. (Otherwise every sheet scan started a new stack: 'same place'.)
         groups = stacks(lids, feats, discs)
         rest = [s for s in usable if s not in lids and s not in sheets]
         for sh in sorted(sheets, key=number_key):
@@ -1214,7 +1215,7 @@ def main():
             else:
                 groups.append([sh])
         groups += stacks(rest, feats, discs) if rest else []
-        groups.sort(key=lambda g: min(number_key(x) for x in g))       # scanvolgorde (kant A voor kant B)
+        groups.sort(key=lambda g: min(number_key(x) for x in g))       # scan order (side A before side B)
     else:
         groups = stacks(usable, feats, discs) if scans else []
     if fmt == 'vinyl':
@@ -1226,11 +1227,11 @@ def main():
     for g in groups:
         parts = {facts[s][0] for s in g if s in facts}
         if 'back' in parts and 'front' in parts:
-            # Feit: een barcode staat alleen op de achterkant; een achterkant kan wel de hoes klein afbeelden
+            # Fact: a barcode is only on the back; a back can show the sleeve at small size
             parts = {'back'}
         part, reason, score = 'unknown', 'no fact for this part yet: choose it', 0
         if fmt != 'cd' and g and statistics.median(rims.get(s, 0.0) for s in g) >= RECORD_RIM:
-            # de rand van een plaat weegt zwaarder dan een Discogs-foto: een label toont vaak de hoes
+            # the edge of a record weighs more than a Discogs photo: a label often shows the sleeve
             part, reason = 'side', 'the rim of a 30 cm record is on these scans'
             if any(s in scaled_records for s in g):
                 reason = 'the rim, round label and spindle hole agree at twice the stated scale; check the scan DPI before export'
@@ -1240,31 +1241,32 @@ def main():
         elif len(parts) > 1:
             reason = 'conflicting facts: ' + ', '.join(sorted(parts))
         named.append([part, g, reason, score])
-    # Feit: de stapel met de barcode is de back; daarmee is ook bekend welke Discogs-foto de back toont.
-    # Een andere stapel die het best op diezelfde foto past (opnieuw gescand) is ook de back.
+    # Fact: the stack with the barcode is the back; so it is also known which Discogs photo shows the back. Another
+    # stack that fits that same photo best (scanned again) is the back too.
     backs = [x for x in named if x[0] == 'back']
     bps = {best_photo(x[1])[0] for x in backs}
-    if len(bps) == 1:                                       # alle stapels met de barcode passen op dezelfde foto
+    if len(bps) == 1:                                       # all stacks with the barcode fit the same photo
         bp = bps.pop()
         for x in named:
             if x[0] == 'unknown' and bp is not None and best_photo(x[1])[0] == bp and bp not in front_photos and best_photo(x[1])[1] >= MIN_FRONT:
                 x[0], x[2] = 'back', f'matches the Discogs photo of the back, like the scan with the barcode'
-    # De hoes bestaat één keer, maar een insert of poster kan precies dezelfde afbeelding dragen. Lijken
-    # meer stapels op de hoes, dan is niet vast te stellen welke de hoes is: geen naam (jij kiest).
+    # The sleeve exists once, but an insert or poster can carry exactly the same picture. If more stacks resemble the
+    # sleeve, it cannot be determined which one is: no name (you choose).
     fronts = [x for x in named if x[0] == 'front']
     if len(fronts) > 1 and fmt != 'cd':
-        # Feit: een lp-hoes is minstens 305 mm in beide richtingen. Wat de scans van een stapel samen bedekken,
-        # moet dan ook minstens zo groot zijn; is het in één richting kleiner, dan is het niet de hoes maar een
-        # kleiner vel met de hoes erop (Urban Solitude groen: een afdruk van de hoes in 2 scans).
+        # Fact: an LP sleeve is at least 305 mm in both directions. What the scans of a stack cover together must be
+        # at least that large; if it is smaller in one direction, it is not the sleeve but a smaller sheet with the
+        # sleeve on it (Urban Solitude green: a print of the sleeve in 2 scans).
         for x in fronts:
             e = extent_mm(x[1], feats)
             if e is not None and min(e) < 305:
                 x[0], x[2] = 'unknown', f'looks like the cover, but these scans cover only {min(e):.0f} mm one way: smaller than a sleeve (305 mm)'
         fronts = [x for x in named if x[0] == 'front']
     if len(fronts) > 1 and fmt != 'cd':
-        # Feit: een boekje of insert zit ín de hoes en is dus kleiner; staat de hoesfoto erop, dan kleiner dan op
-        # de hoes zelf (TA gold: hoes 315-317 mm, voorkant van het boekje 304-306 mm). Is één stapel duidelijk de
-        # grootste afdruk (minstens 5 mm groter dan elke andere, en niet groter dan een hoes), dan is dat de voorkant.
+        # Fact: a booklet or insert is inside the sleeve and so smaller; if the sleeve photo is on it, it is smaller
+        # than on the sleeve itself (TA gold: sleeve 315-317 mm, front of the booklet 304-306 mm). If one stack is
+        # clearly the largest print (at least 5 mm larger than any other, and not larger than a sleeve), that is the
+        # front.
         med = {id(x): float(np.median([shown_mm[t] for t in x[1] if t in shown_mm])) for x in fronts if any(t in shown_mm for t in x[1])}
         if len(med) == len(fronts):
             big = max(fronts, key=lambda x: med[id(x)])
@@ -1277,14 +1279,14 @@ def main():
     if len(fronts) > 1:
         for x in fronts:
             x[0], x[2] = 'unknown', f'{len(fronts)} stacks look like the cover (a print of it on an insert?): choose which is the front'
-    # De back (barcode) bestaat één keer. Opeenvolgende back-stapels: opnieuw gescand, één onderdeel.
-    # Niet opeenvolgend: de sterkste overeenkomst houdt de naam.
+    # The back (barcode) exists once. Consecutive back stacks: scanned again, one part. Not consecutive: the strongest
+    # match keeps the name.
     for part in ('back',):
         i = 0
         while i < len(named) - 1:
             repeated = 'separate scan round' in paper_notes.get(named[i + 1][1][0], '')
-            # Sleeve Transparant: bedekt elke stapel al de hele hoes, dan zijn het twee volledige scanrondes, geen helften:
-            # niet samenvoegen (Hotel New York 2022: 8 scans van de achterkant pasten samen niet); de beste blijft (hieronder)
+            # If every stack already covers the whole sleeve, they are two complete scan rounds, not halves: do not
+            # merge (Hotel New York 2022: 8 scans of the back did not fit together); the best one stays (below)
             both_whole = all(complete(named[j][1], feats) for j in (i, i + 1) if all(t in feats for t in named[j][1]))
             if named[i][0] == part and named[i + 1][0] == part and not repeated and not both_whole:
                 named[i][1] += named[i + 1][1]; named[i][3] = max(named[i][3], named[i + 1][3]); del named[i + 1]
@@ -1296,11 +1298,11 @@ def main():
             for x in same:
                 if x is not keep:
                     x[0], x[2] = 'unknown', f'also looks like the {part}, but {os.path.basename(keep[1][0])} matches better: choose it'
-    # Een release heeft één front en één back. Zijn beide gevonden, dan is elk ander vel (geen plaat, geen cd)
-    # een insert, of de binnenkant van een uitklaphoes als het samen breder is dan 45 cm (±62 x 31 cm).
-    # Sleeve Transparant: detailscan van het venster in de voorkant (US white: de EYES-scan 0009). Feit: één losse scan die
-    # met de voorkant overlapt (zelfde drukwerk) en een volledig rechthoekig venster toont. Eigen vak 'front'; de
-    # bridge gebruikt hem als detail voor het venster (scan_window_detail.merge_detail), niet als extra stuk hoes.
+    # A release has one front and one back. If both were found, every other sheet (no record, no CD) is an insert, or
+    # the inside of a gatefold if it is wider than 45 cm in total (about 62 x 31 cm). Detail scan of the window in the
+    # front (US white: the EYES scan 0009). Fact: a single scan that overlaps the front (same print) and shows a
+    # complete rectangular window. Own slot 'front'; the bridge uses it as the detail for the window
+    # (scan_window_detail.merge_detail), not as an extra piece of sleeve.
     fronts_ = [x for x in named if x[0] == 'front']
     if fmt == 'vinyl' and len(fronts_) == 1:
         import scan_window_detail as WD
@@ -1308,13 +1310,13 @@ def main():
             if x[0] != 'unknown' or len(x[1]) != 1 or x[1][0] not in feats:
                 continue
             overlap = max((link(feats[x[1][0]], feats[f])[0] for f in fronts_[0][1] if f in feats), default=0)
-            # een scan met een sticker erop is de sticker (TA clear 0019: de stickerrand leek een venster)
+            # a scan with a sticker on it is the sticker (TA clear 0019: the sticker edge looked like a window)
             if overlap >= MIN_LINK and WD.has_window(x[1][0]) and not sticker_on(x[1][0]):
                 x[0], x[2] = 'front', (f'a detail scan of the window in the front ({overlap} points overlap with the front, '
                                        'a whole rectangular opening): used for the window')
-    # Sticker: een losse scan met een kleine gesloten vorm met afgeronde hoeken of een cirkel (zijn plastic hoes eromheen)
+    # Sticker: a single scan with a small closed shape with rounded corners or a circle (its plastic sleeve around it)
     if sticker_closeups:
-        # dezelfde sticker twee keer gescand (overlap): één vak; de app kent één sticker-vak per uitgave
+        # the same sticker scanned twice (overlap): one slot; the app has one sticker slot per release
         sgroups = []
         for s, why_ in sticker_closeups:
             hit = next((g for g in sgroups if feats.get(s) and any(feats.get(t) and link(feats[s], feats[t])[0] >= MIN_LINK for t in g[1])), None)
@@ -1334,25 +1336,26 @@ def main():
                     why_ = is_sticker(x[1][0], work3)
                     if why_:
                         x[0], x[2] = 'sticker', f'{why_} lies on this scan'
-            # Sleeve Transparant: de sticker op de hoes gescand (een stuk voorkant mee op de scan) komt in de stapel
-            # van de voorkant of achterkant terecht. Feit: op die ene scan ligt een kleine vorm met afgeronde hoeken;
-            # op de gewone stukken niet. Alleen als het precies één scan is, en de stapel zonder hem nog de hele hoes
-            # (≥ 305 mm beide kanten) bedekt: dan is het een losse scan van de sticker, geen stuk van de hoes.
-            # (heeft de sticker een eigen losse scan, dan blijft de scan van de hoes mét sticker gewoon bij de hoes: zonder
-            # die scan miste de voorkant 5,5% (Hotel New York 2023, 00 3); de hoes is hoe hij is, met sticker)
+            # The sticker scanned on the sleeve (part of the front on the scan too) ends up in the stack of the front
+            # or back. Fact: that one scan shows a small shape with rounded corners; the normal pieces do not. Only if
+            # it is exactly one scan, and the stack without it still covers the whole sleeve (≥ 305 mm on both sides):
+            # then it is a separate scan of the sticker, not a piece of the sleeve. (If the sticker has its own
+            # separate scan, the scan of the sleeve with sticker simply stays with the sleeve: without it the front
+            # missed 5.5% (Hotel New York 2023, 00 3); the sleeve is as it is, with sticker.)
             if not any(x[0] == 'sticker' for x in named) and fmt == 'vinyl':
                 hits = []
                 for x in named:
                     if x[0] in ('front', 'back') and len(x[1]) >= 2:
                         for s_ in x[1]:
                             if facts.get(s_, ('',))[0] == 'back' or s_ in label_scans:
-                                continue                    # de scan met de barcode is de achterkant (Paradise 2014: Scan 6)
+                                continue                    # the scan with the barcode is the back (Paradise 2014: Scan 6)
                             why_ = is_sticker(s_, work3)
                             if why_:
                                 hits.append((x, s_, why_))
                 if len(hits) > 1:
-                    # Sleeve 0.5.51: een vorm met afgeronde hoeken in het drukwerk (een tegel op de foto, Together Alone
-                    # 2016 zwart 0002) staat ook op de andere scans van die stapel; een sticker op de krimpfolie (0001) niet.
+                    # Sleeve 0.5.51: a shape with rounded corners in the print (a tile on the photo, Together Alone
+                    # 2016 black 0002) is also on the other scans of that stack; a sticker on the shrink wrap (0001)
+                    # is not.
                     hits = [h for h in hits if not shape_in_print(h[1], [t for t in h[0][1] if t != h[1]], work3)]
                 if len(hits) == 1:
                     x, s_, why_ = hits[0]
@@ -1366,12 +1369,12 @@ def main():
                                                            f'the sticker also has its own scan ({os.path.basename(own_sticker[1][0])}): not needed', 0])
                         else:
                             named.append(['sticker', [s_], f'{why_} lies on this scan, with part of the {x[0]} (the {x[0]} is whole without it)', 0])
-    # De maat is wat de deelscans samen bedekken (glas, dus ruimer dan het vel): een vel van 30 cm in 4 delen
-    # 330-460 mm, een opengeklapte hoes ±670 mm (gemeten op de vaste toets). Ligt er een binnenkant in de
-    # release, dan krijgt geen andere stapel 'insert': een los stuk van die binnenkant zou anders insert heten.
+    # The size is what the part scans cover together (glass, so larger than the sheet): a sheet of 30 cm in 4 parts
+    # 330-460 mm, an opened sleeve about 670 mm (measured on the fixed test). If the release has an inside, no other
+    # stack gets 'insert': a loose piece of that inside would otherwise be called insert.
     if fmt != 'cd' and any(x[0] == 'front' for x in named) and any(x[0] == 'back' for x in named):
         open_ = [x for x in named if x[0] == 'unknown' and (x[2].startswith('no fact') or 'smaller than a sleeve' in x[2] or 'smaller print of the cover' in x[2])
-                 and 'same position' not in paper_notes.get(x[1][0], '') and not all(t in label_scans for t in x[1])]   # tweede scanronde, labelscan: geen insert
+                 and 'same position' not in paper_notes.get(x[1][0], '') and not all(t in label_scans for t in x[1])]   # second scan round, label scan: not an insert
         size = {id(x): extent_mm(x[1], feats) for x in open_}
         for x in open_:
             if size[id(x)] and max(size[id(x)]) > 580:
@@ -1379,16 +1382,17 @@ def main():
         inside_scans = [t for x in named if x[0] == 'inside' for t in x[1]]
         for x in open_:
             if x[0] == 'unknown' and size[id(x)] and max(size[id(x)]) < 520:
-                # Sleeve Transparant: ligt er een binnenkant, dan is een stapel die drukwerk met die binnenkant deelt een
-                # los stuk ervan (geen insert); een stapel zonder gedeeld drukwerk is een eigen vel (Deena & Jim wit:
-                # twee songtekstvellen naast de uitklaphoes)
+                # If there is an inside, a stack that shares print with it is a loose piece of it (not an insert); a
+                # stack without shared print is a sheet of its own (Deena & Jim white: two lyric sheets next to the
+                # gatefold)
                 if inside_scans and any(feats.get(t) and feats.get(u) and link(feats[t], feats[u])[0] >= MIN_LINK
                                         for t in x[1] for u in inside_scans):
                     continue
                 x[0], x[2] = 'insert', 'front and back are found and this is another sheet: an insert'
-    # Sleeve 0.5.53 - feit: de plaat is gescand maar geen hoes (geen stapel past op de Discogs-hoesfoto, geen barcode).
-    # Een los vel van hooguit één vel groot is dan geen hoes maar een insert (Queen For A Day 2021: twee tekstvellen;
-    # For Bitter Or Worse 2021 goud: een vel met foto en teksten). Alleen als Discogs foto's gaf om mee te vergelijken.
+    # Sleeve 0.5.53, fact: the record was scanned but no sleeve (no stack fits the Discogs sleeve photo, no barcode).
+    # A separate sheet of at most one sheet in size is then not a sleeve but an insert (Queen For A Day 2021: two
+    # lyric sheets; For Bitter Or Worse 2021 gold: a sheet with photo and lyrics). Only if Discogs gave photos to
+    # compare with.
     if fmt != 'cd' and imgs and any(x[0] in ('side', 'sidea', 'sideb', 'sidec', 'sided') for x in named) \
             and not any(x[0] in ('front', 'back', 'inside') for x in named):
         loose_ = [x for x in named if x[0] == 'unknown' and x[2].startswith('no fact')
@@ -1399,10 +1403,11 @@ def main():
             if e_ is None or max(e_) < 520:
                 x[0], x[2] = 'insert', ('the record is here but no sleeve (no scan matches the Discogs cover photo, no barcode): '
                                         'this sheet is an insert')
-    # Sleeve 0.5.51 - feit: zonder plaat (geen labelkant, geen labelscan) en zonder achterkant (geen barcode) zijn
-    # meerdere losse vellen geen hoes maar losse bladen: een boekje of inserts (de boekjes van Together Alone, Urban
-    # Solitude, Graduated Fool en Hotel New York, apart gescand in extra_scans_all_editions: pagina 1 toont de hoesfoto
-    # en werd 'front', de rest bleef open). Eén vel alleen blijft zoals het is (een losse voorkant kan ook).
+    # Sleeve 0.5.51, fact: without a record (no label side, no label scan) and without a back (no barcode), several
+    # separate sheets are not a sleeve but loose pages: a booklet or inserts (the booklets of Together Alone, Urban
+    # Solitude, Graduated Fool and Hotel New York, scanned separately in extra_scans_all_editions: page 1 shows the
+    # sleeve photo and became 'front', the rest stayed open). A single sheet stays as it is (a separate front is
+    # possible too).
     if fmt != 'cd' and not any(x[0] in ('back', 'sidea', 'sideb', 'sidec', 'sided', 'labela', 'labelb', 'inside') for x in named) \
             and not label_scans and not any(rims.get(t, 0.0) >= RECORD_RIM for x in named for t in x[1]):
         sheets_ = [x for x in named if x[0] in ('front', 'unknown') and not all(t in label_scans for t in x[1])
@@ -1413,16 +1418,16 @@ def main():
                 cover_ = x[0] == 'front'
                 x[0], x[2] = 'insert', ('no record and no sleeve back among these scans: a separate printed sheet (booklet or insert)'
                                         + ('; it shows the cover picture' if cover_ else ''))
-    # Cd (jewelcase): er zijn precies twee delen van ±150 mm breed, de achterkaart en het inlay (de twee kanten van
-    # het kaartje in de lade). Is de achterkaart gevonden, dan is een andere losse scan met zo'n kaart het inlay.
-    # Een vierkant kaartje van 120 mm kan insert, inside of de achterkant van een promo zijn: geen naam.
+    # CD (jewel case): there are exactly two parts about 150 mm wide, the back card and the inlay (the two sides of
+    # the card in the tray). If the back card was found, another separate scan with such a card is the inlay. A square
+    # card of 120 mm can be insert, inside or the back of a promo: no name.
     if fmt == 'cd' and any(x[0] == 'back' for x in named) and not any(x[0] == 'inlay' for x in named):
         wide = []
         with tempfile.TemporaryDirectory() as work2:
             for x in named:
                 if x[0] == 'unknown' and len(x[1]) == 1:
                     sz = card_size(x[1][0], work2)
-                    if sz and 145 <= max(sz) <= 154 and 114 <= min(sz) <= 120:   # ±150 x 118 (een boekje van 120 mm kwam op de ondergrens 136 uit)
+                    if sz and 145 <= max(sz) <= 154 and 114 <= min(sz) <= 120:   # about 150 x 118 (a booklet of 120 mm came out at the lower limit of 136)
                         wide.append((x, sz))
         if len(wide) == 1:
             x, sz = wide[0]
@@ -1431,16 +1436,16 @@ def main():
     named += [['unknown', [s], f'made by {d} (it puts scans together or marks them), not a scan: left out of the stacks; '
                                'drag it into a slot only if you want this file', 0] for s, d in derived]
     named = [x[:3] for x in named]
-    if fmt == 'cd':                       # één cd-schijf: meer stapels met een cd is geen feit meer
+    if fmt == 'cd':                       # one CD disc: more stacks with a CD is no longer a fact
         cds = [x for x in named if x[0] == 'cd']
         if len(cds) > 1:
             for x in cds:
                 x[0], x[2] = 'unknown', 'more than one scan has a disc'
     if fmt == 'vinyl':
         named = assign_printed_sides(named)
-    # Sleeve Transparant: Discogs noemt het aantal kanten (slots). Kloppen de plaatstapels daar niet mee en is de kant
-    # niet van het label gelezen, dan is 'op scanvolgorde' geen feit meer (Deena & Jim zwart: 3 stapels, 4 kanten; de
-    # labels lijken op elkaar en scans van twee kanten kwamen in één stapel). Dan niet raden: jij deelt ze in.
+    # Discogs gives the number of sides (slots). If the record stacks do not agree with it and the side was not read
+    # from the label, 'by scan order' is no longer a fact (Deena & Jim black: 3 stacks, 4 sides; the labels look alike
+    # and scans of two sides ended up in one stack). Then do not guess: you sort them.
     expected = [s_ for s_ in slots if s_ in SIDES]
     pending = [x for x in named if x[0] == 'side']
     if fmt == 'vinyl' and expected and pending and len(pending) + sum(x[0] in SIDES for x in named) != len(expected):
@@ -1449,7 +1454,7 @@ def main():
             x[0], x[2] = 'unknown', (f'{x[2]}; the record scans form {n_} stacks but this release has {len(expected)} sides on Discogs, '
                                      'and the side could not be read on the labels: put these scans into the side slots yourself')
     k = 0
-    for x in named:                       # kanten in scanvolgorde (na het verwerken controleert het label)
+    for x in named:                       # sides in scan order (the label checks it after processing)
         if x[0] == 'side':
             if k < len(SIDES):
                 x[0] = SIDES[k]; x[2] += f'; side {SIDES[k][-1].upper()} by scan order (the label is checked after processing)'
@@ -1458,14 +1463,14 @@ def main():
             k += 1
     if fmt == 'vinyl' and label_scans:
         named = place_label_scans(named, label_scans, feats, expected)
-    # Sleeve 0.5.53: is de barcode op een scan van een open vak niet gelezen (mislukt, niet afwezig), zeg dat en waarom
+    # Sleeve 0.5.53: if the barcode on a scan of an open slot was not read (failed, not absent), say so and why
     for x in named:
         if x[0] == 'unknown':
             failed = [(t, BARCODE_PROBLEMS[t]) for t in x[1] if t in BARCODE_PROBLEMS]
             if failed:
                 x[2] += '; the barcode could not be checked on ' + ', '.join(f'{os.path.basename(t)} ({why_})' for t, why_ in failed) + \
                         ': this may be the back; sort the scans again to read it once more'
-    # vangnet: elke scan die erin ging, staat in een vak (anders 'onbekend')
+    # safety net: every scan that went in is in a slot (otherwise 'unknown')
     placed = {t for x in named for t in x[1]}
     for s_ in sys.argv[4:]:
         if s_ not in placed:

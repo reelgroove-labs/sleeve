@@ -73,8 +73,8 @@ def window(image):
 
 
 def has_window(path):
-    """Sleeve Transparant: ligt er in deze scan een volledig rechthoekig venster (in welke kwartslag ook)? Voor het
-    automatisch herkennen van een detailscan van het venster in de voorkant (US white: de EYES-scan)."""
+    """Does this scan hold a complete rectangular window, in any quarter turn? Used to recognise a detail scan of the
+    window in the front automatically (US white: the EYES scan)."""
     image = cv.imread(str(path))
     if image is None:
         return False

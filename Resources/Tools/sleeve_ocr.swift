@@ -4,7 +4,7 @@ import AppKit
 import ImageIO
 if CommandLine.arguments.count < 2 { exit(1) }
 if CommandLine.arguments.contains("--boxes") || CommandLine.arguments.contains("--fast-boxes") {
-  // gebruik: sleeve_ocr <png> --boxes -> per regel: zekerheid \t tekst \t hoeken (tl,tr,br,bl; genormaliseerd, oorsprong linksonder)
+  // usage: sleeve_ocr <png> --boxes -> per line: confidence \t text \t corners (tl,tr,br,bl; normalised, origin bottom left)
   let url = URL(fileURLWithPath: CommandLine.arguments[1])
   guard let img = NSImage(contentsOf: url), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(1) }
   let req = VNRecognizeTextRequest()
@@ -20,7 +20,7 @@ if CommandLine.arguments.contains("--boxes") || CommandLine.arguments.contains("
   exit(0)
 }
 if CommandLine.arguments.contains("--faces") {
-  // gebruik: sleeve_ocr <png> --faces -> JSON: per gezicht kanteling (roll, graden), yaw, zekerheid, grootte (deel van het beeld)
+  // usage: sleeve_ocr <png> --faces -> JSON: per face the tilt (roll, degrees), yaw, confidence, size (part of the image)
   let url = URL(fileURLWithPath: CommandLine.arguments[1])
   guard let img = NSImage(contentsOf: url), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(1) }
   let req = VNDetectFaceRectanglesRequest()
@@ -56,10 +56,10 @@ if CommandLine.arguments.contains("--identify") {
   if let data=try? JSONSerialization.data(withJSONObject:["lines":lines,"barcodes":codes]),let text=String(data:data,encoding:.utf8){print(text)}
   exit(0)
 }
-// gebruik: sleeve_ocr <png> -> per gelezen regel: stand \t zekerheid \t tekst
-// Snelle tekstherkenning in alle vier de standen (0/90/180/270 tegen de klok in).
-// Het script kiest de stand waarin de meeste echte woorden gelezen worden.
-// (De snelle variant hangt niet als de Neural Engine bezig is.)
+// usage: sleeve_ocr <png> -> per line read: orientation \t confidence \t text
+// Fast text recognition in all four orientations (0/90/180/270 anticlockwise).
+// The script chooses the orientation in which most real words are read.
+// (The fast variant does not hang when the Neural Engine is busy.)
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 guard let img = NSImage(contentsOf: url), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(1) }
 let orients: [(Int, CGImagePropertyOrientation)] = [(0, .up), (90, .right), (180, .down), (270, .left)]

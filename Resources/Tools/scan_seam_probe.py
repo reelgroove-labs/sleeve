@@ -79,7 +79,7 @@ def write_source_evidence(folder, locations, evidence, transform, px_mm, names):
         arrays['valid_' + key] = np.asarray([patch is not None for patch in patches])
         others = evidence.get(('other',) + tuple(pair))
         if others is not None and len(others) == len(patches):
-            # Sleeve Transparant: het stukje uit de andere scan van het paar (zie seam_line_conflicts)
+            # The same piece from the other scan of the pair (see seam_line_conflicts).
             arrays['other_' + key] = np.stack([q if q is not None and q.shape == example.shape else np.zeros_like(example)
                                               for q in others])
             arrays['othervalid_' + key] = np.asarray([q is not None and q.shape == example.shape for q in others])

@@ -17,7 +17,7 @@ for diameter,ring in [(100,93),(80,72),(106,96),(100,88)]:
 p=out/'printed-ring-without-material-edge.png';im=np.full((1300,1300,3),180,np.uint8);cv2.circle(im,(650,650),465,(30,30,30),3);cv2.circle(im,(650,650),36,(250,250,250),-1);cv2.putText(im,'SIDE ONE',(520,750),0,1,(30,30,30),2);cv2.imwrite(str(p),im)
 label,facts=scan_label.extract(str(p),254,material_only=True);assert label is None, facts
 print('PASS: printed circle without lasting material evidence is refused')
-(out/'Geen-materiaalrand-controle.json').write_text(json.dumps(facts,indent=2))
+(out/'No-material-edge-check.json').write_text(json.dumps(facts,indent=2))
 
 # Known geometry: near-edge ink can be the first lasting departure from the
 # inner printed band. The outer material is different and its actual step is
@@ -36,9 +36,9 @@ im=np.full((1400,1400,3),224,np.uint8);im[(rad>=500)&(ang<180)]=(20,20,180)
 assert scan_label.persistent_material_boundary(im,700,700,500,10.) is None
 print('PASS: near-edge printing distinguished from outside material; partial edge refused')
 
-# Zachte, ruizige papierrand (metallic vinyl, Together Alone goud B / Graduated Fool zilver B): de sterkste gradient springt
-# binnen de overgang en haalt de ellips in te weinig richtingen. Het midden van de overgang bevestigt de rand rondom; de
-# maat blijft die van de echte rand. Is de rand ergens echt niet te zien (plaat even donker als het label), dan geen masker.
+# Soft, noisy paper edge (metallic vinyl): the strongest gradient jumps within the transition and reaches the ellipse
+# in too few directions. The middle of the transition confirms the edge all around; the size stays that of the real
+# edge. When the edge is really invisible somewhere (record as dark as the label), there is no mask.
 rng=np.random.default_rng(7);S=2600;c=S/2;pm3=300/25.4;R=50*pm3
 yy,xx=np.mgrid[:S,:S].astype(np.float32);rad3=np.hypot(xx-c,yy-c);ang3=np.degrees(np.arctan2(yy-c,xx-c))%360
 def soft_label(soft_sectors,hidden=()):

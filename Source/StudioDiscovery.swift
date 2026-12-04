@@ -57,7 +57,7 @@ extension StudioModel {
                     try? FileManager.default.removeItem(at:cache)
                     guard let self,self.adviceGeneration==generation else{return}
                     self.discovering=false;self.adviceProcess=nil
-                    if process.terminationStatus != 0 && searching.contains(self.adviceStatus) {   // geen eerdere foutmelding overschrijven
+                    if process.terminationStatus != 0 && searching.contains(self.adviceStatus) {   // do not overwrite an earlier error message
                     self.adviceStatus="The search didn't finish. You can fill in the details yourself and search again."}
                 }
             }

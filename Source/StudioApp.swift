@@ -6,13 +6,13 @@ import AppKit
     @NSApplicationDelegateAdaptor(StudioAppDelegate.self) private var delegate
     var body: some Scene {
         WindowGroup("Sleeve") {
-            // Feit (André): de donkere modus is onleesbaar; Sleeve is ontworpen op licht.
+            // Fact (owner): dark mode is unreadable; Sleeve is designed for light.
             StudioView(model:model).frame(minWidth:1100,minHeight:720).preferredColorScheme(.light)
-                .handlesExternalEvents(preferring:["*"],allowing:["*"])   // een project openen: in dit venster, geen tweede venster
+                .handlesExternalEvents(preferring:["*"],allowing:["*"])   // open a project in this window, no second window
                 .onAppear { NSApp.appearance=NSAppearance(named:.aqua); delegate.onQuit = {model.prepareForQuit()}; if CommandLine.arguments.contains("--demo") && model.inputs.isEmpty {model.loadDemo()}
-                    // test: --scans <map> laadt die scans meteen (zoals inslepen)
+                    // test: --scans <folder> loads those scans at once (like dragging them in)
                     if let i=CommandLine.arguments.firstIndex(of:"--scans"),i+1<CommandLine.arguments.count,model.inputs.isEmpty {model.addURLs(CommandLine.arguments[i+1].split(separator:"|").map{URL(fileURLWithPath:String($0))})}
-                    // test: --discogs <link> --dump <bestand>: release laden en bevestigen, daarna elke 5 s de indeling wegschrijven
+                    // test: --discogs <link> --dump <file>: load and confirm the release, then write the arrangement every 5 s
                     if let i=CommandLine.arguments.firstIndex(of:"--discogs"),i+1<CommandLine.arguments.count {
                         let link=CommandLine.arguments[i+1]
                         DispatchQueue.main.asyncAfter(deadline:.now()+2){model.discogs=link;model.loadReleaseInfo()}
@@ -107,7 +107,7 @@ struct StudioView: View {
             }
         }
         .foregroundStyle(studioInk).tint(studioAccent)
-        .onAppear{DispatchQueue.main.asyncAfter(deadline:.now()+0.3){NSApp.keyWindow?.makeFirstResponder(nil)}}   // 0.5.61: geen cursor in het projectnaamveld bij openen
+        .onAppear{DispatchQueue.main.asyncAfter(deadline:.now()+0.3){NSApp.keyWindow?.makeFirstResponder(nil)}}   // 0.5.61: no cursor in the project name field on opening
         .onOpenURL{url in model.openProject(url)}
         .sheet(item:$model.panel){panel in
             switch panel {
@@ -143,7 +143,7 @@ struct StudioView: View {
             if !model.runs.isEmpty {
                 Menu("Earlier edits") {ForEach(model.runs.reversed()){run in Button(run.label+" · "+run.date.formatted(date:.abbreviated,time:.shortened)){model.showRun(run.id)}}}.disabled(model.busy)
             }
-            // Sleeve 0.5.61: 'Add images' en de sleeptip staan bij een lege werkplek in het midden; hier alleen om aan te vullen.
+            // Sleeve 0.5.61: with an empty workspace 'Add images' and the drag tip are in the middle; here only to add more.
             if !model.inputs.isEmpty {
                 Divider().padding(.vertical,13)
                 Button {model.pickImages()} label:{Label("Add More Images",systemImage:"photo.on.rectangle.angled").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain).padding(10).disabled(model.busy)
@@ -226,8 +226,8 @@ struct StudioView: View {
             TextField("Project / release name",text:$model.editionTitle).textFieldStyle(.roundedBorder)
             HStack{Text(model.projectURL?.lastPathComponent ?? "Project not saved yet").lineLimit(1).truncationMode(.middle);Spacer();if model.projectURL != nil {Image(systemName:"externaldrive.badge.checkmark")}}.font(.caption).foregroundStyle(.secondary)
             if model.projectURL != nil {Text(model.projectSaveText).font(.caption).foregroundStyle(.secondary)}
-            // Sleeve 0.5.59: indeling op volgorde van werken: 01 release (link, keuze, voorstellen), 02 indeling van de scans,
-            // 03 instellingen (format, verpakking, Discogs, vinyl). Vinyl-opties alleen als het geen cd is.
+            // Sleeve 0.5.59: layout in working order: 01 release (link, choice, proposals), 02 arrangement of the scans,
+            // 03 settings (format, packaging, Discogs, vinyl). Vinyl options only if it is not a CD.
             sectionTitle("01", "Release")
             TextField("Discogs link (optional for scans)",text:$model.discogs).textFieldStyle(.roundedBorder).disabled(model.busy)
                 .onChange(of:model.discogs){ model.cancelReleaseAdvice();model.proposals=[];model.references=[];if model.referenceFromDiscogs {model.referenceURL=nil}}
@@ -265,7 +265,7 @@ struct StudioView: View {
                     Text("From Discogs").tag("auto")
                     ForEach(packagingChoices,id:\.0) {Text($0.1).tag($0.0)}
                 }.labelsHidden().tint(.gray).disabled(model.busy)
-                // Sleeve 0.5.61: Vinyl direct onder het formaat (viel buiten beeld), draaien onder Processing, namen onderaan met een voorbeeld
+                // Sleeve 0.5.61: Vinyl right below the format (it fell off screen), rotation under Processing, names at the bottom with an example
                 if model.mediaFormat != "cd" {
                     Text("Vinyl").font(.system(size:12,weight:.semibold))
                     Toggle(isOn:$model.lightCorrection){VStack(alignment:.leading,spacing:2){Text("Transparent vinyl");Text("Turns on light correction: no scanner stripes or darker patches on clear vinyl. Covers are not changed.").font(.caption).foregroundStyle(.secondary)}}
@@ -328,7 +328,7 @@ struct StudioView: View {
             } else {
             Button {model.chooseOutput()} label:{HStack{Image(systemName:"folder");Text(model.outputFolder.map{$0.deletingLastPathComponent().lastPathComponent+" › "+$0.lastPathComponent} ?? "Choose an Output Folder…").lineLimit(1).truncationMode(.head);Spacer();Image(systemName:"chevron.down").font(.caption2)}}.help(model.outputFolder?.path ?? "").disabled(model.busy)
             }
-            // Sleeve 0.5.60: compacter (de instellingen erboven vielen buiten beeld): één regel uitleg, wachtrij en project naast elkaar
+            // Sleeve 0.5.60: more compact (the settings above fell off screen): one line of explanation, queue and project side by side
             Text(model.mode == .colour ? "Next to the chosen images, with _kleur. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Button {model.start()} label:{Text(model.mode == .scans ? "Process Scans" : model.mode == .colour ? model.colourActionTitle : "Save with New Names").frame(maxWidth:.infinity).padding(.vertical,3)}.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canStart)
             HStack {
@@ -340,7 +340,7 @@ struct StudioView: View {
         }.font(.system(size:12)).disabled(model.busy)
     }
     func sectionTitle(_ number:String,_ title:String)->some View {
-        // number leeg = kop zonder nummer (Project)
+        // empty number = heading without a number (Project)
         HStack(spacing:8){if !number.isEmpty {Text(number).font(.system(size:10,weight:.semibold)).foregroundStyle(studioAccent)};Text(title).font(.system(size:13,weight:.semibold))}
     }
     var footer: some View {
@@ -424,8 +424,8 @@ struct StudioThumbnail: View {
     }
 }
 
-/// Sleeve 0.5.61: onderdelen van het naamsjabloon en een voorbeeld, zelfde regels als scan_naam.template()
-/// (onbekende onderdelen tellen niet, zonder 'part' komt het achteraan, niets geldigs = standaard).
+/// Sleeve 0.5.61: parts of the name template and an example, same rules as scan_naam.template()
+/// (unknown parts do not count, without 'part' it goes at the end, nothing valid = default).
 let nameTemplateTokens=["year","title","format","label","country","colour","variant","catno","date","artist","part"]
 @MainActor func nameTemplatePreview(_ template:String)->String {
     let sample=["year":"2016","title":"hotel_new_york","format":"vinyl","label":"musiconvinyl","country":"","colour":"red","variant":"red","catno":"movlp1575","date":"20160620","artist":"anouk","part":"sidea"]

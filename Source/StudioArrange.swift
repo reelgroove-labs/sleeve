@@ -1,24 +1,24 @@
 import Foundation
 import AppKit
 
-/// Voorstel van Sleeve voor één vak: deze scans samen, eventueel met de gelezen kant.
+/// Sleeve's proposal for one slot: these scans together, with the side that was read if any.
 struct SuggestedGroup: Decodable { var files:[String]; var part:String; var why:String? }
 
-/// Een vak in het indelingsscherm: één onderdeel (Front, Side A …) met zijn scans.
+/// A slot in the arrange screen: one part (Front, Side A …) with its scans.
 struct ScanSlot: Identifiable, Hashable, Codable {
     var id:String
     var part:String
     var items:[MediaItem]
 }
 
-/// Onderdelen die je als vak kunt kiezen, in de volgorde van een uitgave.
+/// Parts you can choose as a slot, in the order of a release.
 let slotParts = ["front","back","inside","insert","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker"] + cdParts + ["unknown"]
 
 extension StudioModel {
-    /// Scans die (nog) in geen vak zitten; referenties tellen niet mee.
+    /// Scans that are not in a slot (yet); references do not count.
     var unassignedInputs:[MediaItem] { inputs.filter{!$0.reference && ($0.group ?? "").isEmpty} }
 
-    /// Alle vakken: eerst die met scans (in volgorde van de eerste scan), dan lege vakken.
+    /// All slots: first those with scans (in the order of the first scan), then empty slots.
     var slots:[ScanSlot] {
         var order:[String]=[];var members:[String:[MediaItem]]=[:]
         for item in inputs where !item.reference {
@@ -44,7 +44,7 @@ extension StudioModel {
     func slotPart(_ slot:String)->String {
         inputs.first(where:{$0.group==slot})?.part ?? emptySlots.first(where:{$0.id==slot})?.part ?? "unknown"
     }
-    /// Scan in een vak leggen; hij krijgt het onderdeel van dat vak.
+    /// Puts a scan in a slot; it gets the part of that slot.
     func assign(_ id:UUID, to slot:String) {
         guard !busy,let i=inputs.firstIndex(where:{$0.id==id}) else{return}
         let part=slotPart(slot)
@@ -56,7 +56,7 @@ extension StudioModel {
         guard !busy,let i=inputs.firstIndex(where:{$0.id==id}) else{return}
         let slot=inputs[i].group;let part=inputs[i].part
         inputs[i].group=nil;inputs[i].part="unknown"
-        // laatste scan uit een vak: het vak blijft (leeg) staan
+        // last scan out of a slot: the slot stays (empty)
         if let slot,!inputs.contains(where:{$0.group==slot}),!emptySlots.contains(where:{$0.id==slot}) {emptySlots.append(ScanSlot(id:slot,part:part,items:[]))}
         proposals=[]
     }
@@ -78,7 +78,7 @@ extension StudioModel {
         for i in inputs.indices {inputs[i].group=nil;if !inputs[i].reference {inputs[i].part="unknown"}}
         emptySlots=[];proposals=[];slotNotes=[:];suggestStatus=""
     }
-    /// Alle scans van een vak in één keer naar een ander vak (bv. één onderdeel dat in twee stapels kwam).
+    /// All scans of a slot to another slot at once (for example one part that ended up in two stacks).
     func moveSlot(_ from:String, to:String) {
         guard !busy,from != to else{return}
         let part=slotPart(to)
@@ -86,15 +86,15 @@ extension StudioModel {
         emptySlots.removeAll{$0.id==to||$0.id==from};slotNotes[from]=nil;slotNotes[to]=nil
         proposals=[]
     }
-    /// Voorstel van Sleeve toepassen op scans die nog in geen vak zitten (wat jij al
-    /// indeelde, blijft staan).
+    /// Applies Sleeve's proposal to scans that are not in a slot yet (what you already
+    /// arranged stays).
     func applySuggestion(_ groups:[SuggestedGroup]) {
         for group in groups {
             let paths=Set(group.files.map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL.path})
             let free=inputs.indices.filter{!inputs[$0].reference && (inputs[$0].group ?? "").isEmpty && paths.contains(inputs[$0].url.resolvingSymlinksInPath().standardizedFileURL.path)}
             guard !free.isEmpty else{continue}
             let part=slotParts.contains(group.part) ? group.part : "unknown"
-            // een leeg vak voor dit onderdeel (uit de release) vullen; anders een nieuw vak
+            // fill an empty slot for this part (from the release); otherwise a new slot
             let slot=emptySlots.first(where:{$0.part==part})?.id ?? UUID().uuidString
             for i in free {inputs[i].group=slot;inputs[i].part=part}
             emptySlots.removeAll{$0.id==slot}

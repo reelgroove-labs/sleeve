@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Hulp in de app: de scanwijzer en wat een twijfelmelding betekent, in gewone taal.
-/// Elke melding van Sleeve wijst naar één onderwerp (helpTopic(for:)); in de Final Check klapt
-/// "How do I fix this?" dat onderwerp open onder de melding.
+/// Help in the app: the scan guide and what a doubt message means, in plain language.
+/// Every message of Sleeve points to one topic (helpTopic(for:)); in the Final Check
+/// "How do I fix this?" opens that topic below the message.
 struct HelpTopic: Identifiable {
     let id: String
     let title: String
@@ -89,7 +89,7 @@ let helpTopics: [HelpTopic] = [
               fix:["Check the internet connection and process again later."]),
 ]
 
-/// Welk onderwerp hoort bij deze melding van Sleeve (op de vaste beginwoorden van de melding).
+/// Which topic belongs to this message of Sleeve (by the fixed first words of the message).
 func helpTopic(for reason: String) -> String? {
     let r = reason.lowercased()
     if r.hasPrefix("front ") && r.contains("differ") {return "front-back"}
@@ -107,7 +107,7 @@ func helpTopic(for reason: String) -> String? {
     return rules.first(where: {r.contains($0.0)})?.1
 }
 
-/// Onder een twijfelmelding: "How do I fix this?" klapt de uitleg open.
+/// Below a doubt message: "How do I fix this?" opens the explanation.
 struct HelpForReason: View {
     let reason: String
     @State private var open = false
@@ -139,7 +139,7 @@ struct HelpTopicBody: View {
     }
 }
 
-/// Het hulpvenster: scanwijzer, indelen en de meldingen.
+/// The help window: scan guide, arranging and the messages.
 struct StudioHelpView: View {
     @ObservedObject var model: StudioModel
     private let rules: [(String, String)] = [

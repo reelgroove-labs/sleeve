@@ -1,43 +1,42 @@
 #!/usr/bin/env python3
-"""Cd-scans indelen op feiten - alleen voor cd; vinyl gebruikt scan_vakken.py en merkt hier niets van.
+"""Sorts CD scans by facts. CD only; vinyl uses scan_vakken.py and is not affected.
 
-Zelfde aanroep en uitvoer als scan_vakken.py:  scan_cd.py <discogs-url> <formaat> <vakken> <scans...>
-laatste regel: {"groups": [{"part", "files", "why"}], "why": {scan: reden}}
+Same call and output as scan_vakken.py:
+  scan_cd.py <discogs-url> <format> <slots> <scans...>
+  last line: {"groups": [{"part", "files", "why"}], "why": {scan: reason}}
 
-Feiten (Documentation/CD-VERPAKKINGEN.md), in deze volgorde:
-  1. cd: een schijf van 120 mm (of 80 mm)                                  -> cd, cd1, cd2 ...
-  2. front: komt overeen met de Discogs-hoesfoto; zonder foto: van twee kanten van één kaart is de kant
-     met een code (barcode, ISRC, UPC) niet de voorkant                    -> front
-  3. de andere kant van het voorkaartje (zelfde maat)                       -> insert
-  4. achterkaart (±150 x 118 met ruggen, of de kruisvorm van een super jewel ±155 x 133): met de barcode
-     van de release, anders met de meeste titels van de tracklist          -> back; de andere kant -> inlay
-  3b. maxi-single (voorkaartje met flapje): het kaartje van ±128 mm met een strook is de binnenkant -> insert
-  5. een los kaartje dat niet de andere kant van het voorkaartje is, in een jewelcase zonder achterkaart -> back
-  6. verdere pagina's naast een gevonden front                              -> booklet_01, booklet_02 ...
-  7. een klein ding met de vorm van een sticker (nooit een kaartje)        -> sticker
-  8. geen feit                                                              -> geen naam: jij kiest
-Een ontbrekend feit (geen barcode, Discogs noemt geen code) is nooit tegenbewijs.
-(Claude, 29 nov 2026; plan docs/superpowers/plans/2026-11-29-cd-indeling.md, taak 3.)
-"""
+Facts, in this order:
+1. cd: a disc of 120 mm (or 80 mm) -> cd, cd1, cd2 ...
+2. front: matches the Discogs sleeve photo; without a photo: of the two sides of one card, the side with a code
+(barcode, ISRC, UPC) is not the front -> front
+3. the other side of the front card (same size) -> insert
+3b. maxi single (front card with flap): the card of about 128 mm with a strip is the inside -> insert
+4. back card (about 150 x 118 with spines, or the cross shape of a super jewel, about 155 x 133): the side with the
+barcode of the release, otherwise with most titles of the tracklist -> back; the other side -> inlay
+5. a loose card that is not the other side of the front card, in a jewel case without a back card -> back
+6. more pages next to a front that was found -> booklet_01, booklet_02 ...
+7. a small thing with the shape of a sticker (never a card) -> sticker
+8. no fact -> no name: you choose
+A missing fact (no barcode, Discogs mentions no code) is never counter-evidence. (Claude, 29 Nov 2026)"""
 import json, os, re, subprocess, sys, tempfile
 from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
-# maten in mm, met de marge die een scan rond het papier heeft (Ruling taak 3)
+# sizes in mm, with the margin a scan has around the paper
 SQUARE = (112, 136)
 BACK_CARD = ((136, 162), (112, 126))
 CROSS = ((145, 168), (127, 142))
 SPREAD = ((228, 256), (112, 132))
 SMALL = 100
 SAME_CARD_MM = 8.0
-MAXI_FRONT = ((150, 172), (115, 132))   # maxi-single: voorkaartje met flapje (Together Alone IT: 166 x 128 op de scan)
-MAXI_INSIDE = ((124, 138), (115, 128))  # binnenkant van die kaart: vierkant + smalle strook (Together Alone IT: 132 x 126)
-COVER_MIN = 40                    # overeenkomsten met de Discogs-hoesfoto (zoals scan_vakken)
-COVER_SIZE = 0.10                 # de hoesfoto beslaat de maat van het kaartje op ±10%
-GLASS_MIN = 175                   # korte zijde (mm) groter dan elk cd-onderdeel: een scan van de hele glasplaat
-SHADOW_AB = 3.0                   # schaduw op de klep: a, b hooguit zoveel van het klepmodel (OpenCV-Lab, 8 bit)
-SHADOW_L_MIN = 100                # donkerder dan dit is drukwerk, geen schaduw op een lichte klep
+MAXI_FRONT = ((150, 172), (115, 132))   # maxi single: front card with flap (Together Alone IT: 166 x 128 on the scan)
+MAXI_INSIDE = ((124, 138), (115, 128))  # inside of that card: square + narrow strip (Together Alone IT: 132 x 126)
+COVER_MIN = 40                    # matches with the Discogs sleeve photo (as in scan_vakken)
+COVER_SIZE = 0.10                 # the sleeve photo covers the size of the card to within 10%
+GLASS_MIN = 175                   # short side (mm) larger than any CD part: a scan of the whole glass plate
+SHADOW_AB = 3.0                   # shadow on the lid: a, b at most this far from the lid model (OpenCV Lab, 8 bit)
+SHADOW_L_MIN = 100                # darker than this is print, not shadow on a light lid
 SHADOW_MIN_MM, SHADOW_MAX_MM = 0.3, 5.0
 NO_FACT = 'no fact for this part yet: choose it'
 
@@ -47,13 +46,13 @@ class Scan:
     path: str
     w: float                      # mm
     h: float
-    disc: float = None            # diameter (mm) als er een schijf op ligt
+    disc: float = None            # diameter (mm) if there is a disc
     codes: set = field(default_factory=set)
-    cover: int = 0                # overeenkomsten met de Discogs-hoesfoto
-    tracks: int = 0               # titels van de tracklist gelezen
-    sticker: bool = False         # stickervorm (scan_vakken.is_sticker)
-    cover_mm: tuple = None        # (lang, kort) mm die de Discogs-hoesfoto op deze scan beslaat
-    on_glass: bool = False        # w, h is het kaartje op de glasplaat, niet de hele scan
+    cover: int = 0                # matches with the Discogs sleeve photo
+    tracks: int = 0               # titles of the tracklist that were read
+    sticker: bool = False         # sticker shape (scan_vakken.is_sticker)
+    cover_mm: tuple = None        # (long, short) mm covered by the Discogs sleeve photo on this scan
+    on_glass: bool = False        # w, h is the card on the glass plate, not the whole scan
 
     @property
     def long(self):
@@ -69,7 +68,7 @@ class Scan:
         if self.disc:
             return 'disc'
         if not L:
-            return 'other'                            # geen dpi: maat onbekend
+            return 'other'                            # no dpi: size unknown
         if L < SMALL:
             return 'small'
         if SQUARE[0] <= S and L <= SQUARE[1] and L / max(S, 1) <= 1.08:
@@ -88,10 +87,10 @@ def same_card(a, b, tol=SAME_CARD_MM):
 
 
 def cover_fits(s):
-    """De Discogs-hoesfoto beslaat op de scan de maat van het kaartje (±10%): dan is het de voorkant.
-    Een flyer of boekjespagina met hetzelfde beeld kleiner erop beslaat minder (Who's Your Momma flyer: 99 op 121 mm)."""
+    """The Discogs sleeve photo covers the size of the card on the scan (to within 10%): then it is the front. A flyer
+    or booklet page with the same picture smaller on it covers less (Who's Your Momma flyer: 99 of 121 mm)."""
     if not s.cover_mm or not s.long:
-        return True                                   # geen maat: geen tegenbewijs
+        return True                                   # no size: no counter-evidence
     cl, cs = s.cover_mm
     return abs(cl - s.long) <= COVER_SIZE * s.long and abs(cs - s.short) <= COVER_SIZE * s.short
 
@@ -106,7 +105,7 @@ def has_barcode(s, release):
 
 
 def codes_in(text):
-    """ISRC (zonder streepjes) en UPC/EAN (12-14 cijfers, zonder voorloopnullen) uit tekst."""
+    """ISRC (without hyphens) and UPC/EAN (12-14 digits, without leading zeros) from text."""
     out = set()
     for m in re.finditer(r'\b([A-Z]{2})[- ]?([A-Z0-9]{3})[- ]?(\d{2})[- ]?(\d{5})\b', text.upper()):
         out.add(''.join(m.groups()))
@@ -115,7 +114,7 @@ def codes_in(text):
     return out
 
 
-CD_PACKAGING = [  # (sleutel, woorden waarop Discogs hem noemt) - specifiek eerst; digisleeve is geen digipak (geen tray)
+CD_PACKAGING = [  # (key, words Discogs uses for it), specific first; a digisleeve is not a digipak (no tray)
     ('superjewel', ['super jewel']), ('slimjewel', ['slim jewel', 'slimline']), ('digisleeve', ['digisleeve']),
     ('digipak', ['digipak', 'digipack', 'digifile']),
     ('cardsleeve', ['cardboard sleeve', 'card sleeve', 'paper sleeve', 'cardsleeve', 'card wallet', 'cardboard wallet']),
@@ -123,9 +122,9 @@ CD_PACKAGING = [  # (sleutel, woorden waarop Discogs hem noemt) - specifiek eers
 
 
 def cd_packaging(fmt_names, texts):
-    """Verpakking uit de Discogs-tekst. Noemt de tekst er meer, dan telt die na "issued in / comes in / housed in /
-    released in / packaged in" (Trails of Fails 23252102: "...following the misprinted Digipak release. Issued in a
-    regular jewel case.")."""
+    """Packaging from the Discogs text. If the text mentions several, the one after "issued in / comes in / housed in
+    / released in / packaged in" counts (Trails of Fails 23252102: "...following the misprinted Digipak release.
+    Issued in a regular jewel case.")."""
     blob = ' '.join(texts).lower()
     found = [k for k, words in CD_PACKAGING if any(w in blob for w in words)]
     if len(found) > 1:
@@ -138,7 +137,7 @@ def cd_packaging(fmt_names, texts):
 
 
 def release_packaging(url):
-    """Verpakking van een Discogs-release voor de brug (cd)."""
+    """Packaging of a Discogs release for the bridge (CD)."""
     try:
         return release_facts(url, images=False)['packaging']
     except Exception:
@@ -146,7 +145,7 @@ def release_packaging(url):
 
 
 def classify(scans, release):
-    """[part, [paden], reden] per vak, in scanvolgorde."""
+    """[part, [paths], reason] per slot, in scan order."""
     part, why = {}, {}
 
     def put(s, p, r):
@@ -171,20 +170,20 @@ def classify(scans, release):
                 put(a, 'front', 'the other side of this card carries the release codes; a front carries none')
                 put(pair[0], 'insert', 'the side of the front card with the release codes (ISRC/UPC/barcode)')
                 break
-    # 3. insert: andere kant van het voorkaartje
+    # 3. insert: other side of the front card
     if front and not any(p == 'insert' for p in part.values()):
         other = [s for s in free() if s.shape == front.shape and s.shape in ('square', 'back_card') and same_card(s, front)]
-        if len(other) > 1:                            # meer kaartjes van die maat: alleen de andere kant zonder hoesfoto erop
+        if len(other) > 1:                            # more cards of that size: only the other side without the sleeve photo on it
             other = [s for s in other if s.cover < COVER_MIN] or other
         if other:
             put(other[0], 'insert', f'same size as the front ({other[0].long:.0f} x {other[0].short:.0f} mm): the other side of the front card')
-    # 3b. maxi-single: één kaart; buiten de voorkant met flapje, binnen de credits met een smalle strook (André 29 nov)
+    # 3b. maxi single: one card; outside the front with flap, inside the credits with a narrow strip (owner, 29 Nov)
     if front and not any(p == 'insert' for p in part.values()) and \
             MAXI_FRONT[0][0] <= front.long <= MAXI_FRONT[0][1] and MAXI_FRONT[1][0] <= front.short <= MAXI_FRONT[1][1]:
         inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1] and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
         if len(inside) == 1:
             put(inside[0], 'insert', 'the inside of the maxi-single front card (flap on the front, narrow strip inside)')
-    # 4. achterkaart
+    # 4. back card
     cards = [s for s in free() if s.shape in ('back_card', 'cross')]
     back = next((s for s in cards if has_barcode(s, release)), None)
     if back:
@@ -196,12 +195,12 @@ def classify(scans, release):
         mate = [s for s in free() if s.shape == back.shape]
         if len(mate) == 1:
             put(mate[0], 'inlay', 'the other side of the back card (same size): the inlay')
-    # 5. los kaartje als achterkant (maxi-single)
+    # 5. loose card as back (maxi single)
     if front and not back and (release.get('packaging') or 'unknown') in ('jewel', 'superjewel', 'unknown'):
         loose = [s for s in free() if s.shape in ('square', 'back_card') and not same_card(s, front)]
         if len(loose) == 1:
             put(loose[0], 'back', 'a separate card, not the other side of the front card: the back')
-    # 6. boekje naast een gevonden front
+    # 6. booklet next to a front that was found
     if front:
         pages = [s for s in free() if s.shape in ('square', 'spread')]
         for n, s in enumerate(pages, 1):
@@ -217,10 +216,10 @@ def classify(scans, release):
     return out
 
 
-# ---------- metingen op echte scans ----------
+# ---------- measurements on real scans ----------
 
 def release_facts(url, images=True):
-    """Barcodes, verpakking, tracktitels en de Discogs-hoesfoto van de release."""
+    """Barcodes, packaging, track titles and the Discogs sleeve photo of the release."""
     import scan_discogs as D, numpy as np, cv2
     if not url:
         return {'packaging': 'unknown', 'barcodes': [], 'tracks': [], 'cover': None}
@@ -254,10 +253,12 @@ def ocr_text(path):
 
 
 def card_box_on_glass(a, ppm, angle=None):
-    """(lang, kort) mm en (x0, y0, x1, y1) px van het kaartje dat op een scan van de hele glasplaat ligt, of None.
-    Deksel: een glad vlak (2e graad, per Lab-kanaal) door de dekselpixels, want de klep is niet overal even licht.
-    Inhoud: wat duidelijk van dat vlak afwijkt; hoek uit de inhoud; dan per zijde de eerste papierrand
-    (Sobel-profiel) buiten de inhoud. Wit papier op een witte klep heeft geen kleur, wel een rand."""
+    """(long, short) mm and (x0, y0, x1, y1) px of the card that lies on a scan of the whole glass plate, or None.
+    
+    Lid: a smooth surface (2nd degree, per Lab channel) through the lid pixels, because the lid is not equally
+    light everywhere. Content: what clearly deviates from that surface; angle from the content; then per side the
+    first paper edge (Sobel profile) outside the content. White paper on a white lid has no colour, but it does
+    have an edge."""
     import cv2, numpy as np
     lab = cv2.cvtColor(a, cv2.COLOR_BGR2LAB).astype(np.float32)
     h, w = a.shape[:2]; b = max(3, int(.02 * min(h, w)))
@@ -289,7 +290,7 @@ def card_box_on_glass(a, ppm, angle=None):
     if rw < rh:
         ang -= 90
     ang = ((ang + 45) % 90) - 45
-    if angle is not None:                             # beeld al rechtgezet op de papierranden: die hoek houden
+    if angle is not None:                             # image already straightened on the paper edges: keep that angle
         ang = angle
     M = cv2.getRotationMatrix2D((w / 2, h / 2), ang, 1.0)
     g = cv2.warpAffine(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY).astype(np.float32), M, (w, h), borderMode=cv2.BORDER_REPLICATE)
@@ -306,9 +307,9 @@ def card_box_on_glass(a, ppm, angle=None):
             return fallback
         thr = max(np.median(prof[band]) * 3.0, np.percentile(prof, 50) * 3.0, 1.5)
         return next((i for i in band if prof[i] >= thr), fallback)
-    # Feit (maxi, André 3 dec): het flapje (±36 mm van ±157) is 1-2 mm smaller dan het hoofdpaneel. Over de hele lengte
-    # gemiddeld kan die binnenste rand al sterk genoeg zijn (Hail-binnenkant: kaart 118,5 i.p.v. 120,5 mm). Per zijde in
-    # 8 stroken meten; de rand van het hoofdpaneel ligt in de meeste stroken, dus de mediaan.
+    # Fact (maxi; owner, 3 Dec): the flap (about 36 mm of 157) is 1-2 mm narrower than the main panel. Averaged over
+    # the full length, that inner edge can already be strong enough (Hail inside: card 118.5 instead of 120.5 mm). So
+    # measure each side in 8 strips; the edge of the main panel is in most strips, so take the median.
     sx = np.abs(cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3))[y0:y1 + 1]
     sy = np.abs(cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3))[:, x0:x1 + 1]
 
@@ -318,10 +319,10 @@ def card_box_on_glass(a, ppm, angle=None):
         return int(round(float(np.median(e_)))) if e_ else edge((sob.mean(ax)), start, stop, step, fallback)
     L = edge8(sx, 0, x0 + inset, x0 - reach, -1, x0); R = edge8(sx, 0, x1 - inset, x1 + reach, 1, x1)
     T = edge8(sy, 1, y0 + inset, y0 - reach, -1, y0); B = edge8(sy, 1, y1 - inset, y1 + reach, 1, y1)
-    # Feit: een dik kaartje tilt de klep op; langs een zijde valt dan een schaduw op de klep (Graduated Fool promo,
-    # Girl: 1,5-3,7 mm rechts). Die schaduw heeft de kleur van de klep (a, b gelijk aan het klepmodel), is donkerder
-    # en wordt naar het papier toe steeds donkerder. Het papier begint waar die band ophoudt: de kleur wijkt af,
-    # het wordt weer lichter, of er volgt een harde sprong naar donker drukwerk. Die band is klep, geen papier.
+    # Fact: a thick card lifts the lid, which casts a shadow on the lid along one side (Graduated Fool promo, Girl:
+    # 1.5-3.7 mm at the right). That shadow has the colour of the lid (a, b equal to the lid model), is darker, and
+    # gets darker towards the paper. The paper starts where that band ends: the colour deviates, it gets lighter
+    # again, or there is a sharp step to dark print. That band is lid, not paper.
     rl = cv2.warpAffine(lab, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
     rm = cv2.warpAffine(model, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
 
@@ -332,13 +333,14 @@ def card_box_on_glass(a, ppm, angle=None):
             return 0
         k, lmin, far, first = 0, 1e9, int(SHADOW_MAX_MM * ppm), 0.0
         while k < far:
-            i = pos + step * (k + 1)               # vanaf de buitenrand naar binnen
+            i = pos + step * (k + 1)               # from the outer edge inwards
             if not (0 <= i < (w if horiz else h)):
                 return 0
             sl = (slice(lo + q, hi - q), i) if horiz else (i, slice(lo + q, hi - q))
             px, md = np.median(rl[sl], 0), np.median(rm[sl], 0)
-            # op een smalle uitsnede trekt de schaduw het klepmodel mee (GF promo insert: model L omlaag, b +3 aan de rand):
-            # licht van de lichtste van model en klep-rand, tint van de klep-rand (de klep is overal even kleurloos)
+            # on a narrow crop the shadow drags the lid model along (GF promo insert: model L down, b +3 at the edge):
+            # take the light from the lightest of model and lid edge, the hue from the lid edge (the lid is equally
+            # colourless everywhere)
             mL = max(float(md[0]), float(lid[0]))
             if (np.hypot(px[1] - lid[1], px[2] - lid[2]) > SHADOW_AB or px[0] > mL - 4
                     or px[0] > lmin + 3 or px[0] < SHADOW_L_MIN):
@@ -346,22 +348,22 @@ def card_box_on_glass(a, ppm, angle=None):
             if k == 0:
                 first = float(px[0])
             lmin = min(lmin, px[0]); k += 1
-        # een schaduwband wordt echt donkerder; egaal grijs papier niet
+        # a shadow band really gets darker; plain grey paper does not
         if k and first - lmin < 10:
             return 0
-        return k if int(SHADOW_MIN_MM * ppm) <= k < far else 0   # geen einde gevonden: geen schaduwband
+        return k if int(SHADOW_MIN_MM * ppm) <= k < far else 0   # no end found: no shadow band
     sh = {'l': shadow(L, 1, True), 'r': shadow(R, -1, True), 't': shadow(T, 1, False), 'b': shadow(B, -1, False)}
     L += sh['l']; R -= sh['r']; T += sh['t']; B -= sh['b']
     W, H = (R - L) / ppm, (B - T) / ppm
-    Mi = cv2.invertAffineTransform(M)                 # de rechthoek terug naar de scan (niet rechtgezet)
+    Mi = cv2.invertAffineTransform(M)                 # the rectangle back on the scan (not straightened)
     c = np.array([[L, T, 1], [R, T, 1], [R, B, 1], [L, B, 1]], np.float32) @ Mi.T
-    # vierde: per zijde (l, t, r, b) de schaduwband in mm die als klep is weggelaten (op het rechtgezette beeld)
+    # fourth: per side (l, t, r, b) the shadow band in mm left out as lid (on the straightened image)
     return (max(W, H), min(W, H), (float(c[:, 0].min()), float(c[:, 1].min()), float(c[:, 0].max()), float(c[:, 1].max())),
-            {k: round(v / ppm, 2) for k, v in sh.items()}, float(ang))   # vijfde: de hoek van het papier (graden, getRotationMatrix2D)
+            {k: round(v / ppm, 2) for k, v in sh.items()}, float(ang))   # fifth: the angle of the paper (degrees, getRotationMatrix2D)
 
 
 def card_on_glass(a, ppm):
-    """(lang, kort) mm van het kaartje op een scan van de hele glasplaat, of None."""
+    """(long, short) mm of the card on a scan of the whole glass plate, or None."""
     r = card_box_on_glass(a, ppm)
     return r[:2] if r else None
 
@@ -375,24 +377,24 @@ def measure(path, work, release):
     dpi = scan_dpi.read(path)
     w, h = (wpx / dpi * 25.4, hpx / dpi * 25.4) if dpi else (0.0, 0.0)
     disc = None
-    th, scale = V.thumb(path, work)                   # zoals scan_vakken: de cirkel op de miniatuur (±1600 px)
+    th, scale = V.thumb(path, work)                   # as in scan_vakken: the circle on the thumbnail (about 1600 px)
     if th is not None:
         if dpi and V.has_cd(th, dpi * scale / 25.4):
             disc = 120.0
         elif (not dpi or (max(w, h) <= SQUARE[1] and max(w, h) / max(min(w, h), 1) <= 1.08)) and \
                 any(V.has_cd(th, min(th.shape[:2]) / d) for d in range(118, 133)):
-            # schijf die 90-100% van een (bijna) vierkante scan vult: geen dpi (psd), of een al uitgesneden cd
-            # waarvan de maat niet precies 120 mm is (Trails of Fails cd.psd als PNG-kopie: 116 mm)
+            # disc that fills 90-100% of an (almost) square scan: no dpi (psd), or a CD that was already cut out and
+            # is not exactly 120 mm (Trails of Fails cd.psd as a PNG copy: 116 mm)
             disc = 120.0
             if not dpi:
                 w, h = 120.0, 120.0
     on_glass = open_panel = False
     if th is not None and dpi and not disc and min(w, h) > GLASS_MIN:
-        # de hele glasplaat gescand (A4, 216 x 297 mm): de maat van het kaartje dat erop ligt telt, niet die van de scan
+        # the whole glass plate scanned (A4, 216 x 297 mm): the size of the card on it counts, not that of the scan
         import scan_cd_sheet
         open_card = None
         if release.get('cover') is not None and scan_cd_sheet.sheet_colour(th) is not None:
-            # opengeklapte kaart op gekleurd papier: het vrije paneel telt, niet de voorkant die eraan vastzit
+            # opened card on coloured paper: the free panel counts, not the front attached to it
             open_card = scan_cd_sheet.panel(path, [release['cover']], dpi)
         card = open_card['mm'] if open_card else card_on_glass(th, dpi * scale / 25.4)
         if card:
@@ -408,7 +410,7 @@ def measure(path, work, release):
             found = [(k, M) for k, n, M in D.matches(th, [release['cover']]) if V.real(M)]
             if found:
                 cover, M = max(found, key=lambda f: f[0])
-                if dpi:                               # de foto terug op de scan: hoeveel mm beslaat hij
+                if dpi:                               # the photo back on the scan: how many mm does it cover
                     import numpy as np
                     s = float(np.hypot(M[0, 0], M[1, 0])); ppm = dpi * scale / 25.4
                     ch, cw = release['cover'].shape[:2]

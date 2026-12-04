@@ -1,6 +1,6 @@
-"""Melding bij alleen snel lezen (0.5.60), feit: werkt het nauwkeurige tekstmodel van macOS niet (28 nov 2026: de modelcache kon
-niet worden aangemaakt), dan leest Sleeve snel (CPU). Stand en kant zijn dan minder zeker; dat staat in de uitkomst
-(ocr_fast_only + tekst in 'applied'). Gelezen met nauwkeurig model: geen melding."""
+"""Note when only fast reading was possible (0.5.60). When the accurate text model of macOS does not work, Sleeve
+reads fast (CPU). Orientation and side are then less certain, which is stated in the outcome (ocr_fast_only + text
+in 'applied'). Read with the accurate model: no note."""
 import os, sys, tempfile, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources', 'Tools'))
 import scan_rechtop as R, scan_feitenroute as FR
@@ -12,4 +12,4 @@ res = {'applied': 'x'}; FR.note_fast_reading(res)
 assert res.get('ocr_fast_only') and 'fast mode only' in res['applied'], res
 R.FAST_READS = 0; res2 = {}; FR.note_fast_reading(res2)
 assert 'ocr_fast_only' not in res2, res2
-print('alleen snel gelezen: gemeld in de uitkomst; anders geen melding')
+print('read in fast mode only: reported in the result; otherwise no message')

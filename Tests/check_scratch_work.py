@@ -62,4 +62,4 @@ finally:
  release.touch()
  if process.poll() is None:process.kill();process.wait()
 report={'source_close_does_not_hide_live_output_maps':True,'waits_for_other_encoder_to_close_output':True,'own_work_does_not_cause_self_wait':True,'no_reservations_left_after_close':True}
-(work/'RESULTAAT.json').write_text(json.dumps(report,indent=2));print(report)
+(work/'RESULT.json').write_text(json.dumps(report,indent=2));print(report)

@@ -51,4 +51,4 @@ PLIST
 "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/colour-workflow"
 /usr/bin/swiftc -swift-version 5 -O -parse-as-library Source/StudioModel.swift Source/StudioProjects.swift Source/StudioEditing.swift Source/StudioDiscovery.swift Source/StudioColour.swift Source/StudioArrange.swift Source/StudioRelease.swift Source/StudioDiscogsSettings.swift Tests/ModelChecks.swift -o "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" -framework SwiftUI -framework AppKit
 "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/model"
-print "Controles geslaagd. Verslagen: $CHECK_DIR"
+print "Checks passed. Reports: $CHECK_DIR"

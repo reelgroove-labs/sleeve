@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// "Which release is this?" – verschijnt na het inslepen. Kiezen, controleren, bevestigen.
+/// "Which release is this?" – appears after dragging in. Choose, check, confirm.
 struct ReleaseConfirmSheet:View {
     @ObservedObject var model:StudioModel
     var body:some View {

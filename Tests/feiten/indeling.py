@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Toets voor het automatisch indelen (scan_vakken.py): komt elke scan van de releases in reference.json
-in het goede vak? Er wordt niets verwerkt, dus dit duurt minuten.
+"""Test for automatic arranging (scan_vakken.py): does every scan of the releases in reference.json land in the right
+slot? Nothing is processed, so this takes minutes.
 
-  indeling.py [naam ...]
+indeling.py [name ...]
 
-Per release: GOED (elke stapel is precies één vak, met de goede naam), of wat er mis is:
-  FOUT       scans van verschillende onderdelen in één stapel, of een stapel met een verkeerde naam
-  GESPLITST  een onderdeel in meer stapels (geen fout vak, wel extra slepen)
-  NAAMLOOS   een stapel klopt, maar heeft geen naam (jij kiest het onderdeel)
-"""
+Per release GOED (good: every stack is exactly one slot with the right name), or what is wrong:
+FOUT (wrong): scans of different parts in one stack, or a stack with a wrong name
+GESPLITST (split): one part in several stacks (no wrong slot, only extra dragging)
+NAAMLOOS (nameless): the stack is right but has no name (you choose the part)"""
 import json, os, subprocess, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,35 +22,35 @@ for c in REF['cases']:
     folder = SCANS / c['folder']
     truth = {str(folder / f): (i, s['part']) for i, s in enumerate(c['slots']) for f in s['files']}
     if not all(Path(p).exists() for p in truth):
-        print(f"{c['name']:26s} overgeslagen (scans niet op deze Mac)"); continue
+        print(f"{c['name']:26s} skipped (scans not on this Mac)"); continue
     r = subprocess.run([str(PY if PY.exists() else sys.executable), str(ROOT / 'Resources/Tools/scan_vakken.py'),
                         c.get('discogs', ''), c.get('format', ''), '', *truth], capture_output=True, text=True)
     try:
         groups = json.loads(r.stdout.strip().splitlines()[-1])['groups']
     except (ValueError, IndexError, KeyError):
-        print(f"{c['name']:26s} FOUT: geen uitkomst ({(r.stderr or '').strip().splitlines()[-1:]})"); bad += 1; continue
+        print(f"{c['name']:26s} FOUT: no result ({(r.stderr or '').strip().splitlines()[-1:]})"); bad += 1; continue
     notes = []; verdict = 'GOED'
     placed = {f for g in groups for f in g['files']}
     if placed != set(truth):
-        notes.append(f'{len(set(truth) - placed)} scans in geen stapel'); verdict = 'FOUT'
+        notes.append(f'{len(set(truth) - placed)} scans in no stack'); verdict = 'FOUT'
     per_slot = {}
     for g in groups:
         slots = {truth[f][0] for f in g['files'] if f in truth}
         want = {truth[f][1] for f in g['files'] if f in truth}
         if len(slots) > 1:
-            verdict = 'FOUT'; notes.append('samen: ' + '+'.join(sorted(want)))
+            verdict = 'FOUT'; notes.append('together: ' + '+'.join(sorted(want)))
         elif g['part'] == 'unknown':
             if verdict == 'GOED': verdict = 'NAAMLOOS'
-            notes.append(f'naamloos: {want.pop()}')
+            notes.append(f'nameless: {want.pop()}')
         elif g['part'] not in want:
-            verdict = 'FOUT'; notes.append(f"{g['part']} moet {want.pop()} zijn")
+            verdict = 'FOUT'; notes.append(f"{g['part']} should be {want.pop()}")
         for sl in slots:
             per_slot[sl] = per_slot.get(sl, 0) + 1
     split = [c['slots'][sl]['part'] for sl, n in per_slot.items() if n > 1]
     if split:
-        notes.append('gesplitst: ' + ', '.join(split))
+        notes.append('split: ' + ', '.join(split))
         if verdict in ('GOED', 'NAAMLOOS'): verdict = 'GESPLITST'
     total[verdict] = total.get(verdict, 0) + 1; bad += verdict == 'FOUT'
     print(f"{c['name']:26s} {verdict:9s} {'; '.join(notes)}", flush=True)
-print('Samen:', ', '.join(f'{k} {v}' for k, v in total.items()))
+print('Total:', ', '.join(f'{k} {v}' for k, v in total.items()))
 sys.exit(1 if bad else 0)

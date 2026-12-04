@@ -1,6 +1,8 @@
-"""Kleurprofiel in de uitvoer. Feit: de bronscans zijn sRGB en Sleeve rekent in sRGB (scan_cutout.to_srgb), maar
-OpenCV en PIL schrijven geen profiel mee. Voor een archief hoort het profiel in het bestand (gebruiker, 25 nov 2026).
-Het iCCP-blok wordt direct na IHDR ingevoegd; de beelddata blijft byte voor byte gelijk (geen nieuwe compressie)."""
+"""Colour profile in the output.
+
+Fact: the source scans are sRGB and Sleeve works in sRGB (scan_cutout.to_srgb), but OpenCV and PIL do not write a
+profile. An archive file needs one (owner, 25 Nov 2026). The iCCP chunk goes directly after IHDR; the image data
+stays byte for byte the same (no recompression)."""
 import struct, zlib, io
 
 _PROFILE = None
@@ -19,7 +21,7 @@ def _chunk(kind, data):
 
 
 def tag_srgb(path):
-    """Voegt een sRGB-profiel toe aan een PNG zonder iCCP- of sRGB-blok. Geeft True als het bestand is aangepast."""
+    """Adds an sRGB profile to a PNG without an iCCP or sRGB chunk. Returns True if the file was changed."""
     if not str(path).lower().endswith('.png'):
         return False
     with open(path, 'rb') as fh:

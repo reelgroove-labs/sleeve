@@ -1,24 +1,22 @@
-"""Label rechtzetten (0.5.58), feiten: de randtekst rond een label ligt nooit recht en een woord daarin kan op een tracktitel
-lijken ('ALL RIGHTS' ~ 'Alright'); en de grove stand kan meer dan 7,5 graad naast zitten. Hotel New York 2023 geel kant B
-stond ±8 graden scheef. Synthetisch: een label met een tracklist die 22 graden gedraaid ligt en randtekst eromheen; na
-rechtzetten moet de tracklist binnen 0,5 graad recht liggen.
-"""
+"""Levelling a label (0.5.58). The rim text around a label is never straight and a word in it can look like a track
+title; the rough orientation can also be more than 7.5 degrees off. Synthetic: a label with a tracklist turned 22
+degrees and rim text around it; after levelling the tracklist must be within 0.5 degrees."""
 import os, sys, math, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources', 'Tools'))
 import scan_rechtop as R
-# 1. Echt label (fixture): Hotel New York 2023 geel kant B zoals hij 7,7 graden scheef uit 0.5.57 kwam; snel lezen (CPU).
+# 1. Real label (fixture) that came out 7.7 degrees tilted in 0.5.57; fast reading (CPU).
 R.accurate_is_slow = lambda: True
 fix = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'hny_geel_2023_kant_b_label.jpg'))
 hny = ['Anouk', 'Hotel New York', 'Girl', 'Heaven Knows', 'More Than You Deserve', 'Falling Sun', 'Lost', 'Alright', 'Help', 'Our Own Love', 'Jerusalem', 'One Word', 'I Spy', 'Fading']
 a_, how_ = R.level_label(fix, 0.0, hny)
 assert how_.startswith('tracklist') and abs(a_ - 7.7) <= .5, (a_, how_)
-# 2. Synthetisch (nauwkeurig lezen nodig): alleen als het nauwkeurige model van macOS werkt (28 nov: macOS kon zijn
-# modelcache niet aanmaken, 'mkdir failed ... errno = 1'; dan wordt dit deel overgeslagen en gemeld).
+# 2. Synthetic (needs accurate reading): only when the accurate macOS model works; otherwise this part is skipped and
+# reported.
 R.accurate_is_slow = lambda: False
 _probe = np.full((120, 600, 3), 255, np.uint8); cv2.putText(_probe, 'Jerusalem 3:55', (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 3)
 _pp = os.path.join(__import__('tempfile').mkdtemp(), 'p.png'); cv2.imwrite(_pp, _probe)
 if not R.run_ocr([_pp, '--boxes'], 30).strip():
-    print('label rechtgezet (echt label HNY geel B: %.1f graden); synthetisch deel overgeslagen: nauwkeurig lezen van macOS niet beschikbaar' % a_)
+    print('label straightened (real label HNY yellow B: %.1f degrees); synthetic part skipped: accurate macOS reading not available' % a_)
     sys.exit(0)
 TILT = 22
 n = 1240; c = n // 2; img = np.full((n, n, 3), 255, np.uint8)
@@ -40,5 +38,5 @@ for k, ch in enumerate(rim):
 angle, how = R.level_label(img, 0.0, words)
 err = ((angle - TILT + 180) % 360) - 180
 assert how.startswith('tracklist'), how
-assert abs(err) <= 0.5, f"label niet recht: hoek {angle:.1f} (moet {TILT} zijn), {how}"
-print(f'label rechtgezet: {angle:.1f} graden ({how}); randtekst telt niet mee')
+assert abs(err) <= 0.5, f"label not straight: angle {angle:.1f} (should be {TILT}), {how}"
+print(f'label straightened: {angle:.1f} degrees ({how}); edge text does not count')

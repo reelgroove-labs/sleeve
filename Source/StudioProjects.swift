@@ -68,10 +68,10 @@ struct WorkspaceSnapshot: Codable {
     var demo: Bool
     var colourSelection:Set<UUID>? = nil
     var enlargeLabel:Bool? = nil
-    var lightCorrection:Bool? = nil   // Sleeve Transparant
+    var lightCorrection:Bool? = nil   // transparent vinyl
     var colourLightness:Double? = nil
     var colourVividness:Double? = nil
-    // Sleeve 0.5.69: de release hoort bij de taak of het project (een cd in de wachtrij werd als vinyl verwerkt)
+    // Sleeve 0.5.69: the release belongs to the job or the project (a CD in the queue was processed as vinyl)
     var mediaFormat:String? = nil
     var releaseYear:String? = nil
     var packaging:String? = nil
@@ -224,7 +224,7 @@ extension JSONEncoder {
             mediaFormat=format;releaseYear=snapshot.releaseYear ?? "";packaging=snapshot.packaging ?? "auto"
             releaseInfo=snapshot.releaseInfo;releaseConfirmed=snapshot.releaseConfirmed ?? false;releaseStatus=snapshot.releaseStatus ?? ""
         } else if !sameRelease {
-            // bewaard vóór 0.5.69, zonder release: nooit die van het vorige werk overnemen, wel wat bij deze scans onthouden is
+            // saved before 0.5.69, without a release: never take over that of the previous work, but do use what was remembered for these scans
             mediaFormat="auto";releaseYear="";packaging="auto";releaseInfo=nil;releaseConfirmed=false;releaseStatus=""
             if let saved=rememberedRelease(),saved.discogs==discogs {
                 releaseYear=saved.year;packaging=saved.packaging;mediaFormat=saved.format;releaseInfo=saved.info;releaseConfirmed=true

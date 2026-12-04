@@ -45,11 +45,11 @@ class GainPlane:
 
 
 class FieldGain:
-    """Lichtvlak van een deelscan met daarbovenop een glad toonveld (één factor per plek, voor alle
-    kanalen), op de rekenschaal van het samengevoegde beeld."""
+    """Light field of a part scan, topped with a smooth tone field (one factor per spot, for all channels), at the
+    working scale of the stitched image."""
     def __init__(self, plane, field):
         self.plane = plane
-        self.field = field                                   # (hoogte, breedte) float16, factor rond 1
+        self.field = field                                   # (height, width) float16, factor around 1
 
     def rows(self, start, stop):
         base = self.plane.rows(start, stop) if self.plane is not None else np.ones((stop-start, self.field.shape[1], 3), np.float32)

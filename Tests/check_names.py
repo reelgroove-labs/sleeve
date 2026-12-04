@@ -8,9 +8,9 @@ n.get=lambda url:release
 assert 'universalmusic' in n.naam('https://www.discogs.com/release/1','sidea')
 release['artists']=[{'name':'Anouk'}]
 assert 'goldilox' in n.naam('https://www.discogs.com/release/1','sidea')
-print('Labelnamen blijven correct voor andere artiesten; bestaande collectieregel blijft werken.')
+print('Label names stay correct for other artists; the existing collection rule keeps working.')
 
-# hernoemen: los label krijgt dezelfde naam als bij het verwerken, en blijft een label (4 dec 2026: werd 'Unassigned')
+# renaming: a separate label gets the same name as during processing, and stays a label (it became 'Unassigned')
 import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Resources'))
 import studio_bridge as b
@@ -23,4 +23,4 @@ assert proposals[0]['newName'].endswith('_sidea_label.png'),proposals
 b.names_apply({'proposals':proposals,'output':str(w)},rows)
 made=next(kw['files'] for event,kw in events if event=='outputs')
 assert made[0]['part']=='labela',made
-print('Losse labels houden hun naam en onderdeel bij hernoemen.')
+print('Separate labels keep their name and part when renamed.')

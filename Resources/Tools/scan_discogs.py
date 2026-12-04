@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Stand en kleur van een (samengevoegde) scan afstemmen op Discogs.
+"""Matches the orientation and colour of a (stitched) scan to Discogs.
 
-Haalt de foto's van een Discogs-uitgave op, zoekt de foto die het best bij de
-scan past (zelfde label/hoes) en neemt daarvan over:
-  - de stand: rechtop zoals op Discogs (plaat: exacte hoek, label recht;
-    hoes: in stappen van 90 graden, rechtzetten doet scan_stitch al)
-  - de kleur: de hoofdkleur (bv. oranje vinyl) wordt naar de Discogs-kleur
-    geschoven; wit, zwart en grijs blijven zoals ze zijn
+Fetches the photos of a Discogs release, finds the photo that fits the scan best (same label or sleeve) and takes
+over:
+- the orientation: upright as on Discogs (record: exact angle, label straight; sleeve: in steps of 90 degrees,
+scan_stitch already straightens)
+- the colour: the main colour (for example orange vinyl) is moved to the Discogs colour; white, black and grey stay
+as they are
 
-Gebruik:
+Usage:
   python3 scan_discogs.py scan.png https://www.discogs.com/release/33664818-...
-  python3 scan_discogs.py scan.png eigen_foto.jpg     (eigen referentiefoto)
-      [--uit ander.png]      standaard: scan.png overschrijven
-      [--alleen-stand] [--alleen-kleur]
-Werkt zonder Discogs-account (openbare API).
-"""
+  python3 scan_discogs.py scan.png own_photo.jpg      (own reference photo)
+    [--uit other.png]   default: overwrite scan.png
+    [--alleen-stand]   orientation only   [--alleen-kleur]   colour only
+Works without a Discogs account (public API)."""
 import argparse, io, json, os, re, sys, urllib.request
 import numpy as np
 import cv2
@@ -22,11 +21,11 @@ from PIL import Image
 Image.MAX_IMAGE_PIXELS = None
 
 UA = 'Sleeve/0.3.1'
-MAX_PHOTO_SKEW = 6.0   # graden: kleinere afwijking van een Discogs-foto is scheef gefotografeerd
+MAX_PHOTO_SKEW = 6.0   # degrees: a smaller deviation of a Discogs photo means it was photographed at an angle
 
 
 def get(url):
-    """Ophalen via scan_net: één keer per adres, onthouden, opnieuw proberen bij 'te veel aanvragen'."""
+    """Fetches through scan_net: once per address, remembered, retried on 'too many requests'."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import scan_net
     return scan_net.fetch(url)
@@ -64,7 +63,7 @@ _PHOTO_FEATS = {}
 
 
 def _photo_feats(sift, im):
-    """Punten van een Discogs-foto: één keer berekenen (dezelfde foto wordt met elke scan vergeleken)."""
+    """Points of a Discogs photo: computed once (the same photo is compared with every scan)."""
     import hashlib
     key = (im.shape, hashlib.blake2b(np.ascontiguousarray(im).tobytes(), digest_size=16).digest())
     if key not in _PHOTO_FEATS:
@@ -73,7 +72,7 @@ def _photo_feats(sift, im):
 
 
 def matches(ours, imgs, with_coverage=False):
-    """Alle Discogs-foto's die passen: [(overeenkomsten, index, transformatie ons -> discogs)], beste eerst."""
+    """All Discogs photos that match: [(matches, index, transform ours -> discogs)], best first."""
     sift = cv2.SIFT_create(4000)
     g = cv2.cvtColor(ours, cv2.COLOR_BGR2GRAY)
     k1, d1 = sift.detectAndCompute(g, None)
@@ -131,7 +130,7 @@ def apply_reference(a,source_mode,metadata):
         raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGRA)
     if raw.shape[2] == 3:
         raw = np.dstack([raw, np.full(raw.shape[:2], 255, np.uint8)])
-    if os.path.exists(a.discogs):                       # eigen referentiefoto(s) in plaats van Discogs
+    if os.path.exists(a.discogs):                       # own reference photo(s) instead of Discogs
         title = os.path.basename(a.discogs); imgs = []
         for pth in [a.discogs] + (a.extra or []):
             arr = np.asarray(Image.open(pth).convert('RGB'))
@@ -151,17 +150,17 @@ def apply_reference(a,source_mode,metadata):
     if not found:
         sys.exit(f'no Discogs photo found that matches the scan ({title})')
     k, n, M = found[0]
-    ang = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))     # hoek ons -> discogs (beeldcoördinaten)
-    round_ = small[..., 3].mean() / 255 < 0.9                 # transparante hoeken = plaat
+    ang = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))     # angle ours -> discogs (image coordinates)
+    round_ = small[..., 3].mean() / 255 < 0.9                 # transparent corners = record
     print(f'Discogs: {title} — photo {n + 1} fits best ({k} matches)')
     if detailed[0][3]>=.20:print(f'SLEEVE_REFERENCE_IDENTITY {n+1}')
 
     out = raw
     del raw
     changed=False
-    # kleur: vergelijk alleen gekleurde delen van de scan met dezelfde plek op Discogs
+    # colour: compare only coloured parts of the scan with the same spot on Discogs
     if not a.alleen_stand:
-        best = None                                           # foto met het meeste gekleurde vlak
+        best = None                                           # photo with the largest coloured area
         for _, nn, MM in found:
             Mi = cv2.invertAffineTransform(MM)
             ref = cv2.warpAffine(imgs[nn], Mi, (ours.shape[1], ours.shape[0]), flags=cv2.INTER_AREA, borderValue=(0, 0, 0))
@@ -175,14 +174,14 @@ def apply_reference(a,source_mode,metadata):
         _, nc, m, h1, s1, v1, h2, s2, v2 = best
         if m.sum() > 0.02 * m.size:
             changed=True
-            # hoofdkleur van de scan (cirkelgemiddelde van de tint)
+            # main colour of the scan (circular mean of the hue)
             hc = np.degrees(np.arctan2(np.sin(np.radians(h1[m])).mean(), np.cos(np.radians(h1[m])).mean())) % 360
             near = m & (np.abs(((h1 - hc + 180) % 360) - 180) < 25)
             dh = float(np.median(((h2[near] - h1[near] + 180) % 360) - 180))
             sr = float(np.median(s2[near] / np.maximum(s1[near], 1e-3)))
             vr = float(np.median(v2[near] / np.maximum(v1[near], 1e-3)))
             dh = float(np.clip(dh, -30, 30)); sr = float(np.clip(sr, 0.75, 1.35)); vr = float(np.clip(vr, 0.8, 1.25))
-            for y0 in range(0, out.shape[0], 256):         # in stroken: weinig geheugen bij 1200 dpi
+            for y0 in range(0, out.shape[0], 256):         # in strips: little memory at 1200 dpi
                 blk = out[y0:y0 + 256, :, :3]
                 H, S, V = hsv_f(blk)
                 w = np.clip(1 - np.abs(((H - hc + 180) % 360) - 180) / 35, 0, 1) * np.clip((S - 0.2) / 0.2, 0, 1)
@@ -192,12 +191,11 @@ def apply_reference(a,source_mode,metadata):
             print(f'color (photo {nc + 1}): main hue {hc:.0f} degrees -> {dh:+.1f}, saturation x{sr:.2f}, brightness x{vr:.2f}')
         else:
             print('color: too little colored area to compare, not adjusted')
-    # stand
+    # orientation
     if not a.alleen_kleur:
-        # Plaat: het label is al op zijn eigen tekst rechtgezet. Een Discogs-foto
-        # staat zelf vaak een paar graden scheef (Urban Solitude: -1,9 tot +3,5),
-        # dan alleen de kwartslag overnemen. Wijkt de foto veel af, dan was de
-        # labeltekst bewust schuin ontworpen (FIRE: +35 graden): volg dan de foto.
+        # Record: the label is already straightened on its own text. A Discogs photo is often a few degrees off itself
+        # (Urban Solitude: -1.9 to +3.5), then take over the quarter turn only. If the photo differs a lot, the label
+        # text was designed at an angle (FIRE: +35 degrees): then follow the photo.
         rot = 90 * round(ang / 90)
         if round_ and abs(ang - rot) > MAX_PHOTO_SKEW:
             rot = ang
@@ -210,9 +208,9 @@ def apply_reference(a,source_mode,metadata):
                 h, w = out.shape[:2]
                 turn = -rot
                 if round_:
-                    # De Discogs-foto staat zelf vaak iets scheef (Hotel New York kant A:
-                    # 1,5 graden). Na het volgen van de foto de rechte tekstregels op het
-                    # label nameten en dat restje alsnog rechtzetten (één keer draaien).
+                    # The Discogs photo is often slightly off itself (Hotel New York side A: 1.5 degrees). After
+                    # following the photo, measure the straight text lines on the label and straighten that remainder
+                    # too (one rotation).
                     from scan_cutout import text_line_angle, TEXT_LINE_MIN
                     trial = cv2.warpAffine(out, cv2.getRotationMatrix2D((w / 2, h / 2), turn, 1.0), (w, h), flags=cv2.INTER_LINEAR)
                     s = min(h, w); lb = int(s * .18)

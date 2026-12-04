@@ -1,28 +1,26 @@
 #!/usr/bin/env python3
-"""Opengeklapte cd-kaart op gekleurd papier (alleen cd; vinyl gebruikt dit niet).
+"""Opened CD card on coloured paper (CD only; vinyl does not use this).
 
-Een maxi-single is een gevouwen kaart: voorkant en tracklistkant zitten aan elkaar vast. Dichtgevouwen steekt het flapje
-van de voorkant achter de tracklistkant uit. Opengeklapt op gekleurd papier ligt de tracklistkant vrij, met de
-inkepingen zichtbaar; de voorkant mag van het glas lopen (André 3 dec, Everything en Hail).
-Feiten:
-  1. het papier: één effen, gekleurd vlak langs de rand van de glasscan (de klep zelf is kleurloos);
-  2. de vouw: waar de Discogs-hoesfoto op deze scan ophoudt, op de rechte overgang in het drukwerk daar;
-  3. de rand: de grens tussen kaart en papier, gemeten dwars op de omtrek. De schaduw op het papier hoort niet bij de kaart.
-Zonder gekleurd papier of zonder vouw: None, en alles blijft zoals het was.
-(Claude, 3 dec 2026)
-"""
+A maxi single is a folded card: front and tracklist panel are attached. When closed, the flap of the front sticks
+out behind the tracklist panel. Opened on coloured paper the tracklist panel is free, with the notches visible; the
+front may run off the glass (owner, 3 Dec, Everything and Hail). Facts:
+1. the paper: one plain, coloured area along the edge of the glass scan (the lid itself has no colour);
+2. the fold: where the Discogs sleeve photo ends on this scan, at the straight transition in the print there;
+3. the edge: the border between card and paper, measured across the outline. The shadow on the paper is not part of
+the card.
+Without coloured paper or without a fold: None, and everything stays as it was. (Claude, 3 Dec 2026)"""
 import os, sys
 import cv2, numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-CHROMA_MIN = 8.0       # OpenCV-Lab: papier is gekleurd, de klep niet
-RING_MIN = .25         # deel van de scanrand dat het papier beslaat
-LEAF_MM = ((115, 142), (112, 130))   # maat van één cd-paneel
-FOLD_MM = 1.5          # zo ver van de rand van de hoesfoto wordt de vouw gezocht
+CHROMA_MIN = 8.0       # OpenCV Lab: paper has colour, the lid does not
+RING_MIN = .25         # part of the scan edge that the paper covers
+LEAF_MM = ((115, 142), (112, 130))   # size of one CD panel
+FOLD_MM = 1.5          # how far from the edge of the sleeve photo the fold is searched
 
 
 def sheet_colour(small):
-    """Lab-kleur van het gekleurde papier langs de scanrand, of None."""
+    """Lab colour of the coloured paper along the scan edge, or None."""
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
     b = max(4, int(.03 * min(lab.shape[:2])))
     ring = np.concatenate([lab[b:2 * b].reshape(-1, 3), lab[-2 * b:-b].reshape(-1, 3), lab[:, b:2 * b].reshape(-1, 3), lab[:, -2 * b:-b].reshape(-1, 3)])
@@ -35,7 +33,7 @@ def sheet_colour(small):
 
 
 def fit(x, y, deg=1):
-    """Kromme (graad deg) door de meeste punten; (coëfficiënten, middelste afwijking)."""
+    """Curve (degree deg) through most points; (coefficients, median deviation)."""
     x, y = np.asarray(x, float), np.asarray(y, float); k = np.isfinite(y)
     for _ in range(8):
         c = np.polyfit(x[k], y[k], deg); r = np.abs(y - np.polyval(c, x)); lim = max(1.0, 2.5 * np.nanmedian(r[k]))
@@ -44,14 +42,14 @@ def fit(x, y, deg=1):
 
 
 def loop(v, sig):
-    """Gauss langs een gesloten lijn."""
+    """Gauss along a closed line."""
     n = int(4 * sig) + 1; g = np.exp(-.5 * (np.arange(-n, n + 1) / sig) ** 2); g /= g.sum()
     return np.convolve(np.r_[v[-n:], v, v[:n]], g, 'valid')
 
 
 def cover_fold(small, f, photos):
-    """(aantal kwartslagen tegen de klok, vouwlijn (a, b) y = a x + b op de gedraaide scan) - of None.
-    Feit: de hoesfoto loopt aan één kant van de scan af; de zijde daartegenover is de vouw."""
+    """(number of quarter turns anticlockwise, fold line (a, b) y = a x + b on the rotated scan), or None. Fact: the
+    sleeve photo runs off the scan on one side; the side opposite is the fold."""
     import scan_discogs as D, scan_vakken as V
     h, w = small.shape[:2]
     for k, n, M in D.matches(small, photos):
@@ -59,8 +57,8 @@ def cover_fold(small, f, photos):
             continue
         ch, cw = photos[n].shape[:2]
         q = (cv2.invertAffineTransform(M) @ np.float32([[0, 0, 1], [cw, 0, 1], [cw, ch, 1], [0, ch, 1]]).T).T
-        for side in range(4):                              # welke zijde van de scan steekt de foto voorbij
-            # draai de punten zo dat die zijde onder ligt
+        for side in range(4):                              # which side of the scan the photo passes
+            # rotate the points so that this side is at the bottom
             p, (pw, ph) = q.copy(), (w, h)
             for _ in range(side):
                 p = np.stack([p[:, 1], pw - p[:, 0]], 1); pw, ph = ph, pw
@@ -74,7 +72,7 @@ def cover_fold(small, f, photos):
 
 
 def outline(lab, ct, bg, fa, fb):
-    """Gladde omtrek van de kaart (n x 2): rechte zijden als één lijn, hoekjes en inkepingen zoals gemeten."""
+    """Smooth outline of the card (n x 2): straight sides as one line, small corners and notches as measured."""
     p = np.stack([loop(ct[:, 0].astype(float), 4), loop(ct[:, 1].astype(float), 4)], 1)
     q = np.r_[p, p[:1]]; s = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]
     u = np.arange(0, int(s[-1])).astype(float)
@@ -82,12 +80,12 @@ def outline(lab, ct, bg, fa, fb):
     t = np.roll(p, -5, 0) - np.roll(p, 5, 0); t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-6)
     nr = np.stack([t[:, 1], -t[:, 0]], 1)
     if cv2.contourArea((p + 3 * nr).astype(np.float32)) < cv2.contourArea(p.astype(np.float32)):
-        nr = -nr                                           # wijst naar buiten
+        nr = -nr                                           # points outwards
     off = np.arange(-20, 12.01, .5)
     X, Y = (p[:, :1] + nr[:, :1] * off).astype(np.float32), (p[:, 1:] + nr[:, 1:] * off).astype(np.float32)
     P = np.vstack([cv2.remap(lab, X[i:i + 8000], Y[i:i + 8000], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) for i in range(0, n, 8000)])
-    P = cv2.blur(np.vstack([P[-6:], P, P[:6]]), (1, 7))[6:-6]             # langs de rand middelen: raster en vezels weg
-    ins = np.median(P[:, :14], 1)                          # de kaart zelf, 13-20 px naar binnen
+    P = cv2.blur(np.vstack([P[-6:], P, P[:6]]), (1, 7))[6:-6]             # average along the edge: removes halftone and fibres
+    ins = np.median(P[:, :14], 1)                          # the card itself, 13-20 px inwards
     hit = np.linalg.norm(P - ins[:, None], axis=2) > .4 * np.linalg.norm(bg - ins, axis=1)[:, None]
     hit[:, :14] = False
     d = np.where(hit.any(1), off[np.argmax(hit, 1)], np.nan)
@@ -95,16 +93,16 @@ def outline(lab, ct, bg, fa, fb):
     ok = np.isfinite(d)
     fold = np.abs(p[:, 1] - (fa * p[:, 0] + fb)) < 8
     e[fold] = p[fold]; e[fold, 1] = fa * e[fold, 0] + fb; ok |= fold
-    # hoeken: waar de richting over 2 x 60 px meer dan 20 graden draait (een randje van een paar px is geen hoek)
+    # corners: where the direction turns more than 20 degrees over 2 x 60 px (an edge of a few px is not a corner)
     k = 60
     q = np.stack([loop(e[:, 0], 6), loop(e[:, 1], 6)], 1)
     v1, v2 = q - np.roll(q, k, 0), np.roll(q, -k, 0) - q
     turn = np.degrees(np.abs(np.arctan2(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0], (v1 * v2).sum(1))))
     bend = turn > 20
-    st = int(np.argmax(bend)); roll = lambda z: np.roll(z, -st, 0)         # beginnen in een hoek
+    st = int(np.argmax(bend)); roll = lambda z: np.roll(z, -st, 0)         # start in a corner
     e, ok, bend, fold = roll(e), roll(ok), roll(bend), roll(fold)
     cuts = np.flatnonzero(np.diff(np.r_[1, bend.astype(int), 1]))
-    runs = [(a, b) for a, b in zip(cuts[::2], cuts[1::2])]                 # rechte stukken
+    runs = [(a, b) for a, b in zip(cuts[::2], cuts[1::2])]                 # straight pieces
     long_ = [(a, b) for a, b in runs if b - a > 150]
     if len(long_) < 4:
         return None
@@ -122,15 +120,15 @@ def outline(lab, ct, bg, fa, fb):
         out.append(c0 + xs[:, None] * ax + np.polyval(c, xs)[:, None] * ay)
         a2, b2, c2, ax2, ay2, d2, L2, _ = sides[(i + 1) % len(sides)]
         gap = (a2 - b) % n
-        if gap < 2.6 * k:                                  # één gewone hoek: de twee zijden doorgetrokken tot hun snijpunt
+        if gap < 2.6 * k:                                  # one normal corner: extend both sides to where they cross
             g1 = np.polyval(np.polyder(c), L); d1 = ax + g1 * ay; p1 = out[-1][-1]
             g2 = np.polyval(np.polyder(d2), 0.0); e2 = ax2 + g2 * ay2; p2 = c2 + np.polyval(d2, 0.0) * ay2
             A = np.array([d1, -e2]).T
             if abs(np.linalg.det(A)) > .3:
                 out.append((p1 + np.linalg.solve(A, p2 - p1)[0] * d1)[None])
                 continue
-        # inkeping (gestanst): één rechte schuine lijn tussen twee evenwijdige zijden, met ronde hoekjes. De lijn komt uit het
-        # midden van de schuine kant; de ronding is die welke het best bij de gemeten rand past.
+        # notch (die-cut): one straight slanted line between two parallel sides, with small rounded corners. The line
+        # comes from the middle of the slanted side; the rounding is the one that fits the measured edge best.
         idx = (b - 20 + np.arange(gap + 40)) % n; z = e[idx][ok[idx]]
         l1 = (out[-1][-1], ax + np.polyval(np.polyder(c), L) * ay); l2 = (c2 + np.polyval(d2, 0.0) * ay2, ax2 + np.polyval(np.polyder(d2), 0.0) * ay2)
         h1 = np.abs((z - l1[0]) @ ay); h2 = np.abs((z - l2[0]) @ ay)
@@ -145,7 +143,8 @@ def outline(lab, ct, bg, fa, fb):
         arc = lambda q_, i_, o_, r_: (1 - w) ** 2 * (q_ - r_ * i_) + 2 * w * (1 - w) * q_ + w ** 2 * (q_ + r_ * o_)
         def miss(r_, q_, i_, o_):
             return np.linalg.norm(arc(q_, i_, o_, r_)[:, None] - z[None], axis=2).min(1).mean()
-        # beide hoekjes komen uit dezelfde stans; het binnenhoekje (bij de korte, smalle zijde) is beschermd en dus niet gedeukt
+        # both small corners come from the same die; the inner one (at the short, narrow side) is protected and so not
+        # dented
         r_ = min(range(2, 25), key=lambda v: miss(v, q1, n1, un) if L < L2 else miss(v, q2, un, n2))
         while len(out[-1]) > 1 and (out[-1][-1] - (q1 - r_ * n1)) @ n1 > 0:
             out[-1] = out[-1][:-1]
@@ -154,9 +153,9 @@ def outline(lab, ct, bg, fa, fb):
 
 
 def print_tilt(img, alpha, pm):
-    """Hoeveel graden (tegen de klok) het drukwerk nog moet draaien om waterpas te staan; 0.0 als dat niet zeker is.
-    Feit: op een waterpas beeld vallen tekstregels in rijen en letterstokken in kolommen samen. Beide moeten dezelfde hoek
-    geven. (Everything: de kaart is niet haaks gesneden; rechtgezet op de zijkanten stond de tekst 0,2 graad scheef.)"""
+    """How many degrees (anticlockwise) the print still has to turn to be level; 0.0 if that is not certain. Fact: on
+    a level image text lines coincide in rows and letter stems in columns. Both must give the same angle.
+    (Everything: the card is not cut square; straightened on its sides, the text was 0.2 degrees off.)"""
     g = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32); k = int(2.5 * pm)
     g = np.abs(g - cv2.GaussianBlur(g, (0, 0), .6 * pm)) * cv2.erode((alpha > 250).astype(np.uint8), np.ones((k, k), np.uint8))
     h, w = g.shape; c = (w / 2, h / 2)
@@ -172,32 +171,33 @@ def print_tilt(img, alpha, pm):
 
 
 def paper_in_dents(out, al, bg, pm, fold):
-    """Een deukje in de rand: daar ligt het gekleurde papier binnen de rechte lijn. Papierkleur die aan de buitenkant vastzit
-    (hooguit 0,5 mm diep) wordt doorzichtig. De kaart zelf is de kleur 0,6-1,2 mm naar binnen; hoe onrustiger die is (raster),
-    hoe duidelijker de papierkleur moet zijn. Langs de vouw (lijn door twee punten) ligt geen papier."""
+    """A small dent in the edge: there the coloured paper lies inside the straight line. Paper colour attached to the
+    outside (at most 0.5 mm deep) becomes transparent. The card itself is the colour 0.6-1.2 mm inwards; the busier
+    it is (halftone), the clearer the paper colour must be. There is no paper along the fold (line through two
+    points)."""
     inside = cv2.distanceTransform(np.pad((al > 0).astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
     lab = cv2.GaussianBlur(cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32), (0, 0), 1.0)
     core = ((inside >= .6 * pm) & (inside < 1.2 * pm)).astype(np.float32); kz = (int(3 * pm), int(3 * pm))
     n = np.maximum(cv2.blur(core, kz), 1e-4); mean = lambda z: cv2.blur(z * core, kz) / n
     card = np.dstack([mean(lab[:, :, i]) for i in (1, 2)]); full = bg[1:] - card
-    tint = ((lab[:, :, 1:] - card) * full).sum(2) / np.maximum((full ** 2).sum(2), 1)      # 0 = kaart, 1 = papier; schaduw telt niet
+    tint = ((lab[:, :, 1:] - card) * full).sum(2) / np.maximum((full ** 2).sum(2), 1)      # 0 = card, 1 = paper; shadow does not count
     need = np.clip(5 * np.sqrt(np.maximum(mean(tint ** 2), 0)), .15, .8)
     (x0, y0), (x1, y1) = fold; yy, xx = np.mgrid[:al.shape[0], :al.shape[1]]
     far = np.abs((x1 - x0) * (yy - y0) - (y1 - y0) * (xx - x0)) / np.hypot(x1 - x0, y1 - y0) > pm
-    cl = mean(lab[:, :, 0]); sure = np.abs(lab[:, :, 0] - cl) > 12      # alleen een zweem, even licht als het karton, is geen papier
+    cl = mean(lab[:, :, 0]); sure = np.abs(lab[:, :, 0] - cl) > 12      # only a tint, as light as the card, is not paper
     tint = ((inside > 0) & (inside < .5 * pm) & (tint > need) & far).astype(np.uint8)
-    # een echt deukje is minstens 3 px diep over een stuk van 12 px; daarbuiten blijft de rand een rechte lijn
+    # a real dent is at least 3 px deep over a length of 12 px; elsewhere the edge stays a straight line
     k, l, st, _ = cv2.connectedComponentsWithStats((tint & sure & (inside >= 3)).astype(np.uint8))
     core = np.isin(l, [i for i in range(1, k) if max(st[i, 2], st[i, 3]) >= 12]).astype(np.uint8)
     take = (tint > 0) & (cv2.dilate(core, np.ones((31, 31), np.uint8)) > 0)
     k, l = cv2.connectedComponents(take.astype(np.uint8), connectivity=4)
-    take &= np.isin(l, np.unique(l[take & (inside < 1.5)]))        # alleen wat aan de buitenkant vastzit
+    take &= np.isin(l, np.unique(l[take & (inside < 1.5)]))        # only what is attached to the outside
     al = al.copy(); al[take] = 0
     return al, int(take.sum())
 
 
 def panel(path, photos, dpi):
-    """{'img': BGRA rechtgezet, 'mm': (lang, kort)} van het vrije paneel van een opengeklapte kaart, of None."""
+    """{'img': straightened BGRA, 'mm': (long, short)} of the free panel of an opened card, or None."""
     if not dpi or not photos:
         return None
     img = cv2.imread(path, cv2.IMREAD_COLOR)
@@ -205,7 +205,7 @@ def panel(path, photos, dpi):
         return None
     pm = dpi / 25.4; f = min(1.0, 1600 / max(img.shape[:2]))
     if min(img.shape[:2]) / pm < 175:
-        return None                                        # geen scan van de hele glasplaat
+        return None                                        # not a scan of the whole glass plate
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     bg = sheet_colour(small)
     got = cover_fold(small, f, photos) if bg is not None else None
@@ -228,11 +228,11 @@ def panel(path, photos, dpi):
         return None
     (a, b), res = fit(fx, fy)
     if res > 1.5:
-        return None                                        # geen rechte vouw
+        return None                                        # no straight fold
     b -= 1.0
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
     bl = cv2.GaussianBlur(lab, (0, 0), 1.5)
-    # afwijking van het papier: vooral de tint; schaduw op het papier is donkerder papier
+    # deviation from the paper: mainly the hue; shadow on the paper is darker paper
     m = (np.sqrt(.15 * (bl[..., 0] - bg[0]) ** 2 + (bl[..., 1] - bg[1]) ** 2 + (bl[..., 2] - bg[2]) ** 2) > 9).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
     m[np.arange(H)[:, None] > a * np.arange(W)[None] + b] = 0
@@ -243,14 +243,14 @@ def panel(path, photos, dpi):
         return None
     k = int(np.bincount(ids).argmax())
     if st[k, 0] <= 2 or st[k, 1] <= 2 or st[k, 0] + st[k, 2] >= W - 2:
-        return None                                        # het paneel loopt van het glas of van het papier af
+        return None                                        # the panel runs off the glass or off the paper
     c = cv2.morphologyEx((l == k).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
     ct = max(cv2.findContours(c, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0]
     o = outline(lab, ct, bg, a, b)
     if o is None:
         return None
     poly, dev, sides = o
-    # rechtzetten op de twee lange zijden naast de vouw
+    # straighten on the two long sides next to the fold
     up = sorted((s_ for s_ in sides if abs(s_[3][1]) > .9), key=lambda s_: -s_[6])[:2]
     ang = float(np.mean([np.degrees(np.arctan(s_[3][0] / s_[3][1])) for s_ in up]))
     def place(deg):
@@ -264,7 +264,7 @@ def panel(path, photos, dpi):
     M, P, w, h = place(-ang + tilt)
     out = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     al = np.zeros((h * 4, w * 4), np.uint8); cv2.fillPoly(al, [np.round((P * 4 + 2)).astype(np.int32)], 255)
-    al = cv2.erode(al, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))       # 1 px naar binnen: geen kleur van het papier mee
+    al = cv2.erode(al, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))       # 1 px inwards: take no colour of the paper along
     al = cv2.resize(al, (w, h), interpolation=cv2.INTER_AREA)
     al = np.where(al >= 128, 255, 0).astype(np.uint8)
     al, dents = paper_in_dents(out, al, bg, pm, [M @ (x, a * x + b, 1.0) for x in (0.0, float(W))])
