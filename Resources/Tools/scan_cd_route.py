@@ -177,6 +177,75 @@ def already_cut(path, spec, release_dpi=0.0, inset_mm=0.0):
     return (img, {'mm': [round(w_mm, 1), round(h_mm, 1)], 'dpi': dpi, 'dpi_from_size': inferred, 'transparent': bool(cut_out)}) if ok else None
 
 
+HOLE_CUT_MM = 16.0    # cd: middellijn van het uitgesneden spilgat (keuze André 4 dec uit vier maten)
+
+
+def widen_hole(img, px_mm):
+    """Cd: het spilgat tot HOLE_CUT_MM uitsnijden, rond het midden van het gat dat op de gatwand is gesneden. Direct buiten de
+    wand ligt de donkere schaduw van de scannerlamp. Zonder duidelijk gat in het midden blijft het beeld zoals het is."""
+    import scan_cd_feiten as SF
+    n = img.shape[0]
+    if img.shape != (n, n, 4) or px_mm <= 0:
+        return img
+    k = int(10 * px_mm); c = n // 2
+    ys, xs = np.nonzero(img[c - k:c + k, c - k:c + k, 3] < 128)
+    if len(xs) < 100 * px_mm ** 2:                         # een spilgat van 15 mm is 177 mm2
+        return img
+    cx, cy = c - k + xs.mean() + .5, c - k + ys.mean() + .5
+    out = img.copy()
+    np.minimum(out[:, :, 3], 255 - SF.soft_disc(n, HOLE_CUT_MM / 2 * px_mm, cx, cy), out=out[:, :, 3])
+    out[out[:, :, 3] == 0, :3] = 255                       # doorzichtig = geen scan
+    return out
+
+
+def clear_ring(img, px_mm):
+    """Cd, keuze 'zonder stapelring': het heldere plastic rond het spilgat doorzichtig maken. Feit: vlak naast het gat is elke cd
+    onbedrukt, dus die kleur is het plastic. De bedrukking begint waar de kleur daar blijvend (1 mm) van afwijkt; de snede ligt op de
+    rand van de bedrukking zelf. Loopt er drukwerk door tot op het heldere plastic (Girl), of is er geen rand te meten, dan blijft het
+    beeld zoals het is: nooit drukwerk weghalen."""
+    n = img.shape[0]; st = .05; k = int(25 * px_mm); c = n // 2
+    if img.shape != (n, n, 4) or px_mm <= 0 or 2 * k > n:
+        return img
+    part = img[c - k:c + k, c - k:c + k]; o = k + (n / 2 - c)
+    lab = cv2.GaussianBlur(cv2.cvtColor(part[:, :, :3].astype(np.float32) / 255, cv2.COLOR_BGR2LAB), (0, 0), .05 * px_mm)
+    r = np.arange(HOLE_CUT_MM / 2 + .3, 23.5, st); th = np.radians(np.arange(0, 360, .5)); mm = lambda v: int(round(v / st))
+    u = cv2.remap(lab, (o + np.outer(np.cos(th), r * px_mm)).astype(np.float32), (o + np.outer(np.sin(th), r * px_mm)).astype(np.float32), cv2.INTER_LINEAR)
+    w = np.float32([1 / 6, 1, 1]); m = np.median(u, 0); ref = np.median(m[:mm(.6)], 0)                    # licht en schaduw tellen minder dan kleur
+
+    def plastic(a, ink):                                   # kleur ligt dichter bij het plastic dan bij de inkt, of is een glans/schaduw van de rand
+        v = (ref - ink) * w
+        return (((a - ink) * w * v).sum(-1) > .5 * (v * v).sum(-1)) | (np.abs(a - ink)[..., 0] > np.maximum(12, .5 * np.abs(ref - ink)[..., 0]))
+
+    far = np.linalg.norm((m - ref) * w, axis=1) > 1.8
+    start = next((i for i in range(len(r) - mm(2)) if far[i:i + mm(1)].all()), None)
+    if start is None:
+        return img
+    off = np.nonzero(plastic(m[:start + mm(1.8)], np.median(m[start + mm(.8):start + mm(1.8)], 0)))[0]
+    cut = float(r[off[-1]] + st)
+    # de bedrukking ligt soms iets naast het midden van de schijf: de rand per hoek meten en er een cirkel door leggen
+    su = cv2.blur(np.vstack([u[-8:], u, u[:8]]), (1, 9))[8:-8]; i = mm(cut - r[0]); j = np.nonzero(np.abs(r - cut) < 1.6)[0]
+    on = plastic(su[:, j], np.median(su[:, i + mm(.8):i + mm(1.8)], 1)[:, None])                         # drukkleur per hoek: een opdruk van meer kleuren
+    edge = np.array([r[j[v[-1]]] + st if len(v) else np.nan for v in map(np.flatnonzero, on)])
+    ok = np.isfinite(edge) & (edge < r[j[-1]] - .1); A = np.c_[np.ones(len(th)), np.cos(th), np.sin(th)]; sx = sy = 0.; fit = None
+    for _ in range(12):
+        if ok.sum() < .4 * len(th):
+            break
+        fit = np.linalg.lstsq(A[ok], edge[ok], rcond=None)[0]; res = np.abs(edge - A @ fit)
+        ok = np.isfinite(edge) & (res < max(.12, 2 * np.median(res[ok])))
+    if fit is not None and ok.mean() >= .5 and np.median(np.abs(edge[ok] - A[ok] @ fit)) < .12 and np.hypot(fit[1], fit[2]) < 1:
+        cut, sx, sy = map(float, fit)
+    yy, xx = np.mgrid[:2 * k, :2 * k]; d = np.hypot(xx + .5 - o - sx * px_mm, yy + .5 - o - sy * px_mm) / px_mm
+    hit = ((d < cut) & (part[:, :, 3] > 0) & (lab[:, :, 0] < ref[0] - 25)).astype(np.uint8)
+    cnt, lb, box, _ = cv2.connectedComponentsWithStats(hit)
+    ext = [float(np.ptp(d[lb == q])) for q in range(1, cnt) if box[q, 4] > px_mm ** 2]
+    if max(ext, default=0) >= 2.5:                         # een geperst randje is smal en loopt rond; drukwerk loopt naar binnen
+        return img
+    out = img.copy(); a = out[c - k:c + k, c - k:c + k, 3]
+    np.minimum(a, np.uint8(np.clip((d - cut) * px_mm + .5, 0, 1) * 255), out=a)
+    out[out[:, :, 3] == 0, :3] = 255                       # doorzichtig = geen scan
+    return out
+
+
 def inset_vinyl(img, dpi, diameter_mm):
     """Apply a radial cut at native scale to the already-centred disc."""
     import scan_cd_feiten as SF
@@ -377,17 +446,55 @@ def print_outside(raw, facts):
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
     L = lab[:, :, 0] * 100 / 255; C = np.hypot(lab[:, :, 1] - 128, lab[:, :, 2] - 128)
     lid = (L > 85) & (C < 10)
-    back = backing_mask(L, lab, pm)                        # ook een donker of gekleurd vel achter het onderdeel is geen drukwerk
-    if back is not None:
-        lid |= back[0]
     x, y, w, h = (facts.get('precise_mm') or facts.get('box_mm'))[:4]
     H, W = lid.shape; m = int(.3 * pm)
     x0, y0, x1, y1 = int(x * pm), int(y * pm), int((x + w) * pm), int((y + h) * pm)
+    # feit (André 2 dec, Dominique-front): ligt de snede aan alle vier kanten minder dan 1 mm van de beeldrand, dan past
+    # daar geen vel achter het onderdeel; donker drukwerk in die stroken is kaartje (zwart buiten het gele kader)
+    thin = max(x0, y0, W - x1, H - y1) < pm
+    back = None if thin else backing_mask(L, lab, pm)      # ook een donker of gekleurd vel achter het onderdeel is geen drukwerk
+    if back is not None:
+        lid |= back[0]
     bands = [lid[y0:y1, :max(0, x0 - 1)], lid[y0:y1, min(W, x1 + 1):], lid[:max(0, y0 - 1), x0:x1], lid[min(H, y1 + 1):, x0:x1]]
     for b in bands:
         if b.size and min(b.shape) >= m and (~b).mean() > .5:
             return True
     return False
+
+
+GLASS_MIN_MM = 175          # korte zijde groter dan elk cd-onderdeel: de hele glasplaat gescand
+GLASS_MARGIN_MM = 6         # klep rond het gevonden kaartje die blijft (zoals een losse scan van het kaartje)
+
+
+def feiten_log(fe, part, crop):
+    """Alleen voor onderzoek (env SLEEVE_FEITEN_LOG = map): wat scan_cd_feiten per onderdeel mat."""
+    d = os.environ.get('SLEEVE_FEITEN_LOG')
+    if d and fe is not None and (fe.stdout or fe.stderr):
+        with open(os.path.join(d, f'{part}.txt'), 'a') as fh:
+            fh.write(f'=== {crop}\n' + (fe.stdout or '') + (fe.stderr or ''))
+    return fe
+
+
+def card_on_glass_px(rgba, dpi, ppm=5.4):
+    """(x0, y0, x1, y1, lang mm, kort mm) van het kaartje op een glasscan (volle resolutie), of None.
+    ppm 5,4: zoals de miniatuur van het indelen (1600 px op 297 mm); vanaf 8 px/mm is de maat stabiel op ±0,1 mm."""
+    import scan_cd, numpy as np
+    k = ppm / (dpi / 25.4)
+    small = rgba.convert('RGB').resize((max(1, int(rgba.width * k)), max(1, int(rgba.height * k))))
+    r = scan_cd.card_box_on_glass(cv2.cvtColor(np.array(small), cv2.COLOR_RGB2BGR), ppm)
+    if not r:
+        return None
+    L, S, (x0, y0, x1, y1) = r[:3]
+    return x0 / k, y0 / k, x1 / k, y1 / k, L, S
+
+
+def maxi_front_encloses(sq, m, tol=2.0):
+    """Feit: de flapjesrand omsluit de vierkante rand (binnen tol mm) en is minstens 20 mm langer aan één kant."""
+    if not m or len(m) < 4 or not sq or len(sq) < 4:
+        return False
+    sx, sy, sw, sh = sq[:4]; mx, my, mw, mh = m[:4]
+    inside = mx <= sx + tol and my <= sy + tol and mx + mw >= sx + sw - tol and my + mh >= sy + sh - tol
+    return inside and max(mw, mh) >= max(sw, sh) + 20
 
 
 def colour_extent(raw, dpi, cut, fmt, part):
@@ -1421,8 +1528,9 @@ def disc_text_tilt(rows, min_width=.12, min_agree=3):
     return 0.0 if abs(t) < .3 else t
 
 
-def text_rows(img):
-    """Tekstregels met hun hoek (graden, y omhoog) en breedte (deel van het beeld), via sleeve_ocr --boxes."""
+def text_rows(img, corners=False):
+    """Tekstregels met hun hoek (graden, y omhoog) en breedte (deel van het beeld), via sleeve_ocr --boxes. Met corners ook
+    de hoekpunten (deel van het beeld, y omhoog)."""
     with tempfile.TemporaryDirectory() as tmp:
         p_ = os.path.join(tmp, 'disc.png'); cv2.imwrite(p_, img)
         try:
@@ -1435,11 +1543,56 @@ def text_rows(img):
         if len(parts) < 3:
             continue
         try:
-            (x0, y0), (x1, y1) = [tuple(map(float, v.split(','))) for v in parts[2].split(';')[:2]]
+            pts = [tuple(map(float, v.split(','))) for v in parts[2].split(';')]
+            (x0, y0), (x1, y1) = pts[:2]
         except ValueError:
             continue
-        rows.append((parts[1], math.degrees(math.atan2(y1 - y0, x1 - x0)), math.hypot(x1 - x0, y1 - y0)))
+        row = (parts[1], math.degrees(math.atan2(y1 - y0, x1 - x0)), math.hypot(x1 - x0, y1 - y0))
+        rows.append(row + (pts,) if corners else row)
     return rows
+
+
+def line_slope(grey, box):
+    """Cd: helling (graden, y omhoog) van een gedrukte tekstregel, gemeten op de pixels. Langs de juiste helling zijn de boven-
+    en onderkant van de letters het scherpst. box: (x0, y0, x1, y1) in pixels. Met een oneven beginhoek, zodat precies 0 graden
+    (geen interpolatie, dus scherper) niet bevoordeeld wordt."""
+    x0, y0, x1, y1 = box
+    xs = np.arange(x0, x1, 3, dtype=np.float32)
+    reach = (y1 - y0) / 2 + .3 * min(y1 - y0, 60)
+    ys = np.arange((y0 + y1) / 2 - reach, (y0 + y1) / 2 + reach, 1, dtype=np.float32)
+    X = np.tile(xs, (len(ys), 1))
+    best = (-1.0, 0.0)
+    for a in np.arange(-1.2, 1.21, .02) + .007:
+        Y = (ys[:, None] - math.tan(math.radians(a)) * (xs - (x0 + x1) / 2)[None, :]).astype(np.float32)
+        rows = cv2.remap(grey, X, Y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32).mean(axis=1)
+        best = max(best, (float((np.diff(rows) ** 2).sum()), float(a)))
+    return best[1]
+
+
+def remaining_tilt(slopes, limit=.3, spread=.15):
+    """Cd: de tekstherkenning meet een helling op ongeveer een halve graad (Feet On The Ground UK bleef 0,4 graad scheef).
+    Zijn minstens drie regels het op de pixels eens over een scheefstand van limit of meer, dan die; anders 0.0."""
+    import statistics
+    if len(slopes) < 3:
+        return 0.0
+    m = statistics.median(slopes)
+    agree = [a for a in slopes if abs(a - m) <= spread]
+    if abs(m) < limit or len(agree) < 3 or len(agree) < .6 * len(slopes):
+        return 0.0
+    return round(statistics.median(agree), 2)
+
+
+def text_slopes(img, min_width=.18, max_width=.8):
+    """Cd: de hellingen van de brede rechte tekstregels op een (bijna) waterpas label, gemeten op de pixels."""
+    n_h, n_w = img.shape[:2]
+    grey = cv2.GaussianBlur(cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY), (0, 0), 2)
+    out = []
+    for _, angle, width, pts in text_rows(img, corners=True):
+        if not min_width <= width <= max_width or abs(angle) > 4:
+            continue
+        xs, ys = [x * n_w for x, _ in pts], [(1 - y) * n_h for _, y in pts]
+        out.append(line_slope(grey, (min(xs), min(ys), max(xs), max(ys))))
+    return out
 
 
 def enhanced_text_rows(img):
@@ -1490,6 +1643,71 @@ def rect_tilt(img, px_mm):
     return 0.0 if abs(t) < .3 else t
 
 
+def marked_frame_tilt(img):
+    """Overgenomen van Codex (codex-20261202, André 2 dec: GF CDX-cd). Laatste terugval als de tekst wel gelezen is maar niet
+    waterpas kon: twee gelijke ronde drukstippen op dezelfde straal geven de liggende as, alleen als evenwijdige randen in het
+    drukwerk die hoek bevestigen. Anders None."""
+    size = 1200
+    grey = cv2.cvtColor(cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    soft = cv2.GaussianBlur(grey, (0, 0), 1)
+    background = cv2.GaussianBlur(grey, (0, 0), 11)
+    mask = (cv2.subtract(background, soft) > 8).astype(np.uint8)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    centre = np.full(2, size / 2)
+    dots = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        point = np.array([x + w / 2, y + h / 2])
+        if (9 <= min(w, h) <= max(w, h) <= 22 and .8 < w / h < 1.25
+                and .6 < cv2.contourArea(contour) / (w * h) < .87
+                and .41 * size < np.linalg.norm(point - centre) < .48 * size):
+            dots.append((point, w * h))
+    if len(dots) != 2:
+        return None
+    (left, area_left), (right, area_right) = sorted(dots, key=lambda dot: dot[0][0])
+    midpoint = (left + right) / 2
+    delta = right - left
+    span = np.linalg.norm(delta)
+    if (span < .65 * size or min(area_left, area_right) < .7 * max(area_left, area_right)
+            or abs(np.linalg.norm(left - centre) - np.linalg.norm(right - centre)) > .012 * size):
+        return None
+    angle = math.degrees(math.atan2(delta[1], delta[0]))
+    if abs(angle) > 45:
+        return None
+    axis = delta / span
+    normal = np.array([-axis[1], axis[0]])
+    lines = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(
+        cv2.normalize(soft, None, 0, 255, cv2.NORM_MINMAX))[0]
+    if lines is None:
+        return None
+    edges = []
+    for segment in lines.reshape(-1, 2, 2):
+        direction = segment[1] - segment[0]
+        length = np.linalg.norm(direction)
+        line_angle = (math.degrees(math.atan2(direction[1], direction[0])) + 90) % 180 - 90
+        along = np.sort((segment - midpoint) @ axis)
+        across = float((segment.mean(axis=0) - midpoint) @ normal)
+        if (.013 * size <= length <= .13 * size and abs(line_angle - angle) <= 2
+                and abs(along.mean()) < .18 * size and abs(across) < .19 * size
+                and np.linalg.norm(segment.mean(axis=0) - centre) < .43 * size):
+            edges.append((*along, across))
+    for i, (start, end, height) in enumerate(edges):
+        for other_start, other_end, other_height in edges[i + 1:]:
+            if (.009 * size <= abs(height - other_height) <= .035 * size
+                    and min(end, other_end) - max(start, other_start) >= .008 * size):
+                return 0.0 if abs(angle) < .3 else round(-angle, 1)
+    return None
+
+
+def title_lines(hits):
+    """Aantal regels (artiest/titel) waarop de leesrichting van de titel rust: 'direction from the title (2 lines)' -> 2."""
+    for h in hits or []:
+        m = re.match(r'direction from the title \((\d+) lines?\)', h)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
 LEVEL_ONLY_DOUBTS = ('no track rows could be levelled', 'set straight on the title only')
 
 
@@ -1497,6 +1715,73 @@ def levelling_allowed(upright, why):
     """Waterpas zetten op tekstregels/kadertje mag als de stand vaststaat, of als de twijfel alleen over het waterpas
     zetten ging (stand wel gelezen)."""
     return (upright or {}).get('verdict') == 'GOED' or any(k in w for w in why for k in LEVEL_ONLY_DOUBTS)
+
+
+def rotate_keep_all(img, deg):
+    """Draai een kaart om haar midden zonder iets af te snijden: het canvas groeit mee (André 2 dec: bij rechtzetten vielen
+    de vier kaarthoeken net buiten het beeld). Wat buiten de kaart valt is doorzichtig. cv2-hoek: positief = linksom."""
+    src = img if img.ndim == 3 and img.shape[2] == 4 else cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+    h, w = src.shape[:2]
+    c, s_ = abs(math.cos(math.radians(deg))), abs(math.sin(math.radians(deg)))
+    W, H = int(math.ceil(w * c + h * s_)), int(math.ceil(w * s_ + h * c))
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    M[0, 2] += (W - w) / 2; M[1, 2] += (H - h) / 2
+    return cv2.warpAffine(src, M, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0))
+
+
+def level_card(img, rows, min_agree=5):
+    """Cd-kopie (André 2 dec): de rechte tekstregels op een kaart liggen horizontaal. Zijn minstens min_agree lange regels
+    het eens over een kleine scheefstand (0,15-3 graden), dan de kaart daarop rechtzetten; de hoeken die daarbij buiten
+    het beeld vallen worden doorzichtig. Geeft (beeld, graden); 0.0 = niets gedaan."""
+    import statistics
+    kept = [a for _, a, w in rows if w >= .15 and abs(a) <= 3]
+    if len(kept) < min_agree:
+        return img, 0.0
+    m = statistics.median(kept)
+    agree = [a for a in kept if abs(a - m) <= .5]
+    if len(agree) < min_agree or len(agree) < .6 * len(kept):
+        return img, 0.0
+    t = round(statistics.median(agree), 1)
+    if abs(t) < .15:
+        return img, 0.0
+    return rotate_keep_all(img, -t), t
+
+
+def frame_tilt(img, min_frac=.4):
+    """Cd-kopie (André 2 dec, New Day-front): lange rechte lijnen in het drukwerk (een gedrukt kader) liggen recht. Graden
+    (beeldcoördinaten, y omlaag) waarover de kaart scheef staat, als liggende en staande lijnen (elk minstens min_frac van
+    de zijde, niet op de snede zelf) het eens zijn binnen 0,3 graden; anders None."""
+    import statistics
+    g = img[:, :, :3] if img.ndim == 3 else img
+    if img.ndim == 3 and img.shape[2] == 4:
+        a_ = img[:, :, 3:4] / 255.0
+        g = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+    k = 1200.0 / max(g.shape[:2])
+    sm = cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else g
+    gray = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY) if sm.ndim == 3 else sm
+    e = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 40, 120)
+    h, w = e.shape; m = int(.02 * max(h, w))
+    e[:m] = e[-m:] = 0; e[:, :m] = e[:, -m:] = 0              # de snede zelf telt niet
+    lines = cv2.HoughLines(e, 1, np.pi / 3600, int(min_frac * min(h, w)))
+    hor, ver = [], []
+    for r_, th_ in (lines[:40, 0] if lines is not None else []):
+        d = math.degrees(th_)
+        if abs(d - 90) <= 3:
+            hor.append(d - 90)                                 # liggende lijn: hoek van de lijn (y omlaag)
+        elif d <= 3 or d >= 177:
+            ver.append(d - 180 if d > 90 else d)               # staande lijn: dezelfde draairichting
+    if not hor or not ver:
+        return None
+    th, tv = statistics.median(hor), statistics.median(ver)
+    return round((th + tv) / 2, 2) if abs(th - tv) <= .3 else None
+
+
+def level_on_frame(img):
+    """Zet de kaart recht op frame_tilt (0,15-3 graden); hoeken buiten het beeld worden doorzichtig. (beeld, graden)."""
+    t = frame_tilt(img)
+    if t is None or abs(t) < .15:
+        return img, 0.0
+    return rotate_keep_all(img, t), t
 
 
 def maxi_inside(box):
@@ -1561,12 +1846,23 @@ def main():
     label_pick = None                                       # Sleeve Transparant: scan met het scherpste label (één keer gezocht)
     if already and not already[1].get('transparent'):
         opaque_fallback, already = already, None
+    if not already and fmt == 'cd' and feit_part == 'insert' and len(a.scans) == 1 and a.discogs:
+        # Feit (André 3 dec): een maxi-single opengeklapt op gekleurd papier. Het vrije paneel, met zijn inkepingen, is de insert.
+        import scan_cd_sheet
+        open_card = scan_cd_sheet.panel(a.scans[0], release_photos(a.discogs), scan_resolution(a.scans[0], a.release_dpi))
+        if open_card:
+            already = (open_card['img'], {'mm': open_card['mm'], 'dpi': scan_resolution(a.scans[0], a.release_dpi),
+                                          'dpi_from_size': False, 'transparent': True, 'open_card': {k: v for k, v in open_card.items() if k != 'img'}})
+            opaque_fallback = None; fmt = 'cd-maxi'
     if already:
         # Feit: dit beeld heeft al precies de maat van dit onderdeel: het is al uitgesneden.
         img0, note = already
         cv2.imwrite(crop, img0)
         json.dump({'verdict': 'GOED', 'why': [], 'dpi': note['dpi'], 'already_cut': note}, open(crop + '.feiten.json', 'w'))
         result['applied'] = f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts); not cropped again' + (' (no resolution in the file: taken from the known size)' if note.get('dpi_from_size') else '')
+        if note.get('open_card'):
+            result['applied'] = (f'opened card on coloured paper: the free panel ({note["mm"][0]} x {note["mm"][1]} mm) cut on its measured edge, '
+                                 'the front beyond the fold left out')
         st = subprocess.CompletedProcess([], 0, '', '')
     elif len(a.scans) == 1:
         # één scan: niets samen te voegen; de scan zelf is het hele beeld
@@ -1575,9 +1871,30 @@ def main():
         dpi0 = scan_resolution(a.scans[0], a.release_dpi)
         with Image.open(a.scans[0]) as im:
             w0, h0 = im.size
-            im.convert('RGBA').save(raw)
+            rgba = im.convert('RGBA')
+        ox = oy = 0
+        if dpi0 and min(w0, h0) / dpi0 * 25.4 > GLASS_MIN_MM and SF.SHAPES[fmt][feit_part][0] == 'rect':
+            # feit: een scan van de hele glasplaat (A4) is groter dan elk cd-onderdeel. Eerst het kaartje op het glas
+            # zoeken en de scan daartoe beperken (met marge); de rest van de klep is geen rand van het kaartje.
+            box = card_on_glass_px(rgba, dpi0)
+            if box:
+                m = GLASS_MARGIN_MM / 25.4 * dpi0
+                ox, oy = max(0, int(box[0] - m)), max(0, int(box[1] - m))
+                rgba = rgba.crop((ox, oy, min(w0, int(box[2] + m) + 1), min(h0, int(box[3] + m) + 1)))
+                fine = card_on_glass_px(rgba, dpi0, 12.0)          # op de uitsnede nog eens, fijner (±0,1 mm)
+                if fine:
+                    box = (0, 0, 0, 0) + fine[4:]
+                os.environ['SLEEVE_CARD_MM'] = f'{box[4]:.2f},{box[5]:.2f}'   # feit voor scan_cd_feiten: de maat van het papier
+                mf = SF.SHAPES['cd-maxi']['front']
+                if fmt == 'cd' and feit_part == 'insert' and mf[1][0] <= box[4] <= mf[1][1] and mf[2][0] <= box[5] <= mf[2][1]:
+                    # feit: dit papier heeft de maat van een maxi-voorkaartje met flap; de insert is er de binnenkant van
+                    fmt = 'cd-maxi-inside'
+                    result['applied'] = (result.get('applied', '') + ' the inside of a maxi-single front card (same card, same size)').strip()
+                result['applied'] = (result.get('applied', '') + f' card found on the scanner glass ({box[4]:.1f} x {box[5]:.1f} mm); '
+                                     'the rest of the lid left out').strip()
+        rgba.save(raw)
         json.dump({'scale': 1, 'dpi': dpi0 or 300.0, 'scans': [{'scan': os.path.basename(a.scans[0]),
-                   'corners': [[0, 0], [w0, 0], [w0, h0], [0, h0]]}]}, open(raw + '.scans.json', 'w'))
+                   'corners': [[-ox, -oy], [w0 - ox, -oy], [w0 - ox, h0 - oy], [-ox, h0 - oy]]}]}, open(raw + '.scans.json', 'w'))
         st = subprocess.CompletedProcess([], 0, '', '')
         if not dpi0:
             result['why'].append('the scan has no resolution (dpi) stored; 300 dpi assumed for the size facts')
@@ -1752,6 +2069,7 @@ def main():
         step('finding the edges and cutting out')
     fe = subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
                         + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else []), capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
+    feiten_log(fe, feit_part, crop)
     if levelled and facts_levelled(crop):
         result['applied'] = (result.get('applied', '') + ' tone levelled across the seams').strip()
     try:
@@ -1764,7 +2082,7 @@ def main():
         b_ = facts.get('precise_mm') or facts.get('box_mm')
         if b_ and len(b_) >= 4 and maxi_inside((b_[2], b_[3])):
             os.replace(crop + '.feiten.json', crop + '.square.json')
-            subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True)
+            feiten_log(subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True), feit_part, crop)
             try:
                 f2 = json.load(open(crop + '.feiten.json'))
             except (OSError, ValueError):
@@ -1792,6 +2110,24 @@ def main():
         # vierkante delen zoeken al zelf tot 131 mm (buitenste rand); alleen als niets gevonden is
         # de andere maten proberen. Niet-vierkante delen (achterkaart 150 mm) wel altijd vergelijken.
         if first and SF.SHAPES['cd'][feit_part][3]:
+            # feit (André 2 dec): een maxi-single-voorkant heeft een flapje met de tracklist (±160 x 121). Vindt de
+            # flapjesmaat een rand die de vierkante rand omsluit en minstens 20 mm breder is, dan is dat de echte rand.
+            sq = (facts.get('precise_mm') or facts.get('box_mm')) if feit_part == 'front' else None
+            if sq and len(sq) >= 4:
+                os.replace(crop, crop + '.square.png'); os.replace(crop + '.feiten.json', crop + '.square.json')
+                step('measuring as a maxi-single front with a flap')
+                feiten_log(subprocess.run([PY, os.path.join(HERE, 'scan_cd_feiten.py'), raw, feit_part, '--format', 'cd-maxi', '--out', crop], capture_output=True, text=True), feit_part, crop)
+                try:
+                    f2 = json.load(open(crop + '.feiten.json'))
+                except (OSError, ValueError):
+                    f2 = None
+                m = (f2 or {}).get('precise_mm') or (f2 or {}).get('box_mm')
+                if f2 and f2.get('verdict') != 'FOUT' and maxi_front_encloses(sq, m):
+                    facts, fmt = f2, 'cd-maxi'
+                    result['applied'] = (result.get('applied', '') + ' measured as a maxi-single front with its tracklist flap').strip()
+                    os.remove(crop + '.square.png'); os.remove(crop + '.square.json')
+                else:
+                    os.replace(crop + '.square.png', crop); os.replace(crop + '.square.json', crop + '.feiten.json')
             first = 'keep'
         if first and first != 'keep':
             os.replace(crop, crop + '.jewel.png'); os.replace(crop + '.feiten.json', crop + '.jewel.json')
@@ -1888,6 +2224,11 @@ def main():
         print(json.dumps(result)); return
     dpi = facts.get('dpi') or 300.0
     why = result['why'] + list(facts.get('why', []))
+    if facts.get('maxi_flap_cut_mm'):
+        # feit (André 3 dec, opengeklapte scans): dichtgevouwen steekt het flapje van de voorkant achter dit paneel uit; waar het
+        # paneel zelf eindigt is wit op wit niet te zien, en de snede neemt ook het smalle stuk van het paneel mee
+        why.append('the inside of a folded maxi-single: its narrow end cannot be told from the flap behind it. '
+                   'Scan the card opened, on coloured paper')
     if facts.get('message'):
         result['message'] = facts['message']
     img = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
@@ -1928,6 +2269,15 @@ def main():
         wm, hm = img.shape[1] / dpi * 25.4, img.shape[0] / dpi * 25.4
         (wl, wh), (hl, hh) = spec[1], spec[2]
         fits = lambda W, H: wl - 1 <= W <= wh + 1 and hl - 1 <= H <= hh + 1
+        glass_ = isinstance(facts, dict) and facts.get('outer_paper_edge') and facts.get('card_on_glass_mm')
+        if glass_:
+            # feit: het papier op het glas is gemeten en de snede volgt die rand (op de randlijnregel na): dat is de maat
+            # van dit kaartje, ook als het geen standaardmaat is (promokaartje 128 x 127: voor- en achterkant)
+            gl_, gs_ = facts['card_on_glass_mm']
+            if facts.get('maxi_flap_cut_mm'):
+                # feit (André 3 dec): de binnenkant van een maxi-kaart is het hoofdpaneel; het smallere flapje is eraf gesneden
+                gl_, gs_ = sorted((gl_ - float(facts['maxi_flap_cut_mm']), gs_), reverse=True)
+            fits =lambda W, H, f0=fits: f0(W, H) or (gl_ - 4 <= W <= gl_ + 1 and gs_ - 4 <= H <= gs_ + 1)
         if not (fits(wm, hm) or fits(hm, wm)) and not (isinstance(facts, dict) and (facts.get('loose_sheet_mm') or (fmt == 'vinyl' and feit_part == 'insert' and facts.get('already_cut')))):
             # (een los vel van zijn eigen maat, gemeten in scan_feiten, hoeft niet de standaardmaat te hebben)
             why.append(f'measured {wm:.1f} x {hm:.1f} mm, but this packaging is {wl}-{wh} x {hl}-{hh} mm: check the packaging choice')
@@ -1955,12 +2305,44 @@ def main():
             upright = json.loads(ro.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             upright = {'verdict': 'TWIJFEL'}
+        sp_ = SF.SHAPES.get(fmt, {}).get(feit_part)
+        votes_ = upright.get('known_text_per_rotation') or {}
+        if (not disc and fmt.startswith('cd') and feit_part in ('back', 'inlay') and sp_ and sp_[0] == 'rect'
+                and sp_[1][0] > sp_[2][1] and upright.get('verdict') == 'GOED' and votes_):
+            # feit: een achterkaart (en de inlay erachter) ligt: lang en laag, de ruggen links en rechts (Who's Your Momma:
+            # de rugtekst las 'rechtop' en zette de kaart staand, de tracklist erdwars). Dan de beste liggende stand.
+            base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+            if base_ is not None:
+                hh_, ww_ = base_.shape[:2]
+                lying = lambda q: (int(q) % 180 == 0) == (ww_ >= hh_)
+                if not lying(upright.get('rotate_clockwise') or 0):
+                    alt = {int(q): v for q, v in votes_.items() if lying(q) and v > 0}
+                    if alt:
+                        q_ = max(alt, key=alt.get)
+                        cv2.imwrite(up, cv2.rotate(base_, ROTATE[q_]) if ROTATE.get(q_) is not None else base_)
+                        upright = dict(upright, rotate_clockwise=q_,
+                                       read_upright=(upright.get('read_upright') or [])[:6] + ['a back card lies landscape (spines left and right)'])
+                    else:
+                        upright = dict(upright, verdict='TWIJFEL')
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         turned = cv2.imread(up, cv2.IMREAD_UNCHANGED) if os.path.exists(up) else None
         if upright.get('verdict') == 'GOED':
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
+            if not disc and feit_part == 'front' and a.discogs and fmt.startswith('cd-maxi'):
+                # feit: een maxi-voorkaart heeft een flap met eigen tekst (tracklist, barcode) die haaks op de voorkant
+                # kan staan; de tekst stemde dan op de flap (Hail, Everything: gezichten op hun kant). De Discogs-foto
+                # van deze voorkant laat zien hoe hij staat: bij een duidelijke overeenkomst (>= 40 punten) telt die.
+                base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+                got = orient_by_photos(base_, release_photos(a.discogs)) if base_ is not None else None
+                if got and int(got[0]) % 360 != int(upright.get('rotate_clockwise') or 0) % 360:
+                    q_ = int(got[0]) % 360
+                    img = cv2.rotate(base_, ROTATE[q_]) if q_ else base_
+                    check_rotation = q_
+                    result['upright'] = {'rotate_clockwise': q_, 'verdict': 'GOED',
+                                         'read_upright': [f'Discogs photo of this front ({got[1]} matching points); the flap text reads across it']}
+                    result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo of the front').strip()
         else:
             # Geen duidelijke stand: Sleeve gokt niet. Het beeld blijft zoals het uitgesneden is, behalve
             # een label dat op de titel recht gezet is (dat is gemeten, alleen niet zeker): dat zie jij
@@ -1976,6 +2358,11 @@ def main():
                 img = cv2.rotate(shown, ROTATE[decision['rotate']]) if decision['rotate'] else shown
                 check_rotation = (check_rotation or 0) + decision['rotate']
                 result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
+            elif title_only and title_lines(upright.get('read_upright')) >= 2 and disc:
+                # cd-kopie (André 2 dec, Together Alone EMI-album): lezen artiest en titel (twee of meer regels) dezelfde richting,
+                # dan is dat de stand van de cd; geen tracklist nodig
+                result['applied'] = (result.get('applied', '') + ' set upright on the artist and title').strip()
+                result['upright']['verdict'] = 'GOED'
             elif title_only:
                 why.append('which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle')
             else:
@@ -2040,16 +2427,95 @@ def main():
             tilt, how = disc_text_tilt(enhanced_text_rows(flat_), min_width=.04, min_agree=4), 'its text lines (contrast enhanced)'
         if tilt is None and dpi:
             tilt, how = rect_tilt(flat_, float(dpi) / 25.4), 'a printed frame (logo)'
+        if tilt is None and level_failed:
+            tilt, how = marked_frame_tilt(flat_), 'two print marks confirmed by parallel artwork edges'
         if tilt is not None:
+            hh, ww = img.shape[:2]
+            turned = cv2.warpAffine(flat_, cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0), (ww, hh),
+                                    flags=cv2.INTER_CUBIC, borderValue=(255, 255, 255)) if tilt else flat_
+            rest = remaining_tilt(text_slopes(turned))
+            if rest:
+                tilt = round(tilt + rest, 2)
             if tilt:
-                hh, ww = img.shape[:2]
                 Rm = cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0)
                 img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
-                result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.1f}°)').strip()
+                result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.{2 if rest else 1}f}°)').strip()
             result.setdefault('upright', {})['text_tilt_deg'] = tilt
             if level_failed:
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOED'
+    elif disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
+        # Stand niet zeker (tekst niet duidelijk gelezen), maar twee gelijke drukstippen met evenwijdige randen geven wel de
+        # liggende as (GF CDX-cd, André 2 dec). Alleen waterpas zetten (hooguit 45 graden, nooit omkeren); de twijfel over de
+        # stand blijft staan.
+        flat_ = img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        tilt = marked_frame_tilt(flat_)
+        if tilt:
+            hh, ww = img.shape[:2]
+            Rm = cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0)
+            img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+            result['applied'] = (result.get('applied', '') + f' label levelled on two print marks confirmed by parallel artwork edges ({tilt:+.1f}°)').strip()
+            result.setdefault('upright', {})['text_tilt_deg'] = tilt
+    # Moeilijk leesbare tekst (André 3 dec: 'het nummer is leesbaar, dus rechtop'; 'kan hij niet inzoomen?'): alleen als de stand
+    # nog niet vaststaat. Kaart: een nummer van deze release tussen drukwerklijnen. Cd: artiest en titel in een boog.
+    if (fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
+            and any(w_.startswith('which way is up: no text') for w_ in why)):
+        import scan_cd_lezen
+        flat_ = img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        try:
+            rel_ = release_data(a.discogs) or {}
+            if disc:
+                got = scan_cd_lezen.arc_turn(flat_, [re.sub(r'\s*\(\d+\)$', '', x['name']) for x in rel_.get('artists', [])] + [rel_.get('title') or ''])
+            else:
+                got = scan_cd_lezen.number_turn(flat_, [i.get('value', '') for i in rel_.get('identifiers', []) if i.get('type') == 'Barcode']
+                                                + [l.get('catno') or '' for l in rel_.get('labels', [])])
+        except Exception as e:                             # lezen mislukt: de twijfel blijft gewoon staan
+            got = None; print(f'difficult text: {e}', file=sys.stderr, flush=True)
+        if got:
+            deg_ = float(got[0]); q_ = int(round(deg_ / 90.0) * 90) % 360
+            if not disc or abs((deg_ - q_ + 180) % 360 - 180) <= 3:     # de cd is al waterpas gezet: alleen de kwartslag
+                img = cv2.rotate(img, ROTATE[q_]) if q_ else img
+                deg_ = q_
+            else:
+                hh, ww = img.shape[:2]
+                img = cv2.warpAffine(img, cv2.getRotationMatrix2D((ww / 2, hh / 2), -deg_, 1.0), (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+            read_ = got[1] if isinstance(got[1], list) else [got[1]]
+            why[:] = [w_ for w_ in why if not w_.startswith('which way is up')]
+            result['upright'] = dict(result.get('upright') or {}, rotate_clockwise=deg_, verdict='GOED', read_upright=read_)
+            result['applied'] = (result.get('applied', '') + (' upright from the artist and title printed in an arc' if disc
+                                 else f' upright from the release number {read_[0]}')).strip()
+    # cd-kopie - kaart waterpas op haar tekstregels (André 2 dec: inserts 0,4 graden scheef)
+    if not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
+            (result.get('upright') or {}).get('verdict') == 'GOED':
+        flat_ = img
+        if img.ndim == 3 and img.shape[2] == 4:
+            a_ = img[:, :, 3:4] / 255.0
+            flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
+        img2, ctilt = level_card(img, text_rows(flat_))
+        if ctilt:
+            img = img2
+            result['upright']['card_tilt_deg'] = ctilt
+            result['applied'] = (result.get('applied', '') + f' card levelled on its text lines ({ctilt:+.1f}°)').strip()
+        else:
+            img2, ftilt = level_on_frame(img)
+            if ftilt:
+                img = img2
+                result['upright']['card_tilt_deg'] = ftilt
+                result['applied'] = (result.get('applied', '') + f' card levelled on the straight lines of its print ({ftilt:+.2f}°)').strip()
+    if disc and isinstance(facts, dict) and facts.get('turn_margin_px') and img is not None:
+        m_ = int(facts['turn_margin_px'])                  # de marge van het rechtzetten weer weg (scan_cd_feiten.turn_margin)
+        img = np.ascontiguousarray(img[m_:img.shape[0] - m_, m_:img.shape[1] - m_])
+        img[img[:, :, 3] == 0, :3] = 255                   # doorzichtig = geen scan
+    if disc and fmt.startswith('cd') and isinstance(facts, dict) and facts.get('stack_ring') == 'kept' and img is not None:
+        img = widen_hole(img, float(dpi) / 25.4)           # pas hier: een ander gat verstoort de tekstherkenning en dus het waterpas zetten
+        if os.environ.get('SLEEVE_CD_STACK_RING', 'keep') == 'remove':
+            img = clear_ring(img, float(dpi) / 25.4)
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)

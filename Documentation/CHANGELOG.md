@@ -1,3 +1,45 @@
+# 0.5.69 — Queue, projects, stopping and Adjust Color
+
+The processing of scans is unchanged, except for "Remove stacking ring" (off by default).
+- **Remove stacking ring.** The clear plastic is now cut away up to the print, on every disc. A disc with print on that clear plastic keeps its ring.
+- **Queue and projects.** A task in the queue and a saved project keep their own release, format, packaging and year. Before, a CD could be processed as vinyl when another release was loaded in between.
+- **Stopping.** "Stop" no longer starts the parts that were still waiting.
+- **Adjust Color.** A label that was not really recognised in the photo no longer gives the color (a side turned white). All checked sides get the same color. A cover with too little color to compare gives a message instead of an unchanged copy.
+- **Sample images.** They are copied out of the app first, so the app itself stays unchanged.
+- **New Release** no longer keeps the folder of the previous release.
+- **Rename Files.** Separate labels keep their name (`…_sidea_label`) and their part.
+- **New Release** also resets the color sliders.
+- **Adjust Color** keeps showing the original when no new color was made.
+- **Smaller.** A project is listed once under Project, the image count at the bottom follows your changes. Opening a project uses the open window, "Clear" also clears the old message, and status messages and the check report are in English.
+
+# 0.5.68 — Release search on Discogs works again
+
+- **Release suggestions.** The search now sends the Discogs token from Settings. Discogs refused every search without it. Images are processed as before.
+
+# 0.5.67 — CD spindle hole, rims and levelling (vinyl unchanged)
+
+All in the CD files; vinyl uses the same files as before.
+- **Spindle hole.** The hole is found on its sharp wall instead of the shadow of the scanner lamp, so it sits in the centre of the disc. It is cut to 16 mm, which removes the dark edge of the wall.
+- **Outer rim.** No dark or light slivers along the edge of the disc.
+- **Levelling.** A label that is still 0.3 degrees or more off level after text recognition is corrected on its pixels. Maxi inserts on coloured paper are levelled on their print.
+
+# 0.5.66 — CD scans of the whole scanner glass (vinyl unchanged)
+
+All in the CD files; vinyl uses the same files as before.
+- **Whole-glass scans.** The card is found and measured on the scanner glass, and the shadow of the lid is left out.
+- **Maxi-singles.** The narrower part of the front keeps a straight edge. An opened card scanned on coloured paper gives the whole tracklist panel, with transparent notches. A folded inside scan is reported as doubt.
+- **Disc centred on its print.** When the clear rim or a shadow misleads the edge measurement, the edge of the print is used and the spindle hole is centred with it.
+- **Small and curved text.** A release number between printed lines, or artist and title in an arc, settles which way is up when nothing else did.
+
+# 0.5.65 — Discogs token without Keychain prompts
+
+- **No more password prompts.** The Discogs token is kept in `~/Library/Application Support/com.repriselabs.Sleeve/discogs-token`, readable only by you (permissions 600), instead of the Keychain. The app is signed ad hoc, so the Keychain asked again after every build and for every processing step. The token only reads Discogs.
+
+# 0.5.64 — Discogs token
+
+- **Discogs requires a token.** Since December 2026 the Discogs API answers HTTP 401 ("You must authenticate") without one, so the cover photo, barcode, packaging and tracklist could not be fetched. Sleeve › Settings… now has a field for a personal access token (Discogs › Settings › Developers); it is kept in the macOS Keychain and passed to the processing only for api.discogs.com. Without a valid token Sleeve says so ("Discogs requires a valid token. Check Sleeve Settings.").
+- Taken over from Codex's work (branch `codex-20261202`), only this part; nothing else from that branch.
+
 # 0.5.63 — CD details: level labels, stacking ring, maxi-single, super jewel (vinyl unchanged)
 
 All in the CD files; vinyl uses the same files as before.

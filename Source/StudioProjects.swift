@@ -71,6 +71,14 @@ struct WorkspaceSnapshot: Codable {
     var lightCorrection:Bool? = nil   // Sleeve Transparant
     var colourLightness:Double? = nil
     var colourVividness:Double? = nil
+    // Sleeve 0.5.69: de release hoort bij de taak of het project (een cd in de wachtrij werd als vinyl verwerkt)
+    var mediaFormat:String? = nil
+    var releaseYear:String? = nil
+    var packaging:String? = nil
+    var releaseInfo:ReleaseInfo? = nil
+    var releaseConfirmed:Bool? = nil
+    var releaseStatus:String? = nil
+    var emptySlots:[ScanSlot]? = nil
     var reviewComplete: Bool { !outputs.isEmpty && outputs.allSatisfy { reviews[$0.url.path]?.completed == true && reviews[$0.url.path]?.signature == fileFingerprint($0.url) && !$0.partial } }
 }
 struct StudioRun: Codable, Identifiable {
@@ -196,18 +204,32 @@ extension JSONEncoder {
         if busy,let session=editingSession{return session.workspace}
         var checked=reviews
         for item in outputs {checked[item.url.path]=review(for:item)}
-        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useStand:useStand,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness)
+        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useStand:useStand,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots)
     }
     func captureProject() -> StudioProject {StudioProject(id:projectID,title:titleForEdition,workspace:captureWorkspace(),runs:runs)}
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
         cancelReleaseAdvice(clear:true)
         restoringProject=true;defer{restoringProject=false}
+        let sameRelease = !snapshot.discogs.isEmpty && snapshot.discogs==discogs
+        let sameScans = inputs.map{$0.id}==snapshot.inputs.map{$0.id}
         mode=snapshot.mode;inputs=snapshot.inputs;outputs=snapshot.outputs.map{repairLegacyResultPart($0)};selectedID=snapshot.selectedID;showResults=snapshot.showResults
         discogs=snapshot.discogs;useNames=snapshot.useNames;useStand=snapshot.useStand;useColour=snapshot.useColour;variant=snapshot.variant
         referenceFromDiscogs=snapshot.referenceFromDiscogs;references=snapshot.references;referenceURL=snapshot.referenceURL;strength=snapshot.strength
         colourScope=snapshot.colourScope;colourBatch=snapshot.colourBatch;colourSelection=snapshot.colourSelection ?? Set((colourScope=="vinyl" ? colourCandidates : Array(colourCandidates.prefix(1))).map{$0.id});proposals=snapshot.proposals;outputFolder=snapshot.outputFolder;lastJobFolder=snapshot.lastJobFolder
         enlargeLabel=snapshot.enlargeLabel ?? false
         lightCorrection=snapshot.lightCorrection ?? false
+        if !sameScans {suggestStatus="";slotNotes=[:]}
+        emptySlots=snapshot.emptySlots ?? (sameScans ? emptySlots : [])
+        if let format=snapshot.mediaFormat {
+            mediaFormat=format;releaseYear=snapshot.releaseYear ?? "";packaging=snapshot.packaging ?? "auto"
+            releaseInfo=snapshot.releaseInfo;releaseConfirmed=snapshot.releaseConfirmed ?? false;releaseStatus=snapshot.releaseStatus ?? ""
+        } else if !sameRelease {
+            // bewaard vóór 0.5.69, zonder release: nooit die van het vorige werk overnemen, wel wat bij deze scans onthouden is
+            mediaFormat="auto";releaseYear="";packaging="auto";releaseInfo=nil;releaseConfirmed=false;releaseStatus=""
+            if let saved=rememberedRelease(),saved.discogs==discogs {
+                releaseYear=saved.year;packaging=saved.packaging;mediaFormat=saved.format;releaseInfo=saved.info;releaseConfirmed=true
+            }
+        }
         colourLightness=snapshot.colourLightness ?? 0;colourVividness=snapshot.colourVividness ?? 1
         reviews=snapshot.reviews;warnings=snapshot.warnings;logText=snapshot.logText;stateText=snapshot.stateText;compare=snapshot.compare;demo=snapshot.demo
         cancelled=false;errorMessage=nil;startedAt=nil;measuredProgress=nil;currentPart=nil;totalParts=nil;progressPhase=""
@@ -263,7 +285,7 @@ extension JSONEncoder {
             if missing>0 {errorMessage="\(missing) source files are no longer where they were saved. Results and settings are kept; add the sources again if you want to process them."}
         } catch {errorMessage="This project couldn't be opened: "+error.localizedDescription}
     }
-    func rememberProject(_ url:URL) {recentProjects.removeAll{$0==url};recentProjects.insert(url,at:0);recentProjects=Array(recentProjects.prefix(10));persistLibrary()}
+    func rememberProject(_ url:URL) {recentProjects.removeAll{$0.path==url.path};recentProjects.insert(url,at:0);recentProjects=Array(recentProjects.prefix(10));persistLibrary()}
     @discardableResult func persistLibrary() -> Bool {
         guard libraryWritable,let url=libraryURL else{return false}
         do {
@@ -342,10 +364,10 @@ extension JSONEncoder {
         do {
             let document=captureProject()
             try JSONEncoder.studio.encode(document).write(to:folder.appendingPathComponent(String(stem)+".json"),options:.atomic)
-            var lines=[titleForEdition,"EINDCONTROLE", "Approved by you: \(reviewCount) of \(outputs.count)", ""]
+            var lines=[titleForEdition,"FINAL CHECK", "Approved by you: \(reviewCount) of \(outputs.count)", ""]
             for item in outputs {
                 let r=review(for:item)
-                lines += [item.title,"File readable: \(r.audit?.readable == true ? "ja" : "not confirmed")","Round measured: \(r.audit?.round.map{$0 ? "ja" : "nee"} ?? "not measurable / not applicable")","Image / name / color approved by you: \(r.visualApproved) / \(r.nameApproved) / \(r.colourApproved)",r.audit?.message ?? "",r.notes,""]
+                lines += [item.title,"File readable: \(r.audit?.readable == true ? "yes" : "not confirmed")","Round measured: \(r.audit?.round.map{$0 ? "yes" : "no"} ?? "not measurable / not applicable")","Image / name / color approved by you: \(r.visualApproved) / \(r.nameApproved) / \(r.colourApproved)",r.audit?.message ?? "",r.notes,""]
             }
             try lines.joined(separator:"\n").write(to:folder.appendingPathComponent(String(stem)+".txt"),atomically:true,encoding:.utf8)
             stateText="Check report saved with the results"

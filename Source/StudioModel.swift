@@ -110,7 +110,7 @@ final class PipeReader: @unchecked Sendable {
     @Published var useNames = true
     // Sleeve 0.5.60: eigen naamsjabloon (onderdelen met _), bewaard tussen sessies; leeg of standaard = collectieschema
     static let defaultNameTemplate = "year_title_format_label_country_variant_part"
-    // cd: standaard blijft de stapelring (alleen het spilgat van 15 mm doorzichtig); aan = het hele doorzichtige midden weg (André 29 nov)
+    // cd: standaard blijft de stapelring (alleen het spilgat van 16 mm doorzichtig); aan = het hele doorzichtige midden weg (André 29 nov)
     @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}
     @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}
     @Published var useStand = true
@@ -238,9 +238,14 @@ final class PipeReader: @unchecked Sendable {
         }
     }
     init(libraryDirectory: URL? = nil) {
-        if let path=UserDefaults.standard.string(forKey:"outputFolder"),FileManager.default.fileExists(atPath:path){outputFolder=URL(fileURLWithPath:path)}
+        outputFolder=Self.chosenOutputFolder
         libraryURL=(libraryDirectory ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve")).appendingPathComponent("StudioLibrary.json")
         initializeLibrary()
+    }
+    /// De map die jij zelf als vaste opslagmap koos (als die er nog is); anders nil: dan naast de scans van de release.
+    static var chosenOutputFolder:URL? {
+        guard let path=UserDefaults.standard.string(forKey:"outputFolder"),FileManager.default.fileExists(atPath:path) else{return nil}
+        return URL(fileURLWithPath:path)
     }
     func changeMode(_ newMode: WorkMode) {
         guard !busy,newMode != mode else{return}
@@ -257,6 +262,8 @@ final class PipeReader: @unchecked Sendable {
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
+        strength=1;colourLightness=0;colourVividness=1   // de kleurschuifjes horen bij één plaat
+        outputFolder=Self.chosenOutputFolder   // niet de map van de vorige release
         mode = .scans   // een nieuwe release begint altijd bij Process Scans (bleef in Adjust Color hangen)
     }
     func pickImages() {
@@ -295,13 +302,14 @@ final class PipeReader: @unchecked Sendable {
         }
         showResults=false;selectedID=inputs.first?.id;proposals=[];demo=false
         if outputFolder==nil {outputFolder=files[0].deletingLastPathComponent()}
-        stateText="\(inputCount) source images · \(inputs.filter{$0.reference}.count) references"
+        countSources()
         if mode == .colour {resetColourSelection()}
         if mode == .scans {offerReleaseConfirmation()}
         scheduleReleaseAdvice()
     }
     func inferredPart(_ name:String)->String {
         let stem=URL(fileURLWithPath:name).deletingPathExtension().lastPathComponent.lowercased().replacingOccurrences(of:#"(?:_kleur(?:_\d+)?)+$"#,with:"",options:.regularExpression)
+        if let side=stem.range(of:#"_side[abcd]_label(?:_\d+)?$"#,options:.regularExpression) {return "label"+String(stem[side].dropFirst(5).prefix(1))}   // zo heet een los label bij het verwerken
         for part in partChoices.sorted(by:{$0.count>$1.count}) where stem.range(of:"_"+part+#"(?:_\d+)?$"#,options:.regularExpression) != nil{return part}
         return "unknown"
     }
@@ -320,12 +328,13 @@ final class PipeReader: @unchecked Sendable {
     }
     func updateReference(_ value:Bool) {
         guard !busy,let item=selectedInput,let i=inputs.firstIndex(where:{$0.id==item.id}) else{return}
-        inputs[i].reference=value;proposals=[];cancelReleaseAdvice(clear:true)
+        inputs[i].reference=value;proposals=[];cancelReleaseAdvice(clear:true);countSources()
     }
     func removeSelected() {
         guard !busy,let item=selectedInput else{return}
-        inputs.removeAll{$0.id==item.id};selectedID=inputs.first?.id;proposals=[];cancelReleaseAdvice(clear:true)
+        inputs.removeAll{$0.id==item.id};selectedID=inputs.first?.id;proposals=[];cancelReleaseAdvice(clear:true);countSources()
     }
+    func countSources() {stateText="\(inputCount) source images · \(inputs.filter{$0.reference}.count) references"}
     func chooseOutput() {
         let p=NSOpenPanel();p.title="Choose where new results may go";p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
         if p.runModal() == .OK,let url=p.url{outputFolder=url;UserDefaults.standard.set(url.path,forKey:"outputFolder")}
@@ -357,10 +366,17 @@ final class PipeReader: @unchecked Sendable {
     func loadDemo() {
         guard !busy,let resources=Bundle.main.resourceURL else{return}
         newEdition();mode = .colour
-        let image=resources.appendingPathComponent("Samples/Voorbeeld_sidea.png")
-        guard FileManager.default.fileExists(atPath:image.path) else{return}
+        // De kleurkopie komt naast het beeld: dus nooit in de app zelf werken (dat maakt de handtekening van Sleeve ongeldig).
+        let folder=(libraryURL?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("Samples")
+        let image=folder.appendingPathComponent("Voorbeeld_sidea.png"),photo=folder.appendingPathComponent("Oranje-referentie.png")
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for target in [image,photo] where !FileManager.default.fileExists(atPath:target.path) {
+                try FileManager.default.copyItem(at:resources.appendingPathComponent("Samples/"+target.lastPathComponent),to:target)
+            }
+        } catch {errorMessage="The sample images couldn't be prepared: "+error.localizedDescription;return}
         inputs=[MediaItem(url:image,part:"sidea")];selectedID=inputs[0].id
-        referenceURL=resources.appendingPathComponent("Samples/Oranje-referentie.png");referenceFromDiscogs=false;demo=true
+        referenceURL=photo;referenceFromDiscogs=false;demo=true
         if outputFolder==nil {outputFolder=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first}
         colourScope="vinyl";resetColourSelection()
         stateText="Sample images · nothing has been processed yet"
@@ -394,7 +410,7 @@ final class PipeReader: @unchecked Sendable {
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
             else if ["scan","namesApply","manualCrop"].contains(action) {outputs=[];showResults=false}
             let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
-            var env=ProcessInfo.processInfo.environment;env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LICHTKOLOM"]=resources.appendingPathComponent("Tools/scanner-lichtkolom.json").path}else{env.removeValue(forKey:"SLEEVE_LICHTKOLOM")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
+            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LICHTKOLOM"]=resources.appendingPathComponent("Tools/scanner-lichtkolom.json").path}else{env.removeValue(forKey:"SLEEVE_LICHTKOLOM")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
             let pipe=Pipe();p.standardOutput=pipe;p.standardError=pipe;let token=UUID();currentToken=token
             let lineReader=PipeReader{[weak self] event in
                 DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.receive(event)}
@@ -486,7 +502,7 @@ final class PipeReader: @unchecked Sendable {
             stateText="Stopped on an error";showLog=true
         }
         if status==0 && !warnings.isEmpty {stateText += " · \(warnings.count) notes in the log";showLog=true}
-        if ["scan","colour","namesApply","manualCrop"].contains(activeAction) && !outputs.isEmpty {showResults=true;selectedID=outputs.first?.id;if status==0 && receivedComplete && !cancelled && activeAction != "colour" && activeQueueID==nil && panel != .queue{showReview=true}}
+        if ["scan","namesApply","manualCrop"].contains(activeAction) && !outputs.isEmpty {showResults=true;selectedID=outputs.first?.id;if status==0 && receivedComplete && !cancelled && activeQueueID==nil && panel != .queue{showReview=true}}
         if activeAction=="colour",!activeColourOutputPaths.isEmpty {
             showResults=true;selectedID=outputs.first(where:{activeColourOutputPaths.contains($0.url.path)})?.id;compare=0
         }

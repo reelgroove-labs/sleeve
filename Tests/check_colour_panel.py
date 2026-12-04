@@ -11,6 +11,20 @@ assert np.allclose(gain, 1) and 'backlit' in note['label_exposure'], note
 gain, note = C.label_gain(np.array([.9, .9, .88], np.float32), C.linear(np.array([.8, .8, .78], np.float32)))
 assert 1 < gain.max() < C.BACKLIT_GAIN and 'label_exposure' not in note, (gain, note)
 
+# 1b. een 'herkend' label dat op één punt valt, is geen herkenning (Voorbeeld en Graduated Fool groen kant B, 4 dec 2026)
+samples = os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Samples')
+raw = Image.open(os.path.join(samples, 'Voorbeeld_sidea.png')).convert('RGBA'); oranje = os.path.join(samples, 'Oranje-referentie.png')
+with Image.open(oranje) as photo: assert C.photo_target(raw, photo) is None, 'vals herkend label geeft de kleur'
+assert C.shared_target([os.path.join(samples, 'Voorbeeld_sidea.png')], oranje) is None
+# 1c. één kleur voor alle kanten: de best herkende kant telt
+real = C.photo_target
+C.photo_target = lambda raw, reference: (np.array([50., 1, 2]), {'matches': 30 if raw.getpixel((5, 5))[0] else 60})
+t = tempfile.mkdtemp(); names = []
+for i, red in enumerate((200, 0)):
+    names.append(os.path.join(t, f'{i}.png')); Image.new('RGBA', (20, 20), (red, 0, 0, 255)).save(names[-1])
+assert C.shared_target(names, oranje)[1]['matches'] == 60 and C.shared_target(names[::-1], oranje)[1]['matches'] == 60
+C.photo_target = real
+
 # 2. uitgesneden plaat: wit label met zwarte rand, paarsig vinyl, transparant gat en buitenkant
 n = 800; yy, xx = np.mgrid[:n, :n]; r = np.hypot(xx - n / 2, yy - n / 2) / (n / 2)
 img = np.zeros((n, n, 4), np.uint8)

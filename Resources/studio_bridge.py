@@ -22,6 +22,7 @@ JOB_WARNINGS=[]
 child=None
 OCR_CHILDREN=set()
 EMIT_LOCK=threading.Lock()
+STOPPED=threading.Event()   # door jou gestopt: onderdelen die nog wachten, beginnen niet meer
 try:os.setpgid(0,0)
 except OSError:pass
 
@@ -52,6 +53,9 @@ def emit(event,**kwargs):
 
 def cancel(signum,frame):
  signal.signal(signal.SIGTERM,signal.SIG_IGN)
+ # Feit (4 dec 2026): SystemExit wacht op alle onderdelen in de rij; zonder dit begonnen die gewoon nog na 'Stop'.
+ STOPPED.set()
+ last=threading.Timer(10,os._exit,(130,));last.daemon=True;last.start()   # blijft er toch iets hangen: na 10 s echt klaar
  for process in [child,*list(OCR_CHILDREN)]:
   if process is not None and process.poll() is None:
    try:os.killpg(process.pid,signal.SIGTERM)
@@ -59,7 +63,9 @@ def cancel(signum,frame):
  if os.getpgrp()==os.getpid():
   try:os.killpg(os.getpgrp(),signal.SIGTERM)
   except ProcessLookupError:pass
- emit('error',message='Processing stopped by you. Files already made are kept.')
+ # het stopsignaal kan midden in emit() vallen: dan niet op het slot blijven wachten
+ if EMIT_LOCK.acquire(timeout=1):
+  EMIT_LOCK.release();emit('error',message='Processing stopped by you. Files already made are kept.')
  raise SystemExit(130)
 signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
 
@@ -190,14 +196,14 @@ def remember_layout(rows,layout):
  except (OSError,ValueError):
   emit('log',message='Layout not remembered (folder not writable).')
 
-def report_outputs(folder,mapping=None,partial=False,part=None):
+def report_outputs(folder,mapping=None,partial=False,part=None,parts=None):
  files=[];components={}
  try:components={r['name']:r for r in json.loads((folder/'Studio-onderdelen.json').read_text()).get('files',[]) if isinstance(r,dict) and 'name' in r}
  except (OSError,ValueError,TypeError):pass
  for p in sorted(folder.glob('*')):
   if p.is_file() and not p.name.startswith('.') and p.suffix.lower() in EXTS:
    match=re.search(r'_(side[abcd]|cd\d*|front|back|inside|insert|inlay|sticker)(?:_kleur)?(?:_\d+)?$',p.stem)
-   files.append({'path':str(p),'source':(mapping or {}).get(str(p),components.get(p.name,{}).get('source','')),'partial':partial,'part':part or (match[1] if match else components.get(p.name,{}).get('part','unknown'))})
+   files.append({'path':str(p),'source':(mapping or {}).get(str(p),components.get(p.name,{}).get('source','')),'partial':partial,'part':part or (parts or {}).get(p.name) or (match[1] if match else components.get(p.name,{}).get('part','unknown'))})
  emit('outputs',files=files)
  return files
 
@@ -299,6 +305,7 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
   import scan_window_detail
   detail=req.get('windowDetail') or scan_window_detail.remembered_detail(files)
   if detail:cmd+=['--window-detail',str(detail)]
+ if STOPPED.is_set():return {'part':part,'scans':files,'verdict':'FOUT','why':['stopped by you']}
  work.mkdir(parents=True,exist_ok=True)
  env=dict(os.environ)
  if req.get('labelExpandMM') == 1 and fmt=='vinyl' and part.startswith('side'):
@@ -308,6 +315,8 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
  if fmt=='vinyl':env.setdefault('SLEEVE_SEAM_DIAGNOSTICS_DIR',str((output/'Seam checks').resolve()))
  process=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,env=env)
  OCR_CHILDREN.add(process)
+ if STOPPED.is_set():                                       # gestopt terwijl dit onderdeel net begon
+  with contextlib.suppress(ProcessLookupError,PermissionError):os.killpg(process.pid,signal.SIGTERM)
  err_lines=[]
  def read_err():
   # stap voor stap laten zien wat er gebeurt (SLEEVE_STEP-regels van de route)
@@ -339,6 +348,9 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
   result.setdefault('why',[]).extend(f'{os.path.basename(f)} is not a scan: made by {d} (it puts scans together or marks them; it can carry a watermark)' for f,d in made)
   if result.get('verdict')=='GOED':result['verdict']='TWIJFEL'
  return result
+
+VERDICT_WORDS={'GOED':'good','TWIJFEL':'in doubt','FOUT':'not made'}
+def verdict_word(result):return VERDICT_WORDS.get(result.get('verdict'),str(result.get('verdict')))
 
 def feiten_file(result):
  return {'path':result.get('path',''),'source':(result.get('scans') or [''])[0],'partial':False,'part':result.get('part','unknown'),
@@ -409,7 +421,7 @@ def feiten_scan(req,rows,layout,work):
   futures={pool.submit(feiten_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):part for i,(part,files) in enumerate(jobs)}
   for future in CF.as_completed(futures):
    result=future.result();done+=1;results.append(result)
-   emit('status',message=f'{futures[future]}: {result.get("verdict")} ({done} of {len(jobs)})')
+   emit('status',message=f'{futures[future]}: {verdict_word(result)} ({done} of {len(jobs)})')
    if result.get('applied'):emit('log',message=f'{futures[future]}: {result["applied"]}')   # Sleeve Transparant: wat er toegepast is (o.a. lichtcorrectie) in het logboek
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
    if result.get('panels'):emit('outputs',files=[dict(feiten_file(result),path=q['path'],part=q['part']) for q in result['panels']])
@@ -586,7 +598,7 @@ def feiten_decide(req,work):
     for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
    except subprocess.TimeoutExpired:emit('warning',message=f'{part}: matching the colour to {other} took too long; kept as scanned.')
  if result.get('path'):emit('outputs',files=[dict(feiten_file(result),replace=True)])
- emit('complete',message=f'{part}: {result.get("verdict")}'+(f' ({result.get("applied")})' if result.get('applied') else ''))
+ emit('complete',message=f'{part}: {verdict_word(result)}'+(f' ({result.get("applied")})' if result.get('applied') else ''))
 
 
 def scan(req,rows,work):
@@ -604,7 +616,7 @@ def scan(req,rows,work):
   files=[feiten_file(result)];JOB_OUTPUTS[files[0]['path']]=files[0]
   emit('outputs',files=files)
   (output/'Studio-verwerking.json').write_text(json.dumps({'action':'scan','route':'feiten','format':release_format(req,[part]),'release_dpi':0.0,'inputs':rows,'outputs':files,'results':[result],'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
-  emit('complete',message=f'{part}: {result.get("verdict")}',path=str(output));return
+  emit('complete',message=f'{part}: {verdict_word(result)}',path=str(output));return
  layout=layout_from_groups(rows)
  # Sleeve Transparant: twee vakken 'front' waarvan één een losse scan met een volledig rechthoekig venster is: dat is de
  # detailscan van het venster (US white EYES), geen tweede voorkant. Die gaat als windowDetail naar de voorkant.
@@ -697,22 +709,31 @@ def colour(req,rows,work):
     probe=im.getchannel('A');probe.thumbnail((1400,1400))
     if CU.already_cut(probe) is None:raise ValueError('A selected image isn’t a cut-out record yet. Process the scans first.')
  output=colour_destination(rows[0]['path']);emit('destination',path=str(output))
- files=[colour_copy(row,ref,strength,scope,i,len(rows),lightness,vividness) for i,row in enumerate(rows)]
+ target=C.shared_target([row['path'] for row in rows],str(ref)) if scope=='vinyl' else None
+ files=[colour_copy(row,ref,strength,scope,i,len(rows),lightness,vividness,target) for i,row in enumerate(rows)]
  if not files:raise ValueError('No color suggestions were made. Choose a source image too.')
  colour_metadata(ref,strength,scope,rows,files,lightness=lightness,vividness=vividness)
  emit('complete',message=f"{len(files)} new color cop{'ies' if len(files)!=1 else 'y'} saved. See New Colors; the originals are kept.",path=str(output))
 
-def colour_copy(row,ref,strength,scope,i,total,lightness=0.,vividness=1.):
+def same_pixels(a,b):
+ from PIL import Image,ImageChops
+ with Image.open(a) as x,Image.open(b) as y:
+  return x.size==y.size and ImageChops.difference(x.convert('RGB'),y.convert('RGB')).getbbox() is None
+
+def colour_copy(row,ref,strength,scope,i,total,lightness=0.,vividness=1.,target=None):
  import scan_colour as C
  src=Path(row['path']);output=colour_destination(src);stem=re.sub(r'(?:_kleur(?:_\d+)?)+$','',src.stem)+'_kleur';dst=output/(stem+'.png');suffix=2
  while dst.exists():dst=output/(stem+'_'+str(suffix)+'.png');suffix+=1
  emit('status',message=f'New color for {i+1} of {total}: {src.name}')
  temporary=output/('.voorstel-'+uuid.uuid4().hex+'.png')
  if scope=='vinyl':
-  with contextlib.redirect_stdout(io.StringIO()) as captured:C.recolor(str(src),str(ref),str(temporary),strength,lightness=lightness,vividness=vividness,progress=lambda fraction,phase:emit('progress',fraction=fraction,index=i+1,total=total,phase=phase))
+  with contextlib.redirect_stdout(io.StringIO()) as captured:C.recolor(str(src),str(ref),str(temporary),strength,lightness=lightness,vividness=vividness,shared=target,progress=lambda fraction,phase:emit('progress',fraction=fraction,index=i+1,total=total,phase=phase))
   emit('log',message=captured.getvalue())
  else:
   run([TOOLS/'scan_discogs.py',src,ref,'--alleen-kleur','--uit',temporary])
+  if temporary.is_file() and same_pixels(src,temporary):
+   temporary.unlink()
+   raise ValueError('The color of this cover was not changed: there is too little color on it to compare with the photo. No copy was made; the original is kept.')
  os.replace(temporary,dst)
  file={'path':str(dst),'source':str(src),'part':row.get('part','unknown'),'partial':False}
  emit('outputs',files=[file])
@@ -741,7 +762,9 @@ def names_preview(req,rows):
   if row.get('reference'):continue
   p=Path(row['path']);part=row['part']
   if part not in PARTS:raise ValueError('First choose the part for each image before asking for file names.')
-  name=N.naam(url,part,req.get('variant',''))+p.suffix.lower()
+  # een los label heet bij het verwerken '…_sidea_label'; hernoemen geeft dezelfde naam
+  kant=re.fullmatch(r'label([abcd])',part)
+  name=(N.naam(url,'side'+kant[1],req.get('variant',''))+'_label' if kant else N.naam(url,part,req.get('variant','')))+p.suffix.lower()
   base=Path(name);i=2
   while name.casefold() in used:name=base.stem+'_'+str(i)+base.suffix;i+=1
   used.add(name.casefold());st=p.stat();proposals.append({'source':str(p),'newName':name,'part':part,'size':st.st_size,'mtime':st.st_mtime_ns})
@@ -769,7 +792,7 @@ def names_apply(req,rows):
  output=job_folder(req,'New Names');emit('destination',path=str(output));mapping={}
  for src,name in checked:
   dst=output/name;temporary=output/('.kopie-'+uuid.uuid4().hex+dst.suffix);independent_copy(src,temporary);os.replace(temporary,dst);mapping[str(dst)]=str(src)
- files=report_outputs(output,mapping)
+ files=report_outputs(output,mapping,parts={row['newName']:row['part'] for row in proposals if row.get('part') in PARTS})
  (output/'Naamwijzigingen.json').write_text(json.dumps(proposals,ensure_ascii=False,indent=2))
  emit('complete',message=f'{len(files)} copies saved with new names.',path=str(output))
 

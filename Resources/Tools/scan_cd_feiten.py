@@ -68,7 +68,11 @@ SHAPES['cd-cardsleeve'] = {'front': ('rect', (123, 131), (123, 131), True), 'bac
 # maxi-single (André 29 nov): de binnenkant van het voorkaartje is een vierkant met een smalle strook (Together Alone IT:
 # 128 x 121); een gewone insert (120 x 120) valt er ook in
 _INSERT = ('rect', (117, 136), (117, 124), False)
-SHAPES['cd-maxi'] = dict(SHAPES['cd'], insert=_INSERT)        # alleen als de gewone insert ±128 x 121 meet (scan_cd_route)
+SHAPES['cd-maxi'] = dict(SHAPES['cd'], insert=_INSERT)
+SHAPES['cd-maxi']['front'] = ('rect', (150, 172), (115, 126), False)      # voorkaartje met flapje (maxi-single)
+# de binnenkant van dat voorkaartje is dezelfde kaart: dezelfde maat als de voorkant (Hail, Everything: 157 x 121)
+SHAPES['cd-maxi-inside'] = dict(SHAPES['cd-maxi'], insert=SHAPES['cd-maxi']['front'])
+SHAPES['cd-frontfree'] = dict(SHAPES['cd'], front=('rect', (117, 128), (115, 128), False))   # vrije rechthoek: de papierrand zelf        # alleen als de gewone insert ±128 x 121 meet (scan_cd_route)
 SHAPES['cd-digisleeve'] = dict(SHAPES['cd-digipak'])          # karton zonder tray: zelfde maten als digipak
 for _fmt in [k for k in SHAPES if k.startswith('cd')]:
     SHAPES[_fmt].setdefault('booklet', ('rect', (115, 252), (112, 128), False))   # pagina 120 of spread 240 x 120
@@ -468,12 +472,13 @@ def swap_pixels(path, shape_full, crop, shape, result, disc, rect):
     return out
 
 
-def soft_disc(n, r):
+def soft_disc(n, r, cx=None, cy=None):
     """Een echte cirkel (straal r px, midden n/2) met een zachte rand van één pixel. cv2.circle tekent een
     grote cirkel als 72-hoek: tot 0,14 mm buiten de cirkel bij een lp (zichtbaar als knikjes, 14 nov)."""
-    out = np.empty((n, n), np.uint8); xx = (np.arange(n, dtype=np.float32) - n / 2) ** 2
+    cx = n / 2 if cx is None else cx; cy = n / 2 if cy is None else cy
+    out = np.empty((n, n), np.uint8); xx = (np.arange(n, dtype=np.float32) - cx) ** 2
     for y0 in range(0, n, 1024):
-        yy = (np.arange(y0, min(n, y0 + 1024), dtype=np.float32) - n / 2) ** 2
+        yy = (np.arange(y0, min(n, y0 + 1024), dtype=np.float32) - cy) ** 2
         d = np.sqrt(yy[:, None] + xx[None, :])
         out[y0:y0 + len(yy)] = (np.clip(r - d + 0.5, 0, 1) * 255 + .5).astype(np.uint8)
     return out
@@ -514,6 +519,33 @@ def flat_start(bgr, alpha, X, Y, r_outer, px_mm, n=144, reach_mm=5.0, max_mm=2.5
         return None
     d = float(np.median(found))
     return d if d <= max_mm else None
+
+
+def print_edge_circle(bgr, X, Y, r, px_mm):
+    """Cd: de cirkel waarop de lichte opdruk eindigt: (x, y, straal, deel van de richtingen op de cirkel) of None.
+    Per richting van binnen naar buiten de eerste blijvende val in helderheid; ringtekst valt weg in de tweede ronde."""
+    g = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), .05 * px_mm)
+    th = np.radians(np.arange(0, 360, 1.0)); r0, reach = r, 1.6
+    for k in range(4):
+        rad = np.arange(r0 - reach * px_mm, r0 + reach * px_mm, .5)
+        mx = (X + np.outer(np.cos(th), rad)).astype(np.float32); my = (Y + np.outer(np.sin(th), rad)).astype(np.float32)
+        p = cv2.remap(g, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        base = np.percentile(p[:, :len(rad) // 3], 80, axis=1)
+        if np.median(base) < 150:
+            return None                                    # donkere opdruk: geen verschil met de donkere rand
+        low = (p < base[:, None] - 40).astype(np.float32); n = max(3, int(.2 * px_mm / .5))
+        run = np.stack([np.convolve(v, np.ones(n), 'valid') for v in low]) >= n - .5
+        ok = run.any(1); e = rad[np.argmax(run, 1)]
+        if ok.mean() < .9:
+            return None
+        Q = np.c_[X + e * np.cos(th), Y + e * np.sin(th)][ok]; use = np.ones(len(Q), bool)
+        for _ in range(12):
+            s = np.linalg.lstsq(np.c_[2 * Q[use], np.ones(use.sum())], (Q[use] ** 2).sum(1), rcond=None)[0]
+            R = math.sqrt(s[2] + s[0] ** 2 + s[1] ** 2); d = np.abs(np.hypot(Q[:, 0] - s[0], Q[:, 1] - s[1]) - R)
+            use = d <= max(.08 * px_mm, 2.5 * np.median(d[use]))
+        X, Y, r0, reach = float(s[0]), float(s[1]), R, (.9 if k == 0 else .6)
+    share = float((d <= .2 * px_mm).sum() / len(th))
+    return (X, Y, r0, share) if share >= .85 and 114 <= 2 * r0 / px_mm <= 120.5 else None
 
 
 def find_hole(img, r, reach):
@@ -669,6 +701,21 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
             pts = np.array([edge(horizontal, pos, c0, c1, inward, True) for c0, c1 in zip(cuts[:-1], cuts[1:])], float)
             fit = np.polyfit(mids, pts, 1); resid = np.abs(pts - np.polyval(fit, mids))
             keep = resid <= max(2.0, np.median(resid) * 3)
+            if os.environ.get('SLEEVE_CARD_MM') and np.isfinite(pts).all():
+                # Feit (André 3 dec, maxi-flapje): de snede is recht, maar een flapje dat smaller is dan het hoofdpaneel
+                # ligt als een tweede, evenwijdige lijn 1-2 mm binnen de rand. Eén lijn door alle stukken staat dan scheef
+                # (Everything, Hail: ±0,5 graden). De rand is de lijn waar de meeste stukken op liggen (binnen 0,2 mm).
+                tol = max(1.0, 0.2 * reach / 3.0)        # reach = 3 mm
+                best = None
+                for p_ in range(len(pts)):
+                    for q_ in range(p_ + 1, len(pts)):
+                        b_ = (pts[q_] - pts[p_]) / (mids[q_] - mids[p_]); a_ = pts[p_] - b_ * mids[p_]
+                        inl = np.abs(pts - (a_ + b_ * mids)) <= tol
+                        sc = (int(inl.sum()), -float(np.abs(pts - (a_ + b_ * mids))[inl].sum()))
+                        if best is None or sc > best[0]:
+                            best = (sc, inl)
+                if best and best[0][0] >= 5:
+                    keep = best[1]
             if keep.sum() >= 5:
                 fit = np.polyfit(mids[keep], pts[keep], 1)
             # vertikale zijde: x = a + b*y ; horizontale zijde: y = a + b*x. Zelfde draairichting: b_h = -b_v
@@ -677,7 +724,204 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
     return (edge(False, L, T, B, +1), edge(True, T, L, R, +1), edge(False, R, T, B, -1), edge(True, B, L, R, -1))
 
 
-def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25):
+WALL_KEEP_MM = 0.05   # cd: zoveel binnen de gemeten gatwand snijden: de wand blijft staan, het witte deksel ernaast niet (0,12 gaf een licht randje op donker)
+WALL_SHARPER = 1.5    # cd: zoveel scherper dan de omgeving moet de cirkel van de gatwand zijn
+HOLE_WALL_SEEN = 0.6  # cd: zoveel van de omtrek moet als scherpe gatwand te zien zijn
+
+
+def hole_polar(img, cx, cy, r, px_mm, reach_mm, step_mm=.03, n=720):
+    """De omgeving van de gatwand uitgerold: (hoeken, stralen in px, scherpte). Scherp = de beschadigde of geslepen wand;
+    de schaduw van de scannerlamp in het gat en op de geronde ring is zacht en valt weg."""
+    L = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    th = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    q = np.arange(r - reach_mm * px_mm, r + reach_mm * px_mm, step_mm * px_mm)
+    u = cv2.remap(L, (cx + np.outer(np.cos(th), q)).astype(np.float32), (cy + np.outer(np.sin(th), q)).astype(np.float32),
+                  cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return th, q, np.abs(cv2.GaussianBlur(u, (0, 0), 1.2) - cv2.GaussianBlur(u, (0, 0), 5))
+
+
+def spindle_wall(img, cx, cy, r, px_mm, reach_mm=1.4):
+    """Cd: het midden van het spilgat op de scherpe gatwand. Feit (3 dec, 16 cd's): de lamp van de scanner legt onderin het
+    gat een zachte schaduw; wie die rand meet, vindt het gat 0,7 mm te hoog. Geeft (x, y, deel van de omtrek) of None."""
+    k = 24.0 / px_mm                                       # vaste schaal: 24 px/mm, zelfde uitkomst op 600 en 1200 dpi
+    s = int((r / px_mm + reach_mm + 2) * px_mm); x0, y0 = max(0, int(cx) - s), max(0, int(cy) - s)
+    v = cv2.resize(img[y0:int(cy) + s, x0:int(cx) + s, :3], None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    X, Y, R0 = (cx - x0) * k, (cy - y0) * k, r * k
+    th, q, hp = hole_polar(v, X, Y, R0, 24.0, reach_mm)
+    floor = 3 * float(np.median(hp)); P = []
+    for i in range(len(th)):
+        h = hp[i]; pk = [m for m in range(3, len(h) - 3) if h[m] > floor and h[m] == h[m - 3:m + 4].max()]
+        P += [(X + q[m] * math.cos(th[i]), Y + q[m] * math.sin(th[i]), i) for m in sorted(pk, key=lambda m: -h[m])[:4]]
+    if len(P) < 100:
+        return None
+    P = np.array(P); best = (0.0, X, Y)
+    for dx in np.arange(-1.2, 1.21, .1):
+        for dy in np.arange(-1.2, 1.21, .1):
+            if math.hypot(dx, dy) > 1.2:
+                continue
+            d = np.hypot(P[:, 0] - X - dx * 24, P[:, 1] - Y - dy * 24)
+            for R in np.arange(R0 - 1.2, R0 + 6.1, 1.2):
+                sh = len(np.unique(P[np.abs(d - R) < 1.44, 2])) / len(th)
+                if sh > best[0]:
+                    best = (sh, X + dx * 24, Y + dy * 24)
+    return x0 + best[1] / k, y0 + best[2] / k, best[0]
+
+
+def wall_circle(img, cx, cy, r, px_mm):
+    """Cd: de echte gatwand als cirkel: (x, y, straal) in px, of None als hij niet te zien is. Feit (4 dec, 16 cd's): de wand
+    ligt op 7,53-7,66 mm en hooguit 0,25 mm naast het midden van de schijf. Gezocht wordt de cirkel met rondom de meeste fijne
+    scherpte; op deze fijne schaal valt de zachte schaduw van de scannerlamp weg."""
+    k = 24.0 / px_mm; s = int((r / px_mm + 2) * px_mm); x0, y0 = max(0, int(cx) - s), max(0, int(cy) - s)
+    v = cv2.resize(img[y0:int(cy) + s, x0:int(cx) + s, :3], None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    L = cv2.cvtColor(v, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    H = np.minimum(np.abs(cv2.GaussianBlur(L, (0, 0), .5) - cv2.GaussianBlur(L, (0, 0), 1.2)), 20)
+    X, Y = (cx - x0) * k, (cy - y0) * k; th = np.linspace(0, 2 * math.pi, 720, endpoint=False); cs, sn = np.cos(th), np.sin(th)
+    bx, by, br = 0.0, 0.0, r / px_mm + .1; seen = 0.0
+    for step, reach, blur in ((.08, .4, 2.5), (.03, .08, 1.5), (.01, .03, 1.2)):
+        G = cv2.GaussianBlur(H, (0, 0), blur); g = np.arange(-reach, reach + 1e-6, step); best = (0.0, bx, by, br)
+        rs = br + (np.arange(-.25, .26, .04) if step > .05 else g); q = rs[:, None] * 24; all_w = []
+        for dx in bx + g:
+            for dy in by + g:
+                w = cv2.remap(G, (X + dx * 24 + q * cs).astype(np.float32), (Y + dy * 24 + q * sn).astype(np.float32), cv2.INTER_LINEAR).mean(1)
+                i = int(w.argmax()); all_w.append(w)
+                if w[i] > best[0]:
+                    best = (float(w[i]), dx, dy, rs[i])
+        if step > .05:
+            seen = best[0] / max(1e-6, float(np.median(all_w)))
+        _, bx, by, br = best
+    if seen < WALL_SHARPER or math.hypot(bx, by) > HOLE_CENTRE_MM:
+        return None
+    return cx + bx * px_mm, cy + by * px_mm, br * px_mm
+
+
+TURN_MARGIN_PX = 4
+
+
+def turn_margin(crop, m=TURN_MARGIN_PX):
+    """Cd: marge voor het rechtzetten (de route haalt hem er daarna weer af). De schijf raakt anders de beeldrand en bij het
+    draaien mengt zwart van buiten het beeld mee (Who's Your Momma: donkere randpixels op vier plekken). De doorzichtige
+    pixels vlak langs de schijf krijgen de kleur van de dichtstbijzijnde zichtbare pixel."""
+    out = cv2.copyMakeBorder(crop, m, m, m, m, cv2.BORDER_CONSTANT, value=(255, 255, 255, 0))
+    clear = (out[:, :, 3] < 250).astype(np.uint8)
+    d, lab = cv2.distanceTransformWithLabels(clear, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    near = np.zeros(int(lab.max()) + 1, np.int64); src = np.flatnonzero(clear.ravel() == 0)
+    near[lab.ravel()[src]] = src
+    ys, xs = np.nonzero((out[:, :, 3] == 0) & (d <= 2 * m))
+    k = near[lab[ys, xs]]
+    out[ys, xs, :3] = out[k // out.shape[1], k % out.shape[1], :3]
+    return out
+
+
+def rim_shrink(crop, px_mm, max_mm=0.8, n=144, sub=15):
+    """Cd: de doorzichtige rand van de schijf hoort niet bij het bedrukte vlak, ook niet als smal donker of licht strookje aan
+    één kant (Girl, Graduated Fool: 0,2 mm, alleen links). Per richting van 2,5 graad hoe diep vanaf de snede de kleur
+    afwijkt van het vlak 0,7-1,4 mm binnen de snede (tot halverwege de sprong). Een strookje loopt over minstens 10 graden;
+    drukwerk dat tot de rand loopt heeft binnen dezelfde kleur. Geeft hoeveel mm de snede kleiner moet (0.0 = niets)."""
+    h = min(crop.shape[:2]); c = (h - 1) / 2; st = .02
+    L = cv2.cvtColor(crop[:, :, :3], cv2.COLOR_BGR2LAB).astype(np.float32); A = crop[:, :, 3].astype(np.float32)
+    th = np.radians(np.arange(n * sub) * 360 / (n * sub)); q = np.arange(h / 2 - 3.2 * px_mm, h / 2 + 1, st * px_mm)
+    X = (c + np.outer(np.cos(th), q)).astype(np.float32); Y = (c + np.outer(np.sin(th), q)).astype(np.float32)
+    u = cv2.remap(L, X, Y, cv2.INTER_LINEAR); e = int(np.median((cv2.remap(A, X, Y, cv2.INTER_LINEAR) > 250).sum(1))) - 2
+    u = np.median(u.reshape(n, sub, len(q), 3), 1); a, b = e - int(1.4 / st), e - int(.7 / st)
+    ref = np.median(u[:, a:b], 1); noise = np.median(np.abs(u[:, a:b] - ref[:, None]).sum(2), 1)
+    D = np.linalg.norm(u - ref[:, None], axis=2); lim = np.maximum(8, 4 * noise); d = np.zeros(n); m_max = int(max_mm / st)
+    for k in range(n):
+        v = D[k, e - m_max:e][::-1]                        # vanaf de snede naar binnen
+        if v[0] > lim[k]:
+            low = np.nonzero(v < max(lim[k], .5 * v[:int(.3 / st)].max()))[0]
+            low = low[low > int(np.argmax(v[:int(.3 / st)]))]
+            d[k] = low[0] * st if len(low) else 0.0
+    p = np.r_[d[-3:], d, d[:3]]; s = max(float(np.median(p[k:k + 7])) for k in range(n))
+    return round(s + .08, 2) if s > .03 else 0.0
+
+
+def lid_outline(full, L, T, R, B, px_mm, out_mm=3.0, in_mm=4.0, min_mm=0.25):
+    """Cd, scan van de hele glasplaat (André 3 dec, maxi-flapje): per lijn langs elke zijde vanuit de klep naar binnen lopen;
+    de eerste rand is de snede van het papier. De klep heeft geen randen, dus wat ervoor ligt is klep, ook wit op wit.
+    Een flapje dat smaller is dan het hoofdpaneel en de V-inkeping bij de vouw liggen zo binnen het rechte kader.
+    Geeft per zijde (t, r, b, l) een array: px (lage resolutie) die vanaf de kaderrand klep zijn, 0 waar het papier
+    tot aan het kader loopt."""
+    # zelfde vervaging in mm op elke resolutie (0,8 px bij 300 dpi): op 600 dpi geeft het raster anders valse 'snedes'
+    g = cv2.GaussianBlur(cv2.cvtColor(full[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 0.8 * max(1.0, px_mm / 11.811))
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3); gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+    H, W = g.shape
+    o, i = int(out_mm * px_mm), int(in_mm * px_mm)
+    L, T, R, B = int(round(L)), int(round(T)), int(round(R)), int(round(B))
+    if L - o < 0 or T - o < 0 or R + o >= W or B + o >= H:
+        return None                                       # geen klep rondom gemeten: niets te zeggen
+    ref_n, lo = int(1.5 * px_mm), int(min_mm * px_mm)
+    pad = max(1, int(round(0.2 * px_mm)))                 # de snede zelf (donker randje) hoort er ook niet bij
+    def walk(prof, grad):                                 # prof: grijs vanaf de klep naar binnen (grad niet meer gebruikt)
+        # feit: de klep is egaal. De eerste plek die blijvend (3 px) van de klep afwijkt is papier: lichter, donkerder of
+        # de schaduwlijn van de snede. Langs een flapje loopt de klep geleidelijk over in het papier (Hail: 247 naar 254
+        # over 1 mm, geen harde rand), daarom een afwijking van de klepwaarde en geen sterke helling.
+        ref = prof[:ref_n]; lid_v = float(np.median(ref)); tol = max(3.0, 3 * float(np.std(ref)))
+        off = np.abs(prof - lid_v) > tol
+        run3 = off[:-2] & off[1:-1] & off[2:]
+        hit = np.nonzero(run3[ref_n:])[0]
+        if not hit.size:
+            return 0                                      # geen papier binnen in_mm: niets weghalen
+        h0 = int(hit[0]) + ref_n
+        if prof[h0] < lid_v:
+            # donker: de schaduw van de snede ligt nog op de klep. Het papier begint na de donkerste plek, als het daarna
+            # binnen 1,5 mm weer duidelijk lichter wordt (Everything-flapje: klep 250, schaduwlijn 206, papier 245)
+            w_ = prof[h0:h0 + int(1.5 * px_mm)]
+            j_ = int(np.argmin(w_))
+            if w_.size and (w_[j_:] > w_[j_] + 10).any():
+                h0 += j_ + 1
+            else:
+                # donker papier: een zachte schaduw (geleidelijk, 251 naar 216 over 1,5 mm) ligt op de klep; de snede is de
+                # steilste val daarna (Everything-voorkant, flapje met zwarte druk: 216 > 121 > 78 > 21)
+                w2_ = prof[h0:h0 + int(2.0 * px_mm)]
+                d_ = np.diff(w2_[:int(np.argmin(w2_)) + 1]) if w2_.size else w2_
+                if d_.size:
+                    h0 += int(np.argmin(d_))
+        else:
+            # licht: de klep loopt in een helling op naar de snede (Everything-binnenkant, flapje: klep 247, helling tot 254,
+            # papier 251; op het hoofdpaneel legt de glasmeting het kader ook na die helling). Het papier begint waar de
+            # helling haar top bereikt; op wit papier zonder top (Hail: 247 naar 254, papier 254) is dat het begin van 254.
+            w_ = prof[h0:h0 + int(1.5 * px_mm)]
+            if w_.size:
+                h0 += int(np.argmax(w_ >= float(w_.max()) - 1))
+                # donkere druk direct na de top: de overgang (253 > 244 > 225 > 192 > 148 > 105, Everything-voorkant) is nog
+                # de snede; het papier begint na de steilste val
+                top_ = float(w_.max())
+                f0_ = prof[h0:h0 + int(1.0 * px_mm)] < top_ - 3          # einde van de top (glans kan breed zijn)
+                if f0_.any():
+                    s_ = h0 + max(0, int(np.argmax(f0_)) - 1)
+                    w3_ = prof[s_:s_ + int(0.5 * px_mm) + 2]
+                    if w3_.size > 1 and float(w3_.min()) < top_ - 30:
+                        h0 = s_ + int(np.argmin(np.diff(w3_))) + 1
+        k = h0 - o
+        return k + pad if k >= lo else 0
+    out = {}
+    out['t'] = np.array([walk(g[T - o:T + i, x], gy[T - o:T + i, x]) for x in range(L, R)])
+    out['b'] = np.array([walk(g[B + o:B - i:-1, x], -gy[B + o:B - i:-1, x]) for x in range(L, R)])
+    out['l'] = np.array([walk(g[y, L - o:L + i], gx[y, L - o:L + i]) for y in range(T, B)])
+    out['r'] = np.array([walk(g[y, R + o:R - i:-1], -gx[y, R + o:R - i:-1]) for y in range(T, B)])
+    m = max(3, int(1.0 * px_mm) | 1); c_ = max(3, int(3.0 * px_mm) | 1)
+    for k in out:
+        v = out[k].astype(np.float32)
+        if not v.size:
+            continue
+        # een losse lijn telt niet: mediaan over 1 mm. Een snede loopt door: gaten tot 3 mm langs de zijde dichten
+        # (sluiten: eerst groeien, dan krimpen). Waar dit mag (flapje, hoeken) beperkt de aanroeper tot het formaat.
+        v = np.array([np.median(v[max(0, j - m // 2):j + m // 2 + 1]) for j in range(len(v))], np.float32).reshape(1, -1)
+        v = cv2.erode(cv2.dilate(v, np.ones((1, c_), np.float32)), np.ones((1, c_), np.float32)).reshape(-1)
+        # een stuk korter dan 3 mm is geen snede van een flapje of hoek
+        pos_ = np.concatenate([[False], v > 0, [False]]).astype(np.int8)
+        for s0, e0 in zip(np.nonzero(np.diff(pos_) == 1)[0], np.nonzero(np.diff(pos_) == -1)[0]):
+            if e0 - s0 < 3.0 * px_mm:
+                v[s0:e0] = 0
+        # op een schuine snede (V-inkeping) is de marge loodrecht op de zijde smaller: de diepte langs de zijde 0,15 mm
+        # verbreden (een recht stuk verandert niet; Everything-binnenkant: grijs schaduwlijntje langs de schuine kant)
+        d_ = max(1, int(round(0.15 * px_mm)))
+        v = cv2.dilate(v.reshape(1, -1), np.ones((1, 2 * d_ + 1), np.float32)).reshape(-1)
+        out[k] = v
+    return out
+
+
+def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25, max_mm=None):
     """Cd-kopie (André 29 nov): stukken scannerdeksel die vanuit een hoek de uitgesneden kaart in steken (uitsparing aan het
     eind van een flapje, hoeken van de kruisvorm) horen niet bij de kaart. Geeft een masker (True = doorzichtig maken).
     Alleen delen in de kleur van de deksel die een hoek raken, minstens 1 x 1 mm en hooguit max_frac van de breedte en
@@ -695,6 +939,8 @@ def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25):
     k_ = max(3, int(round(px_mm)) | 1)                   # smalle randstrookjes (<1 mm) verbinden geen uitsparingen meer
     like = cv2.morphologyEx(like, cv2.MORPH_OPEN, np.ones((k_, k_), np.uint8))
     bw, bh = int(max_frac * w), int(max_frac * h)
+    if max_mm:                                           # zonder flapje of kruisvorm: alleen een afgeronde hoek (André 2 dec, Feet UK-kader)
+        bw, bh = min(bw, int(max_mm * px_mm)), min(bh, int(max_mm * px_mm))
     for ys, xs in ((slice(0, bh), slice(0, bw)), (slice(0, bh), slice(w - bw, w)),
                    (slice(h - bh, h), slice(0, bw)), (slice(h - bh, h), slice(w - bw, w))):
         box = like[ys, xs]
@@ -711,10 +957,38 @@ def corner_notches(crop, lid_lab, px_mm, de=14.0, max_frac=.25):
     if out.any():
         # de snijrand/schaduw rond een uitsparing (lichtgrijs, kleurloos, hooguit 0,4 mm) hoort er ook niet bij
         r_ = max(1, int(round(.4 * px_mm)))
-        grown = cv2.dilate(out.astype(np.uint8), np.ones((2 * r_ + 1, 2 * r_ + 1), np.uint8)) > 0
         greyish = (lab[:, :, 0] >= lid_[0] - 70) & (np.abs(lab[:, :, 1] - 128) < 10) & (np.abs(lab[:, :, 2] - 128) < 10)
-        out |= grown & greyish
+        # Feit (André 2 dec, Together Alone IT-insert): op donker karton is een lichte kleurloze strook langs de uitsparing de
+        # snijrand van het karton (de witte kern, schuin belicht tot ±1,7 mm), geen drukwerk: dan tot 2 mm. Op licht karton 0,4 mm.
+        o8 = out.astype(np.uint8)
+        near_ = (cv2.dilate(o8, np.ones((int(2.5 * px_mm) * 2 + 1,) * 2, np.uint8)) > 0) & \
+                ~(cv2.dilate(o8, np.ones((int(1.5 * px_mm) * 2 + 1,) * 2, np.uint8)) > 0)
+        if near_.any() and float(np.median(lab[:, :, 0][near_])) < lid_[0] - 70:
+            r_ = max(r_, int(round(2.0 * px_mm)))
+            card_L = float(np.median(lab[:, :, 0][near_]))       # alles wat duidelijk lichter dan het karton en kleurloos is
+            greyish = greyish | ((lab[:, :, 0] >= card_L + 45) & (np.abs(lab[:, :, 1] - 128) < 14) & (np.abs(lab[:, :, 2] - 128) < 14))
+        # stap voor stap groeien, alleen door lichte kleurloze pixels (verbonden met de uitsparing)
+        step_ = np.ones((3, 3), np.uint8)
+        for _ in range(r_):
+            nxt = (cv2.dilate(o8, step_) > 0) & greyish
+            if not (nxt & ~(o8 > 0)).any():
+                break
+            o8 = (nxt | (o8 > 0)).astype(np.uint8)
+        out = o8 > 0
     return out
+
+
+MISSING = {}      # cd-kopie: het laatst gemeten ongescande stuk (masker op de lage resolutie), voor gap_in_notch
+
+
+def gap_in_notch(gap, notch, px_mm):
+    """Feit (cd-kopie, André 2 dec): een ongescand stuk dat in een gemeten hoekuitsparing (deksel) ligt, is de uitsparing
+    die buiten de scan doorloopt, geen ontbrekend karton (Together Alone IT: flapje). Wat buiten de uitsparing overblijft
+    telt met dezelfde drempel als missing_part: minder dan 1 mm2 is niets."""
+    if gap is None or not gap.any() or notch is None or not notch.any():
+        return False
+    g = cv2.resize(gap.astype(np.uint8), (notch.shape[1], notch.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+    return float((g & ~notch).sum()) / px_mm ** 2 < 1.0
 
 
 NOTCH_MM = None   # (breed, hoog) mm: hoekuitsparingen van de kruisvorm (super jewel back/inlay), gezet in main()
@@ -736,6 +1010,8 @@ def missing_part(result, covered, px_mm):
     h, w = gap.shape; ys, xs = np.nonzero(gap)
     where = ('top' if ys.mean() < h / 3 else 'bottom' if ys.mean() > 2 * h / 3 else 'middle') + '-' + \
             ('left' if xs.mean() < w / 3 else 'right' if xs.mean() > 2 * w / 3 else 'centre')
+    MISSING['gap'] = gap; MISSING['why'] = f'not scanned: {area:.0f} mm2 ({gap.mean():.1%}) at {where} (before turning upright)'
+    MISSING['verdict'] = result.get('verdict')
     result['verdict'] = 'FOUT'                             # Sleeve Transparant: een stuk ontbreekt = opnieuw scannen (André)
     result.setdefault('why', []).append(f'not scanned: {area:.0f} mm2 ({gap.mean():.1%}) at {where} (before turning upright)')
     result['message'] = (f'Sleeve can do no more than this: {area:.0f} mm2 at {where} is not on any scan. '
@@ -757,6 +1033,8 @@ PAPER_EDGE_WARNING = 20.0        # papier langs de snede: pas vanaf 20 niveaus d
 # papier zijn op ware grootte nauwelijks te zien (gebruiker: verwaarloosbaar); een echte strook mat 40. Daaronder alleen noteren.
 PAPER_EDGE_NOTE = 6.0
 CD_EDGE_TOL = 6.0       # afwijking (Lab, OpenCV-schaal 0-255) waarboven een randstuk telt
+DARK_PAPER_L = 80.0   # papier donkerder dan dit (Lab L, OpenCV-schaal 0-255) is zwart papier: een nog donkerdere rand is papier
+                      # (alleen waar de papierrand op het glas gemeten is; uitgesneden scans van run 1 houden de oude regel)
 FAR_FROM_LID = 60.0   # Lab-afstand papier-klep waarboven per stuk van een zijde bijgesneden mag worden (witte klep)
 
 
@@ -1077,7 +1355,7 @@ def trim_dark_edge_lines(img, px_mm):
     return img[t:h - bt, l:w - r], (t, r, bt, l)
 
 
-def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False):
+def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False, paper_known=False):
     """Feit: wat langs de rand de kleur van de klep heeft (gemeten vlak buiten het onderdeel
     in dezelfde scan), of de schaduw ervan (donkerder en kleurlozer dan het drukwerk), is
     klep en geen drukwerk. Per zijde de buitenste rijen weghalen zolang ze dichter bij de
@@ -1095,7 +1373,7 @@ def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False):
             r = rows[k]
             to_paper = np.linalg.norm(r - paper)
             to_lid = np.linalg.norm(r - lid_lab) if lid_lab is not None else 1e9   # klep onbekend: alleen de schaduw telt
-            shadow = shadow_ok and r[0] < paper[0] - 10 and np.hypot(r[1] - 128, r[2] - 128) < np.hypot(paper[1] - 128, paper[2] - 128)
+            shadow = shadow_ok and not (paper_known and paper[0] < DARK_PAPER_L) and r[0] < paper[0] - 10 and np.hypot(r[1] - 128, r[2] - 128) < np.hypot(paper[1] - 128, paper[2] - 128)
             # een mengsel van klep en papier (de rand loopt over in de klep): ligt op de lijn papier-klep
             d = (lid_lab - paper) if lid_lab is not None else np.zeros(3, np.float32); nd = float(d @ d)
             tt = float((r - paper) @ d) / nd if nd > 1 else 0.0
@@ -1133,23 +1411,36 @@ def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False):
         # weggesneden. Een breed wit kader wijkt niet af van wat er vlak naast ligt (het blijft aan het eind van de rand gelijk) en blijft staan.
         views = {'t': lab, 'b': lab[::-1], 'l': lab.transpose(1, 0, 2), 'r': lab.transpose(1, 0, 2)[::-1]}
         kmax = max(2, int(CD_EDGE_MAX_MM * px_mm)); seg = max(3, int(CD_EDGE_SEG_MM * px_mm)); padc = max(1, int(CD_EDGE_PAD_MM * px_mm))
-        def plateau_k(rows, tol=CD_EDGE_TOL):
+        def plateau_k(rows, tol=CD_EDGE_TOL, dark=False):
             if len(rows) < kmax + seg + 1:
                 return 0
             ref = np.median(rows[kmax:kmax + seg], 0)               # het papier vlak na het smalle randstuk
             d = np.linalg.norm(rows[:kmax] - ref, axis=1)
+            if paper_known and dark and ref[0] < DARK_PAPER_L:
+                return 0                                    # een donkere randlijn op zwart papier is niet van het papier te scheiden
+            if paper_known and ref[0] < DARK_PAPER_L:
+                # feit: zwart papier. De schaduw van de rand valt op de witte klep en is nooit zwarter dan het papier;
+                # een rand die nog donkerder is dan het papier is het papier zelf (Who's Your Momma back: 1 mm, de
+                # letters van de rugtekst liepen erin). Alleen wat lichter is dan het papier telt.
+                d = np.where(rows[:kmax, 0] > ref[0] + CD_EDGE_TOL, d, 0.0)
+            if dark:
+                # alleen een lijn die donkerder is dan het papier; lichte plekjes op de snede (beschadigde vezels, Feet NL
+                # onderrand) zijn karton en geen randlijn (André 2 dec)
+                d = np.where(rows[:kmax, 0] < ref[0] - CD_EDGE_TOL, d, 0.0)
             bad = np.where(d > tol)[0]
             return int(bad.max()) + 1 + padc if bad.size else 0
         win = max(20, int(CD_EDGE_WIN_MM * px_mm))
-        def edge_k(view, tol=CD_EDGE_TOL):
+        def edge_k(view, tol=CD_EDGE_TOL, dark=False):
             v = view[:kmax + seg + 2]                       # alleen de rijen vanaf de rand die ertoe doen
-            k = plateau_k(v.mean(1), tol)
+            if paper_known and dark and len(v) > kmax and float(np.median(v[kmax:kmax + seg, :, 0])) < DARK_PAPER_L:
+                return 0                                    # zijde van zwart papier: witte letters vlak bij de rand maken van de zwarte marge geen randlijn
+            k = plateau_k(v.mean(1), tol, dark)
             # schuivende stukjes van CD_EDGE_WIN_MM langs de zijde (halve overlap): een lijntje dat maar over de laatste paar mm bij
             # een hoek loopt valt weg in de mediaan van een groter stuk (Pretending back en Together Alone front, bovenrand bij de hoek)
             for c0 in range(0, max(1, v.shape[1] - win // 2), max(1, win // 2)):
                 part = v[:, c0:c0 + win]
                 if part.shape[1] >= win // 2:
-                    k = max(k, plateau_k(part.mean(1), tol))
+                    k = max(k, plateau_k(part.mean(1), tol, dark))
             return k
         t, bt, l, r = max(t, edge_k(views['t'])), max(bt, edge_k(views['b'])), max(l, edge_k(views['l'])), max(r, edge_k(views['r']))
         # Ligt de rand van het kaartje aan één kant schuin ten opzichte van de snede (een paar tienden mm over de lengte), dan komt na de eerste
@@ -1159,7 +1450,7 @@ def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False):
         for _ in range(2):
             lc = lab[t:lab.shape[0] - bt, l:lab.shape[1] - r]
             vc = {'t': lc, 'b': lc[::-1], 'l': lc.transpose(1, 0, 2), 'r': lc.transpose(1, 0, 2)[::-1]}
-            ek = {k_: edge_k(v_, CD_EDGE_STRONG) for k_, v_ in vc.items()}      # alleen een echte donkere lijn, geen klein verschil meer
+            ek = {k_: edge_k(v_, CD_EDGE_STRONG, dark=True) for k_, v_ in vc.items()}      # alleen een echte donkere lijn, geen klein verschil meer
             if not any(ek.values()):
                 break
             t, bt, l, r = t + ek['t'], bt + ek['b'], l + ek['l'], r + ek['r']
@@ -1237,7 +1528,25 @@ def main():
             sizes = [(S, S) for S in xs_]
         else:                                              # rechthoek: beide standen
             sizes = [(x, y) for x in xs_[::2] for y in ys_[::2]] + [(y, x) for x in xs_[::2] for y in ys_[::2]]
+        # feit (scan van de hele glasplaat, scan_cd_route): de maat van het papier dat op het glas ligt is gemeten.
+        # Past die maat op dit onderdeel, dan ligt de rand daar: alleen rond die maat zoeken (de meting op de
+        # miniatuur valt eerder iets ruim uit dan krap). Een kader drukwerk binnen het papier telt dan niet.
+        card = os.environ.get('SLEEVE_CARD_MM', '')
+        if card:
+            cl, cs = (float(v) for v in card.split(','))
+            cap = 131 if (fmt.startswith('cd') and square) else 0    # cd: elk vierkant kaartje (boekje 117-123, kaartje/hoesje tot 131)
+            fits = lambda L, S: wlo - 2 <= L <= max(whi, cap) + 2 and hlo - 2 <= S <= max(hhi, cap) + 2
+            if fits(cl, cs) or fits(cs, cl):
+                lo_ = lambda v: int(round((v - 1) * WORK_PX_MM)); hi_ = lambda v: int(round((v + 1) * WORK_PX_MM)) + 1
+                if square:
+                    sizes = [(S, S) for S in range(lo_(cs), hi_(cl))]
+                else:
+                    xl, xs2 = range(lo_(cl), hi_(cl)), range(lo_(cs), hi_(cs))
+                    sizes = [(x, y) for x in xl for y in xs2] + [(y, x) for x in xl for y in xs2]
+                card_note = [round(cl, 1), round(cs, 1)]
     result = {'part': a.part, 'shape': shape}
+    if 'card_note' in locals():
+        result['card_on_glass_mm'] = card_note
     if shape == 'disc':
         (score, cx, cy, r, scanned), sectors = find_disc(small, sa, border, lo, hi)
         seen = [x for x in sectors if x is not None]
@@ -1283,6 +1592,9 @@ def main():
         landscape = S0x >= S0y
         xr = ((wlo, whi) if landscape or square else (hlo, hhi)); yr = ((hlo, hhi) if landscape or square else (wlo, whi))
         xr = (xr[0] * WORK_PX_MM, xr[1] * WORK_PX_MM); yr = (yr[0] * WORK_PX_MM, yr[1] * WORK_PX_MM)
+        if 'card_note' in locals():                    # papier op het glas gemeten: elke zijde blijft bij die maat
+            cx_, cy_ = (max(card_note), min(card_note)) if S0x >= S0y else (min(card_note), max(card_note))
+            xr = ((cx_ - 1) * WORK_PX_MM, (cx_ + 1) * WORK_PX_MM); yr = ((cy_ - 1) * WORK_PX_MM, (cy_ + 1) * WORK_PX_MM)
         c = (eh.shape[1] / 2, eh.shape[0] / 2)
         R = cv2.getRotationMatrix2D(c, ang, 1.0)
         rot = lambda m: cv2.warpAffine(m.astype(np.uint8), R, (m.shape[1], m.shape[0]), flags=cv2.INTER_NEAREST) > 0
@@ -1358,6 +1670,17 @@ def main():
                                 X, Y, rr = ncx, ncy, nr - CD_PRINT_PAD_MM * px_mm
                                 result['print_edge_followed_mm'] = round(float(np.median(ext)), 2)
                                 off = []                                    # de snede volgt nu het drukwerk: de richtingen die van de eerste cirkel afweken zijn opgelost
+                meas_ = sum(d is not None for d in dev)
+                if meas_ and len(off) > (1 - ON_CIRCLE) * meas_ and not a.cut_circle:
+                    # Feit: de buitenrand is niet rond te meten (doorzichtige rand en schaduw op de klep, Who's Your Momma: het midden
+                    # lag 0,56 mm ernaast). De lichte opdruk eindigt wel rondom op één cirkel; die telt dan.
+                    pe_ = print_edge_circle(bgr, X, Y, rr, px_mm)
+                    if pe_:
+                        print(f'cd print edge instead of the outer edge: centre moved {math.hypot(pe_[0] - X, pe_[1] - Y) / px_mm:.2f} mm, '
+                              f'diameter {2 * pe_[2] / px_mm:.2f} mm, {pe_[3] * 100:.0f}% of the directions on that circle')
+                        X, Y, rr = pe_[0], pe_[1], pe_[2] - RIM_CUT_MM * px_mm
+                        result['print_edge_circle_mm'] = round(2 * pe_[2] / px_mm, 2)
+                        off = []
             if not fmt.startswith('cd'):
                 # de rand loopt soms verder door dan de eerste sprong: kleur van de achtergrond in de rand,
                 # of een geleidelijk verloop van schaduw of glans naar het vlakke vinyl
@@ -1464,11 +1787,24 @@ def main():
             # cd-kopie (André 29 nov): een cd is concentrisch. Ligt een duidelijk gemeten gatrand meer dan 0,5 mm naast het
             # midden van de buitenrand, dan was de buitenrand slecht gemeten (Together Alone IT: 25-55 graden 1,4 mm naar
             # binnen): het gat geldt. De schijf opnieuw uitsnijden rond het gat, zelfde maat; de afwijkende randstukken tellen niet.
-            off_h = math.hypot(hx - n / 2, hy - n / 2)      # het spilgat zelf (15 mm), niet de bredere naafrand
-            if fmt.startswith('cd') and real_edge and hcov >= SEEN and off_h > 0.5 * px_mm and not a.cut_circle:
-                X0_, Y0_ = X, Y
-                X, Y = X + (hx - n / 2), Y + (hy - n / 2)
-                off_c = off_h
+            # Het gat is de scherpe gatwand (3 dec): de schaduw in het gat trok de meting 0,7 mm omhoog, en dan schoof de snede
+            # mee (Girl, Hold Me en vijf andere: buitenrand 0,6-0,9 mm scheef, terwijl die buitenrand goed was).
+            wall = spindle_wall(crop, n / 2, n / 2, hole_mm / 2 * px_mm, px_mm) if fmt.startswith('cd') else None
+            wall_ok = bool(wall) and wall[2] >= HOLE_WALL_SEEN
+            wall_off = math.hypot(wall[0] - n / 2, wall[1] - n / 2) if wall_ok else 0.0
+            if wall_ok:
+                result['hole_wall_mm'] = [round((wall[0] - n / 2) / px_mm, 2), round((wall[1] - n / 2) / px_mm, 2), round(wall[2], 2)]
+                print('centre hole: the sharp wall lies', result['hole_wall_mm'][:2], 'mm from the disc centre; seen along', result['hole_wall_mm'][2])
+            edge_off = result.get('directions_on_circle', 0) < result.get('directions_measured', 0)
+            if wall_ok and wall_off <= 0.35 * px_mm and not a.cut_circle and any('directions more than' in w_ for w_ in result.get('why', [])):
+                # de buitenrand was niet rondom te meten, maar het gat ligt precies in het midden ervan: de cirkel klopt
+                result['why'] = [w_ for w_ in result['why'] if 'directions more than' not in w_]
+                if not result['why'] and result.get('verdict') == 'TWIJFEL':
+                    result['verdict'] = 'GOED'
+                print('centre hole: exactly in the middle of the measured outer edge; that circle is right')
+            if edge_off and wall_ok and wall_off > 0.5 * px_mm and not a.cut_circle:
+                X, Y = X + (wall[0] - n / 2), Y + (wall[1] - n / 2)
+                off_c = wall_off
                 # straal opnieuw rond het nieuwe midden: de buitenrand meten met het gat als vast midden (mediaan: de afwijkende
                 # stukken tellen niet), en dezelfde afstand binnen die rand snijden als eerst
                 inset_ = r_outer - rr
@@ -1500,20 +1836,25 @@ def main():
             if fmt.startswith('cd') and not real_edge:
                 hcx = hcy = n / 2
             # cd-kopie (André 29 nov): standaard blijft de stapelring; alleen het spilgat (15 mm) wordt doorzichtig, op het
-            # gemeten midden van dat gat. Keuze 'zonder stapelring' (SLEEVE_CD_STACK_RING=remove): het hele doorzichtige midden.
-            if fmt.startswith('cd') and os.environ.get('SLEEVE_CD_STACK_RING', 'keep') != 'remove':
-                if not result.get('recentred_on_hole_mm') and hcov >= SEEN and math.hypot(hx - n / 2, hy - n / 2) <= 1.2 * px_mm:
-                    hcx, hcy = float(hx), float(hy)
-                elif not result.get('recentred_on_hole_mm'):
-                    hcx = hcy = n / 2
-                hr = hole_mm / 2 * px_mm
+            # gemeten midden van dat gat. Keuze 'zonder stapelring': scan_cd_route.clear_ring haalt daarna de ring weg.
+            if fmt.startswith('cd'):
+                # Feit (André 4 dec): het gat zoals het op de scan staat. Snijden op de gemeten gatwand zelf, die wand blijft staan.
+                # Is hij niet te zien: de norm in het midden (een cd is concentrisch). Hieronder komt er 0,1 mm bij.
+                # Meten op de volle scan: op de rekenresolutie (300 dpi) is de dunne wand weg (Places To Go en drie andere: 0,15 mm ernaast).
+                circle = wall_circle(full_bgr if F > 1.0 else bgr, (x0f + n / 2) * F, (y0f + n / 2) * F, hole_mm / 2 * px_mm * F, px_mm * F)
+                circle = circle and (circle[0] / F - x0f, circle[1] / F - y0f, circle[2] / F)
+                hcx, hcy, hr = circle or (n / 2, n / 2, hole_mm / 2 * px_mm)
+                hr -= (.1 + (WALL_KEEP_MM if circle else 0)) * px_mm
+                result['hole_on_wall'] = bool(circle)
                 result['stack_ring'] = 'kept'
             outline = np.float32([[hcx + hr * math.cos(t), hcy + hr * math.sin(t)] for t in np.linspace(0, 2 * math.pi, 180, endpoint=False)])
             hole = np.zeros((n, n), np.uint8)
             cv2.circle(hole, (int(round(hcx * 16)), int(round(hcy * 16))), int(round((hr + .1 * px_mm) * 16)), 255, -1, cv2.LINE_AA, 4)
+            if fmt.startswith('cd'):
+                hole = soft_disc(n, hr + .1 * px_mm, hcx, hcy)       # echte cirkel in het midden; cv2.circle tekent een veelhoek (knikjes op 1:1)
             hole_small = hole.copy()
             result['hole_diameter_mm'] = round(2 * math.sqrt(hole.sum() / 255 / math.pi) / px_mm, 2)
-            crop[:, :, 3][hole > 0] = 0
+            crop[:, :, 3] = np.minimum(crop[:, :, 3], 255 - hole)   # zachte rand
             result['hole_offset_mm'] = [round((hx - n / 2) / px_mm, 2), round((hy - n / 2) / px_mm, 2)]
             result['hole_edge_seen'] = round(hcov, 2)
             print('centre hole: offset', result['hole_offset_mm'], 'mm from the disc centre; measured', result['hole_diameter_mm'], 'mm; edge seen', result['hole_edge_seen'])
@@ -1534,6 +1875,8 @@ def main():
                 # zelfde gat, opgeschaald naar de volle resolutie (zachte rand)
                 Mh = np.float32([[F, 0, x0f * F - x0g], [0, F, y0f * F - y0g]])
                 hole2 = cv2.warpAffine(hole_small, Mh, (n2, n2), flags=cv2.INTER_LINEAR)
+                if fmt.startswith('cd'):
+                    hole2 = soft_disc(n2, (hr + .1 * px_mm) * F, (x0f + hcx) * F - x0g, (y0f + hcy) * F - y0g)
                 big[:, :, 3] = np.minimum(big[:, :, 3], 255 - hole2)
                 crop = big
         else:
@@ -1554,13 +1897,28 @@ def main():
                     f2, a2 = rotated(angle)
                     tries[angle] = abs(precise_edges(f2, a2, *box0, 3 * px_mm, segments=True)[0])
                 return tries[angle]
-            step = 0.2
+            glass_ang = None
+            if fmt.startswith('cd') and os.environ.get('SLEEVE_CARD_MM'):
+                # Feit (André 3 dec, Everything/Hail maxi): op een scan van de hele glasplaat ligt de klep rondom het papier.
+                # De hoek van het papier volgt uit het hele silhouet (scan_cd.card_box_on_glass). De randmeting per stuk
+                # faalt op wit papier op een witte klep en op een flapje dat smaller is dan het hoofdpaneel (bleef 0,45 graden scheef).
+                import scan_cd
+                g12_ = 12.0 / px_mm
+                gl_a = scan_cd.card_box_on_glass(cv2.resize(bgr, None, fx=g12_, fy=g12_, interpolation=cv2.INTER_AREA), 12.0)
+                if gl_a and len(gl_a) > 4:
+                    glass_ang = float(gl_a[4]); ang = glass_ang
+            step = 0.2 if glass_ang is None else 0.05
             while step >= 0.0125:                     # steeds fijner rond de beste hoek
                 ang = min((ang - step, ang, ang + step), key=tilt_at)
                 if ang not in (min(tries, key=tries.get),):
                     ang = min(tries, key=tries.get)
                 step /= 2
             ang = min(tries, key=tries.get)
+            if glass_ang is not None and math.degrees(math.atan(tries[ang])) > 0.05:
+                ang = glass_ang                        # de randen zijn niet recht te meten: de hoek van het silhouet geldt
+                tilt_at(ang)
+            if glass_ang is not None:
+                result['glass_angle'] = round(glass_ang, 3)
             full, fa = rotated(ang)
             best_try = (tries[ang],)
             result['angle'] = round(ang, 3)
@@ -1604,6 +1962,37 @@ def main():
                                     best_c = (key, (l_, t_, r_, b_))
                 if best_c:
                     L, T, Rr, B = best_c[1]
+            if fmt.startswith('cd') and 'card_note' in locals():
+                # feit: het papier op het glas is gemeten (vierkant kaartje, maxi-voorkaart, achterkaart). Alles binnen de
+                # buitenste rechte rand is drukwerk. Wit papier op een witte klep geeft een rand van een paar grijswaarden
+                # (Hail-flap: 252 tegen 247) die de randzoeker mist; de lijn van een barcodekader erbinnen is sterker.
+                # Daarom per zijde de rand waar het papier van het klepmodel afwijkt (scan_cd.card_box_on_glass, op het
+                # rechtgezette beeld, 12 px/mm); ligt een duidelijke rechte rand binnen 0,6 mm daarvan, dan die.
+                import scan_cd
+                g12 = 12.0 / px_mm
+                gl = scan_cd.card_box_on_glass(cv2.resize(full, None, fx=g12, fy=g12, interpolation=cv2.INTER_AREA), 12.0, angle=0.0)
+                if gl:
+                    gL, gT, gR, gB = (v / g12 for v in gl[2])
+                    cw_, ch_ = (max(card_note), min(card_note)) if (gR - gL) >= (gB - gT) else (min(card_note), max(card_note))
+                    print('paper on the glass (mm):', round((gR - gL) / px_mm, 1), 'x', round((gB - gT) / px_mm, 1), 'card', card_note, 'lid shadow', gl[3] if len(gl) > 3 else None)
+                    if abs((gR - gL) / px_mm - cw_) <= 1.5 and abs((gB - gT) / px_mm - ch_) <= 1.5:
+                        cl, ct, cr, cb = precise_edges(full, fa, gL, gT, gR, gB, 0.6 * px_mm, candidates=True)
+                        sh_ = gl[3] if len(gl) > 3 else {}
+                        # feit (André 3 dec, GF promo insert): ligt er aan een zijde een schaduwband op de klep, dan liggen de randen
+                        # buiten de gemeten papierrand in die schaduw; daar alleen een rand op of binnen de papierrand
+                        def pick(cands, g, outer, side):
+                            ok = [v for v in cands if abs(v - g) <= 0.6 * px_mm and not (sh_.get(side, 0) > 0 and (v - g) * outer > 0)]
+                            return (min if outer < 0 else max)(ok or [g])
+                        L, T, Rr, B = pick(cl, gL, -1, 'l'), pick(ct, gT, -1, 't'), pick(cr, gR, 1, 'r'), pick(cb, gB, 1, 'b')
+                        if any(v > 0 for v in sh_.values()):
+                            result['lid_shadow_mm'] = {k: v for k, v in sh_.items() if v > 0}
+                        result['outer_paper_edge'] = [round(v / px_mm, 1) for v in (gL, gT, gR - gL, gB - gT)]
+                        # een zijde die de randzoeker niet zag, is nu gemeten waar het papier van de klep afwijkt: geen twijfel meer
+                        if result.get('weak_sides'):
+                            result['why'] = [w for w in result.get('why', []) if 'placed by the size of this part' not in w]
+                            result['weak_sides_from_lid'] = result.pop('weak_sides')
+                            if not result['why'] and result.get('verdict') == 'TWIJFEL':
+                                result['verdict'] = 'GOED'
             result['precise_mm'] = [round(v / px_mm, 1) for v in (L, T, Rr - L, B - T)]
             print('precise box (mm):', result['precise_mm'])
             wmm, hmm = result['precise_mm'][2:]
@@ -1631,6 +2020,7 @@ def main():
                 Rm = cv2.getRotationMatrix2D((Wf / 2, Hf / 2), ang, 1.0)
                 big = cv2.warpAffine(full_bgr, Rm, (Wf, Hf), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
                 crop = big[int(round(T * F)):int(round(B * F)), int(round(L * F)):int(round(Rr * F))]
+                big_rot = big                              # klepomtrek (lid_outline) meet op de volle resolutie
                 big = None
             if a.overlay:
                 m = int(5 * px_mm); ym = int((T + B) / 2); xm = int((L + Rr) / 2); z = int(15 * px_mm)
@@ -1653,10 +2043,13 @@ def main():
                 acrop = covered
             def gone(v): return v < .995
             m_ = int(1.0 * px_mm * F); h_, w_ = acrop.shape[:2]
-            t0 = next((k for k in range(m_) if not gone(acrop[k].mean())), m_)
-            b0 = next((k for k in range(m_) if not gone(acrop[h_ - 1 - k].mean())), m_)
-            l0 = next((k for k in range(m_) if not gone(acrop[:, k].mean())), m_)
-            r0 = next((k for k in range(m_) if not gone(acrop[:, w_ - 1 - k].mean())), m_)
+            # cd-kopie (André 2 dec): een ongescand stuk in een hoek (de uitsparing naast een flapje die buiten de scan
+            # doorloopt) is geen rand die van de scan afloopt; alleen het middelste deel van een zijde telt hier
+            mh, mw = (slice(h_ // 4, h_ - h_ // 4), slice(w_ // 4, w_ - w_ // 4)) if fmt.startswith('cd') else (slice(None), slice(None))
+            t0 = next((k for k in range(m_) if not gone(acrop[k, mw].mean())), m_)
+            b0 = next((k for k in range(m_) if not gone(acrop[h_ - 1 - k, mw].mean())), m_)
+            l0 = next((k for k in range(m_) if not gone(acrop[mh, k].mean())), m_)
+            r0 = next((k for k in range(m_) if not gone(acrop[mh, w_ - 1 - k].mean())), m_)
             if NOTCH_MM:
                 t0 = b0 = l0 = r0 = 0                      # cd-kopie: kruisvorm - niet-gescand in de uitsparingen is geen ontbrekende rand
             crop = crop[t0:crop.shape[0] - b0, l0:crop.shape[1] - r0]
@@ -1664,7 +2057,10 @@ def main():
             if NOTCH_MM:
                 trimmed = (0, 0, 0, 0)                     # cd-kopie: kruisvorm - de rijen langs de rand zijn grotendeels deksel (uitsparingen), geen randlijn
             else:
-                crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'))
+                crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'),
+                                           paper_known=bool(result.get('outer_paper_edge')))   # papierrand op het glas gemeten (scan_cd_route)
+            ac_ = acrop[t0:acrop.shape[0] - b0, l0:acrop.shape[1] - r0]
+            MISSING['full'] = ~ac_[trimmed[0]:ac_.shape[0] - trimmed[2], trimmed[3]:ac_.shape[1] - trimmed[1]]   # ongescand, op de snede
             trimmed = tuple(x + y for x, y in zip(trimmed, (t0, r0, b0, l0)))
             # Exact raw-to-export geometry for checks after orientation and
             # optional source replacement. Do not infer it from rounded mm.
@@ -1677,21 +2073,187 @@ def main():
                 result['edge_lines_trimmed_px'] = trimmed
                 print('edge lines trimmed (top, right, bottom, left px):', trimmed)
         if shape != 'disc' and fmt.startswith('cd') and not a.pixels:
-            notch_ = corner_notches(crop, locals().get('lid_lab'), px_mm * F)
+            notch_ = corner_notches(crop, locals().get('lid_lab'), px_mm * F,
+                                   max_mm=None if (fmt.startswith('cd-maxi') or NOTCH_MM) else 3.0)
+            if result.get('outer_paper_edge') and not NOTCH_MM:
+                # scan van de hele glasplaat: de klep rondom is gemeten; wat binnen het rechte kader vóór de snede ligt is klep
+                # op de volle resolutie: op rekenresolutie (12 px/mm) bleef na opschalen 0,1-0,4 mm witte klep langs het
+                # flapje en in de V-inkeping staan (Everything-voorkant, 3 dec)
+                fr_ = locals().get('big_rot')
+                if fr_ is not None:
+                    Lf_, Tf_, Rf_, Bf_, pf_ = int(round(L * F)), int(round(T * F)), int(round(Rr * F)), int(round(B * F)), px_mm * F
+                else:
+                    fr_, Lf_, Tf_, Rf_, Bf_, pf_ = full, int(round(L)), int(round(T)), int(round(Rr)), int(round(B)), px_mm
+                ins_ = lid_outline(fr_, Lf_, Tf_, Rf_, Bf_, pf_)
+                fr_ = None
+                if ins_ is not None:
+                    notch_ = np.zeros_like(notch_)            # alleen de gemeten snede telt (zie hieronder)
+                    # Feit (formaat): klep binnen het rechte kader kan alleen waar de snede van de rechthoek afwijkt. Een
+                    # maxi-kaart heeft één flapje (±36 mm) aan een korte kant, smaller dan het hoofdpaneel: op de lange zijden
+                    # tot 40 mm van een hoek. Het eind van het flapje is zelf de buitenste rand aan die kant: op de korte zijden,
+                    # en bij andere kaartjes overal, alleen een hoek (6 mm). Daarbuiten is een witte marge op een witte klep
+                    # zonder zichtbare snede geen klep (Hail-binnenkant: papier 254 op klep 250, geen lijn; Hail-voorkant: de
+                    # regels 'Website…' langs het eind van het flapje).
+                    hh0, ww0 = Bf_ - Tf_, Rf_ - Lf_
+                    ins0_ = {k_: v_.copy() for k_, v_ in ins_.items()}   # gemeten waarden, vóór de vormregels
+                    for k_, v_ in ins_.items():
+                        n_ = len(v_); long_ = n_ > (hh0 if k_ in 'tb' else ww0)
+                        z_ = int((40.0 if (fmt.startswith('cd-maxi') and long_) else 6.0) * pf_)
+                        if n_ > 2 * z_:
+                            v_[z_:n_ - z_] = 0
+                        if fmt == 'cd-maxi' and a.part == 'front' and long_ and n_ > 2 * z_:
+                            # Feit: de snede van het smallere flapje is één rechte lijn (André 3 dec, voorbeeld Hail). Op wit
+                            # papier is die snede op de klep niet te zien (klep 248, lichte overgang 254, papier 252) en houdt
+                            # de meting te vroeg op; waar de druk tot de snede loopt (foto) is hij scherp. De rand van het
+                            # smalle deel ligt dus op de diepste rechte lijn: 75e percentiel van het middenstuk (zonder hoek
+                            # aan het eind van het flapje en zonder de V), en nergens ondieper dan dat tot aan de V.
+                            for seg_ in (v_[:z_], v_[n_ - z_:][::-1]):
+                                on_s = np.nonzero(seg_ >= 1.0 * pf_)[0]
+                                if on_s.size < 20.0 * pf_:
+                                    continue
+                                i0_s, i1_s = int(on_s[0]), int(on_s[-1])
+                                c0_s, c1_s = i0_s + int(3.0 * pf_), i1_s - int(2.0 * pf_)
+                                if c1_s - c0_s < 10.0 * pf_:
+                                    continue
+                                lv_ = float(np.percentile(seg_[c0_s:c1_s], 75))
+                                # tot waar de V begint (laatste punt op de lijn); de schuine kant van de V blijft zoals gemeten
+                                at_l = np.nonzero(seg_[:i1_s + 1] >= lv_ - 0.1 * pf_)[0]
+                                e_s = int(at_l[-1]) if at_l.size else c1_s
+                                seg_[i0_s:e_s + 1] = np.maximum(seg_[i0_s:e_s + 1], lv_)
+                                # één rechte lijn: tussen de hoek aan het eind van het flapje en de V precies op de lijn
+                                # (geen verspringing van 1-2 px waar de druk begint; André 3 dec, Hail)
+                                seg_[c0_s:e_s + 1] = lv_
+                                print('maxi front: narrower flap edge straight at', round(lv_ / pf_, 2), 'mm over', round((i1_s - i0_s) / pf_, 1), 'mm')
+                        if not (fmt.startswith('cd-maxi') and long_):
+                            # een hoek van de snede (afgerond of afgeschuind) wordt vanaf de hoek alleen smaller. Wit papier
+                            # op een witte klep zonder zichtbare snede laat de meting doorlopen tot de eerste druk (Hail-
+                            # voorkant: lijn van het kader 1,5 mm binnen de rand): verder van de hoek niet dieper dan dichterbij
+                            # de hoek zelf: index 0, of net voorbij de klepstrook van de dwarszijde die daar ligt (Hail-binnen-
+                            # kant linksonder: los blokje 15-63 px van de hoek, eronder papier)
+                            e_ = min(z_, n_ // 2)
+                            cross_ = {'t': ('l', 'r'), 'b': ('l', 'r'), 'l': ('t', 'b'), 'r': ('t', 'b')}[k_]
+                            ends_ = (int(ins0_[cross_[0]][0 if k_ in 'tl' else -1]), int(ins0_[cross_[1]][0 if k_ in 'tl' else -1])) \
+                                if k_ in 'tb' else (int(ins0_[cross_[0]][0 if k_ == 'l' else -1]), int(ins0_[cross_[1]][0 if k_ == 'l' else -1]))
+                            for seg_, p_ in ((v_[:e_], ends_[0]), (v_[n_ - e_:][::-1], ends_[1])):
+                                if seg_.size:
+                                    i0_ = min(max(0, p_), seg_.size - 1)
+                                    seg_[i0_:] = np.minimum.accumulate(seg_[i0_:])
+                                    # een afgeronde of afgeschuinde hoek is ongeveer even lang als diep; een lange ondiepe
+                                    # strook is geen hoek (Hail-voorkant linksboven: 0,5 mm diep over 4,5 mm, op de ruwe
+                                    # scan ligt daar papier tot aan de rand)
+                                    d_ = float(seg_[i0_]); run_ = int(np.argmax(seg_[i0_:] <= 0)) if (seg_[i0_:] <= 0).any() else seg_.size - i0_
+                                    if d_ > 0 and run_ > 3 * d_ + 0.5 * pf_:
+                                        seg_[i0_:] = 0
+                    print('lid inside the frame per side (mm, 20 pieces):', {k_: [round(float(np.median(c_)) / pf_, 1) for c_ in np.array_split(v_, 20)] for k_, v_ in ins_.items()})
+                    low_ = np.zeros((hh0, ww0), np.uint8)
+                    for j_, v_ in enumerate(ins_['t'][:ww0]):
+                        low_[:int(v_), j_] = 1
+                    for j_, v_ in enumerate(ins_['b'][:ww0]):
+                        if v_ >= 1:
+                            low_[hh0 - int(v_):, j_] = 1
+                    for j_, v_ in enumerate(ins_['l'][:hh0]):
+                        low_[j_, :int(v_)] = 1
+                    for j_, v_ in enumerate(ins_['r'][:hh0]):
+                        if v_ >= 1:
+                            low_[j_, ww0 - int(v_):] = 1
+                    if low_.any():
+                        tt_ = locals().get('trimmed', (0, 0, 0, 0))
+                        if (hh0, ww0) != (int(round(B * F)) - int(round(T * F)), int(round(Rr * F)) - int(round(L * F))):
+                            low_ = cv2.resize(low_, (int(round(Rr * F)) - int(round(L * F)), int(round(B * F)) - int(round(T * F))), interpolation=cv2.INTER_NEAREST)
+                        Hc, Wc = low_.shape
+                        big_ = low_[tt_[0]:Hc - tt_[2], tt_[3]:Wc - tt_[1]] > 0
+                        if big_.shape == notch_.shape:
+                            # de snede is hier per lijn gemeten; de hoekgok van corner_notches (licht en kleurloos = klep) vervalt:
+                            # op wit papier at die blokjes uit het flapje (Everything, 3 dec)
+                            notch_ = big_
+                            result['lid_outline_mm2'] = round(float(big_.sum()) / (px_mm * F) ** 2, 1)
+                            if fmt == 'cd-maxi-inside':
+                                # waar wordt het papier smaller? Op beide lange zijden aan hetzelfde eind, 25-45 mm (flapje)
+                                lk_ = ('t', 'b') if ww0 > hh0 else ('l', 'r'); nl_ = max(ww0, hh0); zl_ = int(40.0 * pf_)
+                                ends_f = []
+                                for kk_ in lk_:
+                                    # flapje: minstens 20 mm lang en minstens 1 mm smaller (feit: 1-3 mm); een randje van
+                                    # 0,8 mm langs het hoofdpaneel (donker snederandje, wordt bijgesneden) telt niet
+                                    v_k = ins_[kk_][:nl_]; on_ = v_k >= 1.0 * pf_
+                                    # het eind van de V meten op de gemeten rand (vóór de zoneregel, die de klep na 40 mm op nul zet):
+                                    # de V houdt op waar de rand het niveau van het hoofdpaneel haalt (mediaan van het midden)
+                                    r_k = ins0_[kk_][:nl_].astype(np.float32); lvl_ = float(np.median(r_k[zl_:nl_ - zl_])) + 0.1 * pf_
+                                    head_, tail_ = int(on_[:zl_].sum()), int(on_[nl_ - zl_:].sum())
+                                    print('maxi inside: side', kk_, 'flap-deep lid along the first/last 40 mm:', round(head_ / pf_, 1), round(tail_ / pf_, 1), 'mm')
+                                    if max(head_, tail_) < 20.0 * pf_:
+                                        ends_f.append(None); continue
+                                    if head_ > tail_:
+                                        j_ = int(np.nonzero(on_[:zl_])[0].max())
+                                        while j_ + 1 < nl_ and r_k[j_ + 1] > lvl_:   # de schuine kant van de V hoort erbij
+                                            j_ += 1
+                                        ends_f.append(('a', j_ + 1))
+                                    else:
+                                        j_ = nl_ - zl_ + int(np.nonzero(on_[nl_ - zl_:])[0].min())
+                                        while j_ - 1 >= 0 and r_k[j_ - 1] > lvl_:
+                                            j_ -= 1
+                                        ends_f.append(('e', j_))
+                                if all(ends_f) and ends_f[0][0] == ends_f[1][0]:
+                                    at_f = max(e[1] for e in ends_f) if ends_f[0][0] == 'a' else min(e[1] for e in ends_f)
+                                    fl_ = at_f if ends_f[0][0] == 'a' else nl_ - at_f
+                                    print('maxi inside: narrower flap measured', round(fl_ / pf_, 1), 'mm from the', 'start' if ends_f[0][0] == 'a' else 'end')
+                                    if 25.0 * pf_ <= fl_ <= 45.0 * pf_:
+                                        ax_f = 1 if ww0 > hh0 else 0
+                                        flap_cut_ = (ax_f, at_f - (tt_[3] if ax_f == 1 else tt_[0]), ends_f[0][0] == 'a', fl_)
+                                else:
+                                    print('maxi inside: no flap on both long sides at the same end:', ends_f)
+                            print('lid inside the straight frame (before the cut) made transparent:', result['lid_outline_mm2'], 'mm2')
             if notch_.any():
                 crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
                 crop[notch_, 3] = 0
                 crop[notch_, :3] = 255
                 result['corner_notches_mm2'] = round(float(notch_.sum()) / (px_mm * F) ** 2, 1)
                 print('corner notches made transparent:', result['corner_notches_mm2'], 'mm2')
+                gap_ = MISSING.get('gap'); full_gap = MISSING.get('full')
+                if gap_ is not None and full_gap is not None and full_gap.shape == notch_.shape and MISSING.get('why') in result.get('why', []):
+                    if gap_in_notch(full_gap, notch_, px_mm * F):
+                        crop[full_gap, 3] = 0; crop[full_gap, :3] = 255
+                        result['why'].remove(MISSING['why'])
+                        result['gap_in_notch_mm2'] = round(float(gap_.sum()) / px_mm ** 2, 1)
+                        if not result['why'] and MISSING.get('verdict') in ('GOED', 'TWIJFEL'):
+                            result['verdict'] = MISSING['verdict']; result.pop('message', None)
+                        print('unscanned piece lies in a corner notch (lid), not card:', result['gap_in_notch_mm2'], 'mm2')
+        cut_ = locals().get('flap_cut_')
+        if cut_ and fmt == 'cd-maxi-inside' and not a.pixels:
+            # Feit (André 3 dec): de binnenkant van een maxi-kaart is het vierkante hoofdpaneel. Het smallere flapje is aan
+            # deze kant de witte achterkant van de tracklist van de voorkant; dat hoort niet bij de binnenkant. Afsnijden
+            # waar het papier smaller wordt (begin van de V-inkeping op beide lange zijden).
+            ax_, at_, after_ = cut_[:3]                          # as 0 = rijen (y), 1 = kolommen (x); after_: flapje vooraan
+            sl_ = [slice(None), slice(None)]
+            sl_[ax_] = slice(at_, None) if after_ else slice(None, at_)
+            crop = crop[tuple(sl_)]
+            if after_ and 'raw_to_crop_px' in result:
+                g_ = np.array(result['raw_to_crop_px']); g_[0 if ax_ == 1 else 1, 2] -= at_
+                result['raw_to_crop_px'] = g_.tolist()
+            result['maxi_flap_cut_mm'] = round(float(cut_[3]) / (px_mm * F), 1)
+            result['applied'] = (result.get('applied', '') + f' the narrower flap ({result["maxi_flap_cut_mm"]} mm, the back of the '
+                                 'front tracklist) cut off: the inside is the square main panel').strip()
+            print('maxi inside: flap cut off at the notch,', result['maxi_flap_cut_mm'], 'mm')
         if a.pixels:
             crop = swap_pixels(a.pixels, full_bgr.shape, crop, shape, result,
                                disc=(locals().get('x0g'), locals().get('y0g'), locals().get('n2')) if F > 1.0 else (locals().get('x0f'), locals().get('y0f'), locals().get('n')),
                                rect=None if shape == 'disc' else (ang, T * F, B * F, L * F, Rr * F, locals().get('trimmed', (0, 0, 0, 0)) if shape != 'disc' else None))
+        if shape == 'disc' and fmt.startswith('cd') and crop.ndim == 3 and crop.shape[2] == 4:
+            shrink = rim_shrink(crop, px_mm * F)
+            if shrink:
+                hh_, ww_ = crop.shape[:2]
+                ring2 = soft_disc(min(hh_, ww_), min(hh_, ww_) / 2 - shrink * px_mm * F)
+                crop[:, :, 3] = np.minimum(crop[:, :, 3], ring2[:hh_, :ww_])
+                b_ = int(shrink * px_mm * F)                  # de schijf vult het beeld weer
+                crop = np.ascontiguousarray(crop[b_:hh_ - b_, b_:ww_ - b_])
+                result['rim_trimmed_mm'] = shrink
+                result['cut_diameter_mm'] = round(result.get('cut_diameter_mm', 0) - 2 * shrink, 2)
+                print('strip of the clear disc rim trimmed:', shrink, 'mm')
         if shape == 'disc' and crop.ndim == 3 and crop.shape[2] == 4:
             # Wat buiten de cirkel en in het gat doorzichtig is, bevat geen scan: geen kleur van het deksel of het vel meedragen
             # (een paars vel liet het gat en de hoeken paars zien in een programma dat transparantie niet toont).
             crop[crop[:, :, 3] == 0, :3] = 255
+            if fmt.startswith('cd'):
+                crop = turn_margin(crop); result['turn_margin_px'] = TURN_MARGIN_PX
         if fmt == 'vinyl' and a.part in ('insert', 'sidea', 'sideb', 'sidec', 'sided'):
             if shape != 'disc' or crop.shape[2] == 4:
                 report_vinyl_edge_tone(result, crop, px_mm * F, shape == 'disc')

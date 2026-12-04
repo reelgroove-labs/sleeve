@@ -68,6 +68,18 @@ import CryptoKit
         let bad=root.appendingPathComponent("Ongeldig.sleeveproject");try FileManager.default.createDirectory(at:bad,withIntermediateDirectories:true);try Data("geen project".utf8).write(to:bad.appendingPathComponent("Project.json"))
         let previousID=reopened.projectID;reopened.openProject(bad);precondition(reopened.projectID==previousID && reopened.errorMessage != nil,"Ongeldig project wist de werktafel")
         let corruptLibrary=root.appendingPathComponent("CorruptLibrary");try FileManager.default.createDirectory(at:corruptLibrary,withIntermediateDirectories:true);try Data("kapot".utf8).write(to:corruptLibrary.appendingPathComponent("StudioLibrary.json"));let corrupt=StudioModel(libraryDirectory:corruptLibrary);precondition(!corrupt.libraryWritable && corrupt.errorMessage != nil)
+        // 4 dec 2026: een cd in de wachtrij werd als vinyl verwerkt; de release hoort bij de taak en het project
+        let r=StudioModel(libraryDirectory:root.appendingPathComponent("ReleaseLibrary"));r.inputs=[MediaItem(url:sample,part:"cd")];r.outputFolder=out
+        r.discogs="https://www.discogs.com/release/1";r.mediaFormat="cd";r.packaging="cardsleeve";r.releaseYear="2005";r.releaseConfirmed=true
+        let cd=try JSONDecoder().decode(StudioProject.self,from:JSONEncoder.studio.encode(r.captureProject()))
+        func otherRelease() {r.newEdition();r.discogs="https://www.discogs.com/release/2";r.mediaFormat="vinyl";r.packaging="gatefold";r.releaseYear="2022";r.releaseConfirmed=true}
+        otherRelease();precondition(r.outputFolder==StudioModel.chosenOutputFolder,"Nieuwe release houdt de opslagmap van de vorige")
+        r.restoreWorkspace(cd.workspace);precondition(r.mediaFormat=="cd" && r.packaging=="cardsleeve" && r.releaseYear=="2005" && r.releaseConfirmed,"Formaat of verpakking niet bewaard")
+        var old=cd.workspace;old.mediaFormat=nil;old.packaging=nil;old.releaseYear=nil;old.releaseConfirmed=nil
+        otherRelease();r.restoreWorkspace(old);precondition(r.mediaFormat=="auto" && r.packaging=="auto" && r.releaseYear.isEmpty && !r.releaseConfirmed,"Oud project neemt de vorige release over")
+        r.suggestStatus="3 slots made";r.clearArrangement();precondition(r.suggestStatus.isEmpty)
+        precondition(r.inferredPart("2022_demo_sidea_label.png")=="labela" && r.inferredPart("2022_demo_sidea.png")=="sidea")
+        r.loadDemo();precondition(r.inputs.count==1 && !r.inputs[0].url.path.hasPrefix(Bundle.main.bundlePath) && !r.inputs[0].url.path.contains("/Resources/"),"Voorbeeld staat in de app: de kopie maakt de handtekening ongeldig")
         let sourceAfter=try Data(contentsOf:sample);precondition(SHA256.hash(data:sourceAfter)==sourceHash,"Bronbestand gewijzigd")
         let report:[String:Bool]=["project_reference_survives_cache_removal_and_project_move":true,"selection_settings_results_history_and_reviews_roundtrip":true,"queue_immutable_persistent_and_sequential":true,"queue_reorder_and_distinct_output_folders":true,"queue_pauses_on_worker_failure":true,"cancel_and_restart_recovery":true,"no_automatic_visual_approval":true,"modified_file_invalidates_approval":true,"review_recheck_and_export":true,"corrupt_project_and_queue_do_not_erase_data":true,"source_unchanged":true]
         try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("RESULTAAT.json"));print(String(data:try JSONSerialization.data(withJSONObject:report,options:.prettyPrinted),encoding:.utf8)!)

@@ -8,6 +8,7 @@ import AppKit
         WindowGroup("Sleeve") {
             // Feit (André): de donkere modus is onleesbaar; Sleeve is ontworpen op licht.
             StudioView(model:model).frame(minWidth:1100,minHeight:720).preferredColorScheme(.light)
+                .handlesExternalEvents(preferring:["*"],allowing:["*"])   // een project openen: in dit venster, geen tweede venster
                 .onAppear { NSApp.appearance=NSAppearance(named:.aqua); delegate.onQuit = {model.prepareForQuit()}; if CommandLine.arguments.contains("--demo") && model.inputs.isEmpty {model.loadDemo()}
                     // test: --scans <map> laadt die scans meteen (zoals inslepen)
                     if let i=CommandLine.arguments.firstIndex(of:"--scans"),i+1<CommandLine.arguments.count,model.inputs.isEmpty {model.addURLs(CommandLine.arguments[i+1].split(separator:"|").map{URL(fileURLWithPath:String($0))})}
@@ -41,6 +42,7 @@ import AppKit
                 Button("Sleeve Help") {model.helpTopic=nil;model.panel = .help}.keyboardShortcut("?")
             }
         }
+        Settings { StudioDiscogsSettings() }
     }
 }
 let studioInk = Color(red:0.15,green:0.20,blue:0.20)
@@ -271,7 +273,7 @@ struct StudioView: View {
                 }
                 if model.mediaFormat != "vinyl" {
                     Text("CD").font(.system(size:12,weight:.semibold))
-                    Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 15 mm centre hole is transparent and the clear ring stays as scanned. On: the whole clear centre is transparent.").font(.caption).foregroundStyle(.secondary)}}
+                    Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 16 mm centre hole is transparent and the clear ring stays as scanned. On: the clear plastic is made transparent too, up to the print. A disc with print on that clear plastic keeps its ring.").font(.caption).foregroundStyle(.secondary)}}
                 }
                 Text("Processing").font(.system(size:12,weight:.semibold))
                 Toggle("Rotate cover and record correctly",isOn:$model.useStand)
