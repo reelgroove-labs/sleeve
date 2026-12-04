@@ -1,3 +1,14 @@
+# 0.5.69 — Queue, projects, stopping and Adjust Color
+
+The processing of scans is unchanged.
+- **Queue and projects.** A task in the queue and a saved project keep their own release, format, packaging and year. Before, a CD could be processed as vinyl when another release was loaded in between.
+- **Stopping.** "Stop" no longer starts the parts that were still waiting.
+- **Adjust Color.** A label that was not really recognised in the photo no longer gives the color (a side turned white). All checked sides get the same color. A cover with too little color to compare gives a message instead of an unchanged copy.
+- **Sample images.** They are copied out of the app first, so the app itself stays unchanged.
+- **New Release** no longer keeps the folder of the previous release.
+- **Rename Files.** Separate labels keep their name (`…_sidea_label`) and their part.
+- **Smaller.** Opening a project uses the open window, "Clear" also clears the old message, and status messages and the check report are in English.
+
 # 0.5.68 — Release search on Discogs works again
 
 - **Release suggestions.** The search now sends the Discogs token from Settings. Discogs refused every search without it. Images are processed as before.

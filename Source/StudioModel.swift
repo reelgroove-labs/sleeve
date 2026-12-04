@@ -238,9 +238,14 @@ final class PipeReader: @unchecked Sendable {
         }
     }
     init(libraryDirectory: URL? = nil) {
-        if let path=UserDefaults.standard.string(forKey:"outputFolder"),FileManager.default.fileExists(atPath:path){outputFolder=URL(fileURLWithPath:path)}
+        outputFolder=Self.chosenOutputFolder
         libraryURL=(libraryDirectory ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve")).appendingPathComponent("StudioLibrary.json")
         initializeLibrary()
+    }
+    /// De map die jij zelf als vaste opslagmap koos (als die er nog is); anders nil: dan naast de scans van de release.
+    static var chosenOutputFolder:URL? {
+        guard let path=UserDefaults.standard.string(forKey:"outputFolder"),FileManager.default.fileExists(atPath:path) else{return nil}
+        return URL(fileURLWithPath:path)
     }
     func changeMode(_ newMode: WorkMode) {
         guard !busy,newMode != mode else{return}
@@ -257,6 +262,7 @@ final class PipeReader: @unchecked Sendable {
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
+        outputFolder=Self.chosenOutputFolder   // niet de map van de vorige release
         mode = .scans   // een nieuwe release begint altijd bij Process Scans (bleef in Adjust Color hangen)
     }
     func pickImages() {
@@ -302,6 +308,7 @@ final class PipeReader: @unchecked Sendable {
     }
     func inferredPart(_ name:String)->String {
         let stem=URL(fileURLWithPath:name).deletingPathExtension().lastPathComponent.lowercased().replacingOccurrences(of:#"(?:_kleur(?:_\d+)?)+$"#,with:"",options:.regularExpression)
+        if let side=stem.range(of:#"_side[abcd]_label(?:_\d+)?$"#,options:.regularExpression) {return "label"+String(stem[side].dropFirst(5).prefix(1))}   // zo heet een los label bij het verwerken
         for part in partChoices.sorted(by:{$0.count>$1.count}) where stem.range(of:"_"+part+#"(?:_\d+)?$"#,options:.regularExpression) != nil{return part}
         return "unknown"
     }
@@ -357,10 +364,17 @@ final class PipeReader: @unchecked Sendable {
     func loadDemo() {
         guard !busy,let resources=Bundle.main.resourceURL else{return}
         newEdition();mode = .colour
-        let image=resources.appendingPathComponent("Samples/Voorbeeld_sidea.png")
-        guard FileManager.default.fileExists(atPath:image.path) else{return}
+        // De kleurkopie komt naast het beeld: dus nooit in de app zelf werken (dat maakt de handtekening van Sleeve ongeldig).
+        let folder=(libraryURL?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("Samples")
+        let image=folder.appendingPathComponent("Voorbeeld_sidea.png"),photo=folder.appendingPathComponent("Oranje-referentie.png")
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for target in [image,photo] where !FileManager.default.fileExists(atPath:target.path) {
+                try FileManager.default.copyItem(at:resources.appendingPathComponent("Samples/"+target.lastPathComponent),to:target)
+            }
+        } catch {errorMessage="The sample images couldn't be prepared: "+error.localizedDescription;return}
         inputs=[MediaItem(url:image,part:"sidea")];selectedID=inputs[0].id
-        referenceURL=resources.appendingPathComponent("Samples/Oranje-referentie.png");referenceFromDiscogs=false;demo=true
+        referenceURL=photo;referenceFromDiscogs=false;demo=true
         if outputFolder==nil {outputFolder=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first}
         colourScope="vinyl";resetColourSelection()
         stateText="Sample images · nothing has been processed yet"

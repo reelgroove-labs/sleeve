@@ -10,6 +10,7 @@ Image.MAX_IMAGE_PIXELS=None
 AUTO_DELTA=12.
 LABEL_RAMP=.0008  # overgang label-vinyl (deel van de straal). Was .0035: liet een smal paars bandje langs het label (HNY magenta, 25 nov 2026)
 AB_KEEP=.5        # deel van de eigen kleurvariatie (groeven, transparantie) dat blijft. Was .25: maakte het vinyl vlak (gebruiker koos .5, 25 nov 2026)
+SMALLEST_DISC=.1  # kleiner dan een tiende van de foto is geen bruikbare plaat
 BACKLIT_GAIN=3.   # labelversterking boven deze factor: tegenlichtfoto (label zwart, vinyl licht), dan geldt de eigen belichting van de foto  # ΔE (Lab) tussen scan en Discogs-foto waarboven Sleeve zelf een kleurvoorstel maakt
 
 # Kleurruimte van de referentiefoto. iPhone-foto's zijn Display P3: als sRGB gelezen is het
@@ -156,6 +157,9 @@ def photo_target(raw,reference):
  found=D.matches(ours,[photo])
  if not found or found[0][0]<25:return None
  M=found[0][2];h,w=ours.shape[:2]
+ # Feit: de plaat heeft op de foto een grootte. Valt alles op (bijna) één punt, dan is het label niet herkend
+ # (Graduated Fool groen kant B op de foto van kant A: schaal 0,000, 26 punten -> de plaat werd wit).
+ if np.hypot(M[0,0],M[1,0])*min(w,h)<SMALLEST_DISC*min(photo.shape[:2]):return None
  inv=cv2.invertAffineTransform(M)
  aligned=cv2.warpAffine(photo,inv,(w,h),flags=cv2.INTER_AREA,borderValue=(0,0,0))
  inside=cv2.warpAffine(np.full(photo.shape[:2],255,np.uint8),inv,(w,h),flags=cv2.INTER_NEAREST)>0
@@ -180,14 +184,29 @@ def photo_target(raw,reference):
  note['shadow_left_out']=round(shadow,3)
  return np.median(lab[ring],axis=0),note
 
-def recolor(src,reference,dst,strength=1.,progress=None,lightness=0.,vividness=1.):
+def shared_target(paths,reference):
+ """Feit: alle kanten zijn dezelfde plaat, en een foto toont meestal maar één kant. De kant waarvan het label het best op
+ de foto herkend is, geeft de kleur voor alle kanten. None: geen label herkend (dan de ring rond het midden van de foto)."""
+ best=None
+ with Image.open(reference) as ref:
+  ref=as_srgb_image(ref)
+  for path in paths:
+   with Image.open(path) as im:raw=im.convert('RGBA')
+   raw.thumbnail((1000,1000))
+   try:found=photo_target(raw,ref)
+   except Exception:found=None
+   if found and (best is None or found[1]['matches']>best[1]['matches']):best=found
+ return best
+
+def recolor(src,reference,dst,strength=1.,progress=None,lightness=0.,vividness=1.,shared=None):
  with Image.open(src) as im:raw=im.convert('RGBA')
  source=swatch(raw);how={'reference':'ring around the photo centre'}
  with Image.open(reference) as ref:
   ref=as_srgb_image(ref)
-  found=None
-  try:found=photo_target(raw,ref)
-  except Exception:found=None
+  found=shared
+  if found is None:
+   try:found=photo_target(raw,ref)
+   except Exception:found=None
   if found:
    target,note=found
    how={'reference':'record located by its label; '+('photo exposure kept (label too dark or too bright to match)' if 'label_exposure' in note else 'exposure matched on the label')+(f"; {round(100*note.get('shadow_left_out',0))}% shadow left out" if note.get('shadow_left_out') else ''),**note}

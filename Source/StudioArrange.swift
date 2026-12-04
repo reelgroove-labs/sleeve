@@ -5,7 +5,7 @@ import AppKit
 struct SuggestedGroup: Decodable { var files:[String]; var part:String; var why:String? }
 
 /// Een vak in het indelingsscherm: één onderdeel (Front, Side A …) met zijn scans.
-struct ScanSlot: Identifiable, Hashable {
+struct ScanSlot: Identifiable, Hashable, Codable {
     var id:String
     var part:String
     var items:[MediaItem]
@@ -76,7 +76,7 @@ extension StudioModel {
     func clearArrangement() {
         guard !busy else{return}
         for i in inputs.indices {inputs[i].group=nil;if !inputs[i].reference {inputs[i].part="unknown"}}
-        emptySlots=[];proposals=[];slotNotes=[:]
+        emptySlots=[];proposals=[];slotNotes=[:];suggestStatus=""
     }
     /// Alle scans van een vak in één keer naar een ander vak (bv. één onderdeel dat in twee stapels kwam).
     func moveSlot(_ from:String, to:String) {

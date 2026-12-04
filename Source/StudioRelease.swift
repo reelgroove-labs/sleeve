@@ -20,9 +20,7 @@ extension StudioModel {
     func offerReleaseConfirmation() {
         guard !inputs.isEmpty,!restoringProject,!queueRunning else{return}
         if releaseConfirmed {return}
-        // per set scans onthouden: een map kan meerdere releases bevatten (bv. promo's in één map)
-        let names=Set(inputs.filter{!$0.reference}.map{$0.url.lastPathComponent})
-        if let saved=savedReleases().first(where:{!names.isEmpty && names.isSubset(of:Set($0.files ?? []))}) {
+        if let saved=rememberedRelease() {
             discogs=saved.discogs;releaseYear=saved.year;packaging=saved.packaging;mediaFormat=saved.format;releaseInfo=saved.info;releaseConfirmed=true
             lightCorrection=saved.transparent ?? (saved.info?.transparent=="yes")
             releaseStatus="Release remembered for these scans: \(saved.info?.title ?? saved.discogs)"
@@ -116,6 +114,11 @@ func partFromName(_ url:URL)->String? {
 struct SavedRelease: Codable {var discogs:String;var year:String;var packaging:String;var format:String;var info:ReleaseInfo?;var files:[String]?;var transparent:Bool?=nil}
 
 extension StudioModel {
+    /// De release die bij deze scans bevestigd is. Per set scans: een map kan meerdere releases bevatten (bv. promo's in één map).
+    func rememberedRelease()->SavedRelease? {
+        let names=Set(inputs.filter{!$0.reference}.map{$0.url.lastPathComponent})
+        return savedReleases().first(where:{!names.isEmpty && names.isSubset(of:Set($0.files ?? []))})
+    }
     /// Bevestigde releases in de map van de scans (oude opslag zonder bestandenlijst telt niet mee).
     func savedReleases()->[SavedRelease] {
         guard let url=inputs.first.map({$0.url.deletingLastPathComponent().appendingPathComponent(".sleeve-release.json")}),let data=try? Data(contentsOf:url) else{return []}
