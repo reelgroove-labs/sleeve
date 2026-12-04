@@ -1,8 +1,8 @@
 {
   "test_build_date": "2026-12-04",
-  "type": "release 0.5.73",
+  "type": "release 0.5.74",
   "source_sha256": {
-    "studio_bridge.py": "b828cc9a60419c76ef627b10fd0e974b2da70f8575da323b4add735f774bb5bd",
+    "studio_bridge.py": "9554b067991d2bceb313e045368ec34b3586d1a3ca5237652f69db3e425bda21",
     "Tools/scan_blend.py": "bef2426ba93ef2034753a4b8d4422855398edc182c600c779ec09fc2ee6a5832",
     "Tools/scan_colour.py": "37f8b00dec760e551babe0553c1a329ca57ba4e1879ea9f79dfd69de4e07459c",
     "Tools/scan_cutout.py": "f041dd7a37fc4866e55692a8a3f63f0b590eaa49ed448b0d933a52279abbe7ed",
@@ -25,7 +25,7 @@
     "Tools/scan_progress.py": "3de2be4c5f2fc242da40e5c2c69c77481b217212e98f5902e5e3f837617e4585",
     "Tools/scan_upright.py": "410f17db1d6ae9b999f981c2b990d5a7a795228aeffb2c6c93f5c8c66d507ebe",
     "Tools/scan_release.py": "c2495ffffc915f76627b69fab57e2cc954924eda7db1898f820cc1135cbf78fe",
-    "Tools/scan_release_advice.py": "f68540d79d3d6f31fec007c32d7e853e19ca0712edcfa8dee1baf949175a2cbd",
+    "Tools/scan_release_advice.py": "0e71730219fc7986986fdc2bdf3db51bb260882db28ab3b4b971d6944b8f7a1d",
     "Tools/scan_rim.py": "c421475e94eba8fde74926f33658ae0609a93f720f7b6c9a61dc7a030aa7a61a",
     "Tools/scan_seam_probe.py": "369a97622243bd2e4b581e671984b2d0d0bba0a4f845e5ed8c0620f9efec6713",
     "Tools/scan_sticker.py": "1b3089d07fa76aa6efc1ffec7bc05d9cbd4cf6009727e1b10804905172fb7a16",
@@ -39,6 +39,6 @@
     "Tools/scan_legacy.py": "745aed5bb6978606b2ea33fc725bc7112c19890f709f446e8d9a0296f3e37230"
   },
   "source_ui_sha256": {
-    "Source/StudioModel.swift": "89e139a2a8184950987ac03bd1e860e2ef879999d3f13650056391d9d76f0491"
+    "Source/StudioModel.swift": "310a6f0b9ac604155836ff058f0d2fe26a276afc8d5ef36f4e3c28584796cc80"
   }
 }

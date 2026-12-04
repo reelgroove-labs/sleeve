@@ -106,7 +106,7 @@ final class PipeReader: @unchecked Sendable {
     @Published var outputs: [MediaItem] = []
     @Published var selectedID: UUID?
     @Published var showResults = false
-    @Published var discogs = ""
+    @Published var discogs = "" {didSet{if oldValue != discogs && !restoringProject {linkChanged(from:oldValue)}}}
     @Published var useNames = true
     // Sleeve 0.5.60: own name template (parts joined with _), kept between sessions; empty or default = collection scheme
     static let defaultNameTemplate = "year_title_format_label_country_variant_part"
@@ -122,6 +122,7 @@ final class PipeReader: @unchecked Sendable {
     @Published var releaseYear = ""
     @Published var packaging = "auto"
     @Published var releaseLoading = false
+    var releaseProcess:Process?
     @Published var releaseStatus = ""
     @Published var releaseConfirmed = false
     // Kept for decoding older projects; scan requests always disable reference colour.
@@ -137,7 +138,7 @@ final class PipeReader: @unchecked Sendable {
     var adviceProcess:Process?
     var adviceWorkItem:DispatchWorkItem?
     var adviceGeneration=UUID()
-    @Published var variant = ""
+    @Published var variant = "" {didSet{if oldValue != variant && !restoringProject {proposals=[]}}}
     @Published var referenceFromDiscogs = true
     @Published var references: [MediaItem] = []
     @Published var referenceURL: URL?
@@ -256,7 +257,7 @@ final class PipeReader: @unchecked Sendable {
     }
     func newEdition() {
         guard !busy else{return}
-        cancelReleaseAdvice(clear:true)
+        cancelReleaseAdvice(clear:true);cancelReleaseLoading();cancelSuggestion()
         saveExistingProject();restoringProject=true;defer{restoringProject=false}
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil

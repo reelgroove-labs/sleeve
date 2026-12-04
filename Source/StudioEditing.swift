@@ -57,7 +57,13 @@ extension StudioModel {
     func retryPart(target:MediaItem,sources:[MediaItem],settings:WorkspaceSnapshot,seamLevel:Bool=false,levelVinyl:Bool=false) {
         guard !sources.isEmpty,prepareEditing(target,retry:true) else{return}
         let rows=sources.map{MediaItem(url:$0.url,part:target.part)}
-        launch(action:"scan",rowsOverride:rows,extra:["rerunPart":target.part,"discogs":settings.discogs,"variant":settings.variant,"useNames":settings.useNames,"useColour":settings.useColour,"seamLevel":seamLevel,"levelVinyl":levelVinyl])
+        // these details belong to the release of the original run, not to another link you filled in since
+        if settings.discogs != discogs,let format=settings.mediaFormat {
+            mediaFormat=format;releaseYear=settings.releaseYear ?? "";packaging=settings.packaging ?? "auto";lightCorrection=settings.lightCorrection ?? false;enlargeLabel=settings.enlargeLabel ?? false
+        }
+        // one part on its own does not show that the release is a CD
+        if mediaFormat=="auto" && settings.inputs.contains(where:{!$0.reference && $0.part.hasPrefix("cd")}) {mediaFormat="cd"}
+        launch(action:"scan",rowsOverride:rows,extra:["rerunPart":target.part,"earlier":[target.url,target.source,target.previousVersion].compactMap{$0?.path},"releaseScans":settings.inputs.filter{!$0.reference}.map{$0.url.path},"discogs":settings.discogs,"variant":settings.variant,"useNames":settings.useNames,"useColour":settings.useColour,"seamLevel":seamLevel,"levelVinyl":levelVinyl])
         if !busy && editingSession != nil {finishEditing(success:false);lastEditingWasRetry=false}
     }
     @discardableResult func finishEditing(success:Bool)->Bool {

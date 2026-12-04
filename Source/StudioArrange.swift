@@ -116,7 +116,7 @@ extension StudioModel {
             var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";process.environment=env
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
-                guard let self else{return}
+                guard let self,self.suggestProcess===process else{return}
                 if let groups=event.groups {self.applySuggestion(groups)}
                 if event.event=="complete" || event.event=="error" || event.event=="status" {self.suggestStatus=event.message ?? self.suggestStatus}
             }}
@@ -127,12 +127,17 @@ extension StudioModel {
                 reader.finish();process.waitUntilExit()
                 DispatchQueue.main.async {
                     try? FileManager.default.removeItem(at:cache)
-                    guard let self else{return}
+                    guard let self,self.suggestProcess===process else{return}
                     self.suggesting=false;self.suggestProcess=nil
                     if process.terminationStatus != 0 && self.suggestStatus=="Sorting the scans into stacks…" {self.suggestStatus="The suggestion didn’t finish. You can drag the scans into slots yourself."}
                 }
             }
-        } catch {suggesting=false;suggestStatus="The suggestion couldn’t be started.";try? FileManager.default.removeItem(at:cache)}
+        } catch {suggesting=false;suggestProcess=nil;suggestStatus="The suggestion couldn’t be started.";try? FileManager.default.removeItem(at:cache)}
     }
     func stopSuggestion() {suggestProcess?.terminate()}
+    /// The scans are replaced by others: the suggestion for the old ones no longer counts.
+    func cancelSuggestion() {
+        let process=suggestProcess;suggestProcess=nil;suggesting=false
+        if let process,process.isRunning {process.terminate()}
+    }
 }

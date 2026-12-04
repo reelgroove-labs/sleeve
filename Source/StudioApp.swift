@@ -239,7 +239,6 @@ struct StudioView: View {
             // 03 settings (format, packaging, Discogs, vinyl). Vinyl options only if it is not a CD.
             sectionTitle("01", "Release")
             TextField("Discogs link (optional for scans)",text:$model.discogs).textFieldStyle(.roundedBorder).disabled(model.busy)
-                .onChange(of:model.discogs){ model.cancelReleaseAdvice();model.proposals=[];model.references=[];if model.referenceFromDiscogs {model.referenceURL=nil}}
             if model.mode == .scans {
                 VStack(alignment:.leading,spacing:6) {
                     if let info=model.releaseInfo,model.releaseConfirmed {
@@ -313,9 +312,9 @@ struct StudioView: View {
                 }
                 Text("Choose the part for each image.").font(.caption).foregroundStyle(.secondary)
                 sectionTitle("03","Names")
-                TextField("Extra variant (optional)",text:$model.variant).textFieldStyle(.roundedBorder).onChange(of:model.variant){ model.proposals=[]}
+                TextField("Extra variant (optional)",text:$model.variant).textFieldStyle(.roundedBorder)
                 Button("Fetch Suggested Names") {model.previewNames()}.disabled(model.busy || model.discogs.isEmpty || model.inputCount==0)
-                if !model.proposals.isEmpty {Label("\(model.proposals.count) names to review",systemImage:"checkmark.circle").font(.caption).foregroundStyle(studioAccent)}
+                if !model.proposals.isEmpty {Label("\(model.proposals.count) name\(model.proposals.count==1 ? "" : "s") to review",systemImage:"checkmark.circle").font(.caption).foregroundStyle(studioAccent)}
             }
         }.font(.system(size:12)).disabled(model.busy)
     }

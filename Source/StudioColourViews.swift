@@ -23,7 +23,7 @@ struct StudioColourControls:View {
             Text(model.colourScope=="vinyl" ? "\(model.colourTargets.count) vinyl sides checked · covers are not adjusted" : "\(model.colourTargets.count) cover selected").font(.caption).fontWeight(.semibold).foregroundStyle(studioAccent)
             Divider()
             sectionTitle("02","Choose the desired color")
-            TextField("Discogs link of this release",text:Binding(get:{model.discogs},set:{model.discogs=$0;model.references=[];if model.referenceFromDiscogs {model.referenceURL=nil}})).textFieldStyle(.roundedBorder)
+            TextField("Discogs link of this release",text:$model.discogs).textFieldStyle(.roundedBorder)
             Button("Fetch Photos from Discogs"){model.loadReferences()}.disabled(model.discogs.isEmpty)
             Button("Choose Your Own Reference Photo…"){model.chooseReference()}
             Text(model.colourScope=="vinyl" ? "Click the full record with the desired color, not a label close-up." : "Click the same cover as the selected scan; don't use a photo of a record here.").font(.caption).foregroundStyle(.secondary)

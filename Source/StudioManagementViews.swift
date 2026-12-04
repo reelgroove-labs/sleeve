@@ -129,7 +129,7 @@ struct StudioVerdictView:View {
         if let verdict=item.verdict {
             VStack(alignment:.leading,spacing:6) {
                 if verdict=="GOOD" {
-                    Label("Good on the facts"+(item.applied.map{" · your decision: \($0)"} ?? ""),systemImage:"checkmark.seal.fill").font(.caption).foregroundStyle(studioAccent)
+                    Label("Good on the facts"+(item.applied.map{" · \($0)"} ?? ""),systemImage:"checkmark.seal.fill").font(.caption).foregroundStyle(studioAccent)
                 } else {
                     Label(verdict=="DOUBT" ? "In doubt: you decide" : "Not processed",systemImage:"questionmark.diamond.fill").font(.caption.weight(.semibold)).foregroundStyle(.orange)
                     ForEach(item.why ?? [],id:\.self){reason in Text("• "+reason).font(.caption).foregroundStyle(.secondary);HelpForReason(reason:reason)}
