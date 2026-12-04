@@ -2,7 +2,7 @@
   "test_build_date": "2026-12-04",
   "type": "release 0.5.69",
   "source_sha256": {
-    "studio_bridge.py": "f7a6be017513197615fc323f38f5f4483b847dc03bd5ad4bc58d3b49d71a5123",
+    "studio_bridge.py": "93700759652644095312f214e51813d21801bad88c98550d05dd412716594ad9",
     "Tools/scan_blend.py": "bef2426ba93ef2034753a4b8d4422855398edc182c600c779ec09fc2ee6a5832",
     "Tools/scan_colour.py": "0318ae58927e79c0b8059a04833b1c4e2d55b348d113e4229499e45fe76d174c",
     "Tools/scan_cutout.py": "5a9b6af6722b3f705255dba6f1edac3d6189c1180fb0d2856698d94981b34e05",

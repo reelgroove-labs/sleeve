@@ -6,7 +6,7 @@ TOOLS=Path(__file__).parent/'Tools'
 try:
  import numpy,cv2,PIL
 except ImportError:
- print(json.dumps({'event':'error','message':'The image components are missing. Quit Sleeve and first run Installeer beeldonderdelen.command from the download package.'}),flush=True)
+ print(json.dumps({'event':'error','message':'The image components are missing. Quit Sleeve and first run Install image components.command from the download package.'}),flush=True)
  raise SystemExit(1)
 sys.path.insert(0,str(TOOLS))
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
