@@ -1459,8 +1459,9 @@ def disc_text_tilt(rows, min_width=.12, min_agree=3):
     return 0.0 if abs(t) < .3 else t
 
 
-def text_rows(img):
-    """Tekstregels met hun hoek (graden, y omhoog) en breedte (deel van het beeld), via sleeve_ocr --boxes."""
+def text_rows(img, corners=False):
+    """Tekstregels met hun hoek (graden, y omhoog) en breedte (deel van het beeld), via sleeve_ocr --boxes. Met corners ook
+    de hoekpunten (deel van het beeld, y omhoog)."""
     with tempfile.TemporaryDirectory() as tmp:
         p_ = os.path.join(tmp, 'disc.png'); cv2.imwrite(p_, img)
         try:
@@ -1473,11 +1474,56 @@ def text_rows(img):
         if len(parts) < 3:
             continue
         try:
-            (x0, y0), (x1, y1) = [tuple(map(float, v.split(','))) for v in parts[2].split(';')[:2]]
+            pts = [tuple(map(float, v.split(','))) for v in parts[2].split(';')]
+            (x0, y0), (x1, y1) = pts[:2]
         except ValueError:
             continue
-        rows.append((parts[1], math.degrees(math.atan2(y1 - y0, x1 - x0)), math.hypot(x1 - x0, y1 - y0)))
+        row = (parts[1], math.degrees(math.atan2(y1 - y0, x1 - x0)), math.hypot(x1 - x0, y1 - y0))
+        rows.append(row + (pts,) if corners else row)
     return rows
+
+
+def line_slope(grey, box):
+    """Cd: helling (graden, y omhoog) van een gedrukte tekstregel, gemeten op de pixels. Langs de juiste helling zijn de boven-
+    en onderkant van de letters het scherpst. box: (x0, y0, x1, y1) in pixels. Met een oneven beginhoek, zodat precies 0 graden
+    (geen interpolatie, dus scherper) niet bevoordeeld wordt."""
+    x0, y0, x1, y1 = box
+    xs = np.arange(x0, x1, 3, dtype=np.float32)
+    reach = (y1 - y0) / 2 + .3 * min(y1 - y0, 60)
+    ys = np.arange((y0 + y1) / 2 - reach, (y0 + y1) / 2 + reach, 1, dtype=np.float32)
+    X = np.tile(xs, (len(ys), 1))
+    best = (-1.0, 0.0)
+    for a in np.arange(-1.2, 1.21, .02) + .007:
+        Y = (ys[:, None] - math.tan(math.radians(a)) * (xs - (x0 + x1) / 2)[None, :]).astype(np.float32)
+        rows = cv2.remap(grey, X, Y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32).mean(axis=1)
+        best = max(best, (float((np.diff(rows) ** 2).sum()), float(a)))
+    return best[1]
+
+
+def remaining_tilt(slopes, limit=.3, spread=.15):
+    """Cd: de tekstherkenning meet een helling op ongeveer een halve graad (Feet On The Ground UK bleef 0,4 graad scheef).
+    Zijn minstens drie regels het op de pixels eens over een scheefstand van limit of meer, dan die; anders 0.0."""
+    import statistics
+    if len(slopes) < 3:
+        return 0.0
+    m = statistics.median(slopes)
+    agree = [a for a in slopes if abs(a - m) <= spread]
+    if abs(m) < limit or len(agree) < 3 or len(agree) < .6 * len(slopes):
+        return 0.0
+    return round(statistics.median(agree), 2)
+
+
+def text_slopes(img, min_width=.18, max_width=.8):
+    """Cd: de hellingen van de brede rechte tekstregels op een (bijna) waterpas label, gemeten op de pixels."""
+    n_h, n_w = img.shape[:2]
+    grey = cv2.GaussianBlur(cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY), (0, 0), 2)
+    out = []
+    for _, angle, width, pts in text_rows(img, corners=True):
+        if not min_width <= width <= max_width or abs(angle) > 4:
+            continue
+        xs, ys = [x * n_w for x, _ in pts], [(1 - y) * n_h for _, y in pts]
+        out.append(line_slope(grey, (min(xs), min(ys), max(xs), max(ys))))
+    return out
 
 
 def enhanced_text_rows(img):
@@ -2315,11 +2361,16 @@ def main():
         if tilt is None and level_failed:
             tilt, how = marked_frame_tilt(flat_), 'two print marks confirmed by parallel artwork edges'
         if tilt is not None:
+            hh, ww = img.shape[:2]
+            turned = cv2.warpAffine(flat_, cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0), (ww, hh),
+                                    flags=cv2.INTER_CUBIC, borderValue=(255, 255, 255)) if tilt else flat_
+            rest = remaining_tilt(text_slopes(turned))
+            if rest:
+                tilt = round(tilt + rest, 2)
             if tilt:
-                hh, ww = img.shape[:2]
                 Rm = cv2.getRotationMatrix2D((ww / 2, hh / 2), -tilt, 1.0)
                 img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
-                result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.1f}°)').strip()
+                result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.{2 if rest else 1}f}°)').strip()
             result.setdefault('upright', {})['text_tilt_deg'] = tilt
             if level_failed:
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]

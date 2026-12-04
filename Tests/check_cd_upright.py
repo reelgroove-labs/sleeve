@@ -73,6 +73,17 @@ t = R.rect_tilt(img, px_mm=10.0)
 assert t is not None and abs(t + 12.0) < 1.0, t                         # y omhoog: -12°
 assert R.rect_tilt(np.full((600, 600, 3), 140, np.uint8), px_mm=10.0) is None   # niets: geen feit
 
+# test_remaining_tilt: Feet On The Ground UK stond na het waterpas zetten nog 0,39 graad scheef; minder dan 0,3 blijft staan
+assert R.remaining_tilt([.39, .45, .39, .41, .39]) == .39
+assert R.remaining_tilt([-.27, -.19, -.27, -.29, -.15]) == 0.0                            # Together Alone IT: zo laten (André 3 dec)
+assert R.remaining_tilt([.07, .01, .01, -.53, -.51, .03]) == 0.0                          # regels het oneens
+assert R.remaining_tilt([.67]) == 0.0                                                     # te weinig regels
+import numpy as _np, cv2 as _cv
+_im = _np.full((600, 3000), 255, _np.uint8)
+for _x in range(300, 2700, 60):                                                           # blokletters op een regel van +0,4 graad
+    _y = 300 - (_x - 1500) * _np.tan(_np.radians(.4))
+    _cv.rectangle(_im, (_x, int(round(_y)) - 30), (_x + 35, int(round(_y)) + 30), 0, -1)
+assert abs(R.line_slope(_cv.GaussianBlur(_im, (0, 0), 2), (300, 255, 2700, 345)) - .4) < .05
 # test_levelling_allowed: waterpas zetten mag als de stand vaststaat, of als alleen het waterpas zetten twijfel gaf
 # (geen trackregels; of alleen op de titel gezet: Together Alone IT/EMI)
 assert R.levelling_allowed({'verdict': 'GOED'}, [])
