@@ -35,7 +35,7 @@ events=job(r,'exif');p=Path(next(e['files'][0]['path'] for e in events if e['eve
 assert np.array_equal(actual[:,:,:3],rotated[top:top+d,left:left+d,:3]);checks['exif_orientation_matches_preview']=True
 # Exercise the real scan engine with an explicitly selected single part.
 sample=root/'Resources/Samples/Sample_sidea.png'
-events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'rerunPart':'sideb','useNames':False,'useOrientation':False,'useColour':False},'retry')
+events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'rerunPart':'sideb','useNames':False,'useColour':False},'retry')
 outputs=[f for e in events if e['event']=='outputs' for f in e['files']];paths={f['path'] for f in outputs}
 assert len(paths)==1 and all(f.get('part')=='sideb' for f in outputs)
 checks['real_single_part_retry_keeps_explicit_side']=True

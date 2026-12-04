@@ -6,7 +6,7 @@ enum StudioLegacy {
     static let referencesFile = ".anouk-referenties.json"
     static let partsFile = "Studio-onderdelen.json"
     private static let words = [("Scans verwerken","scans"),("Kleur aanpassen","colour"),("Namen aanpassen","names"),
-                                ("useStand","useOrientation"),("GOED","GOOD"),("TWIJFEL","DOUBT"),("FOUT","FAILED")]
+                                ("GOED","GOOD"),("TWIJFEL","DOUBT"),("FOUT","FAILED")]
     /// A saved project or queue with today's words (only whole JSON strings are replaced).
     static func upgrade(_ data:Data)->Data {
         guard var text=String(data:data,encoding:.utf8) else{return data}

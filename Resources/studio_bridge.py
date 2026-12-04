@@ -292,6 +292,7 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  """One part through the facts route (scan_facts_route.py); returns the result."""
  cmd=[sys.executable,str(tool('scan_facts_route.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
+ if not req.get('useNames',True):cmd+=['--own-names']
  if req.get('variant'):cmd+=['--variant',req['variant']]
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
  if str(req.get('year') or '').strip().isdigit():cmd+=['--year',str(req['year']).strip()]

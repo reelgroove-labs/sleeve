@@ -1,8 +1,8 @@
 {
   "test_build_date": "2026-12-04",
-  "type": "release 0.5.70",
+  "type": "release 0.5.71",
   "source_sha256": {
-    "studio_bridge.py": "451cffe51d95a79b1158aca746959aa25f514a4a27605d93e7f79580b0471b8e",
+    "studio_bridge.py": "dca15c68edb809db86e08b7432acc1238383b12745a25a4c1551066b5cee6493",
     "Tools/scan_blend.py": "bef2426ba93ef2034753a4b8d4422855398edc182c600c779ec09fc2ee6a5832",
     "Tools/scan_colour.py": "37f8b00dec760e551babe0553c1a329ca57ba4e1879ea9f79dfd69de4e07459c",
     "Tools/scan_cutout.py": "f041dd7a37fc4866e55692a8a3f63f0b590eaa49ed448b0d933a52279abbe7ed",
@@ -10,7 +10,7 @@
     "Tools/scan_dpi.py": "3aff96cd6f13db147190b2bb78af7ceb1e8290ca90c19f0ee0b35b571155fc52",
     "Tools/scan_edges.py": "1c2522af401ca243d83755e2d6f42734d2a6034accefed723800ad4f546d31f3",
     "Tools/scan_facts.py": "e05c16f23b6068046545c33c2ad3cbecaf340d2d513436e4c50c38400519ba72",
-    "Tools/scan_facts_route.py": "5d7b677be52ca38b3db8d58bf238f15211ece55851f28207b1352049bc72fa45",
+    "Tools/scan_facts_route.py": "de51d563924ca88315b917450a1b4befdccb2a03a4650e9307c4114a437d27e3",
     "Tools/scan_fields.py": "df50c76e9f8bf638a42631726fa6bbcde07b3ae07bb54294e3eb8295d0a3f549",
     "Tools/scan_final_check.py": "feabce1dff66ff8a60ebe36f1565a97a035bf1cc3c729d631401926ad7dd952f",
     "Tools/scan_side_colours.py": "b2e5c6a0fa41ed5b807315aba9255076e2874d63b3fca7c16257808be54eefa2",
@@ -39,6 +39,6 @@
     "Tools/scan_legacy.py": "745aed5bb6978606b2ea33fc725bc7112c19890f709f446e8d9a0296f3e37230"
   },
   "source_ui_sha256": {
-    "Source/StudioModel.swift": "8d65b240649488f7404e87e69cad1f9ceb769a2c2857f2d3d776bda9315659f8"
+    "Source/StudioModel.swift": "89e139a2a8184950987ac03bd1e860e2ef879999d3f13650056391d9d76f0491"
   }
 }
