@@ -7,7 +7,7 @@
    "discogs": "https://www.discogs.com/release/28788697",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -48,7 +48,7 @@
       "Scan 4.jpeg",
       "Scan 5.jpeg"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       309.9,
       310.3
@@ -646,7 +646,7 @@
       "Scan 8.jpeg",
       "Scan 9.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       311.9,
       311.7
@@ -1244,7 +1244,7 @@
       "Scan 41.jpeg",
       "Scan 42.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       631.4,
       309.8
@@ -1850,7 +1850,7 @@
    "discogs": "https://www.discogs.com/release/32693955",
    "format": "cd",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "back",
@@ -1889,7 +1889,7 @@
      "files": [
       "Scan 30.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       150.4,
       117.7
@@ -2482,7 +2482,7 @@
      "files": [
       "Scan 28.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       116.0,
       116.0
@@ -3075,7 +3075,7 @@
      "files": [
       "Scan 26.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       119.7,
       119.3
@@ -3668,7 +3668,7 @@
      "files": [
       "Scan 29.jpeg"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       150.3,
       117.7
@@ -4263,7 +4263,7 @@
      "files": [
       "Scan 27.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       120.8,
       120.0
@@ -4869,7 +4869,7 @@
    "discogs": "https://www.discogs.com/release/19493197",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -4917,7 +4917,7 @@
       "Scan 3.jpeg",
       "Scan 4.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.3,
       310.3
@@ -5513,7 +5513,7 @@
       "Scan 7.jpeg",
       "Scan 8.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.4,
       310.0
@@ -6109,7 +6109,7 @@
       "Scan 14.jpeg",
       "Scan 15.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       307.0,
       301.7
@@ -6705,7 +6705,7 @@
       "Scan 18.jpeg",
       "Scan 19.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       307.7,
       302.2
@@ -7312,7 +7312,7 @@
    "discogs": "https://www.discogs.com/release/6550039",
    "format": "cd",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -7339,7 +7339,7 @@
      "files": [
       "2014_(2)_feet_on_the_ground_front.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       123.2,
       121.0
@@ -7932,7 +7932,7 @@
      "files": [
       "2014_(2)_feet_on_the_ground_cd.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       116.8,
       116.8
@@ -8525,7 +8525,7 @@
      "files": [
       "2014_(2)_feet_on_the_ground_back.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       123.3,
       121.5
@@ -9131,7 +9131,7 @@
    "discogs": "https://www.discogs.com/release/27552009",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -9179,7 +9179,7 @@
       "00 3.jpeg",
       "00.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       311.0,
       310.2
@@ -9775,7 +9775,7 @@
       "00 6.jpeg",
       "00 7.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.9,
       310.1
@@ -10371,7 +10371,7 @@
       "00 8.jpeg",
       "00 9.jpeg"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       297.3,
       297.3
@@ -10969,7 +10969,7 @@
       "00 15.jpeg",
       "00 16.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       297.4,
       297.4
@@ -11575,7 +11575,7 @@
    "discogs": "https://www.discogs.com/release/6403780",
    "format": "cd",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -11602,7 +11602,7 @@
      "files": [
       "2014_places_to_go_front.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       120.7,
       121.6
@@ -12195,7 +12195,7 @@
      "files": [
       "2014_places_to_go_cd.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       117.2,
       117.2
@@ -12788,7 +12788,7 @@
      "files": [
       "2014_places_to_go_back.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       120.7,
       122.0
@@ -13394,7 +13394,7 @@
    "discogs": "https://www.discogs.com/release/6035104",
    "format": "cd",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -13421,7 +13421,7 @@
      "files": [
       "dominique 7.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       120.6,
       121.8
@@ -14014,7 +14014,7 @@
      "files": [
       "dominique 6.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       117.3,
       117.3
@@ -14607,7 +14607,7 @@
      "files": [
       "dominique 8.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       121.5,
       121.8
@@ -15213,7 +15213,7 @@
    "discogs": "https://www.discogs.com/release/19274500",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "sideb",
@@ -15261,7 +15261,7 @@
       "Scan 33.jpeg",
       "Scan 34.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       308.7,
       303.7
@@ -15857,7 +15857,7 @@
       "Scan 37.jpeg",
       "Scan 38.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       308.9,
       303.4
@@ -16453,7 +16453,7 @@
       "Scan 3.jpeg",
       "Scan 4.jpeg"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       293.1,
       293.1
@@ -17051,7 +17051,7 @@
       "Scan 8.jpeg",
       "Scan 9.jpeg"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       294.7,
       294.7
@@ -17654,12 +17654,12 @@
    }
   },
   {
-   "name": "queen_hoes",
+   "name": "queen_sleeve",
    "folder": "vinyl/queen/hoes",
    "discogs": "https://www.discogs.com/release/19274500",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "back",
@@ -17689,7 +17689,7 @@
       "Scan 6.jpeg",
       "Scan 7.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       308.6,
       310.0
@@ -18285,7 +18285,7 @@
       "Scan 3.jpeg",
       "Scan.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       309.7,
       309.1
@@ -18891,7 +18891,7 @@
    "discogs": "https://www.discogs.com/release/8388109",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "sidea",
@@ -18939,7 +18939,7 @@
       "Scan 6.jpeg",
       "Scan 7.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.1,
       310.6
@@ -19535,7 +19535,7 @@
       "Scan 3.jpeg",
       "Scan.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       311.7,
       310.6
@@ -20131,7 +20131,7 @@
       "Scan 14.jpeg",
       "Scan 15.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       298.1,
       298.1
@@ -20727,7 +20727,7 @@
       "Scan 18.jpeg",
       "Scan 19.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       297.2,
       297.2
@@ -21333,7 +21333,7 @@
    "discogs": "https://www.discogs.com/release/15469767",
    "format": "cd",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "front",
@@ -21372,7 +21372,7 @@
      "files": [
       "front.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       120.4,
       120.3
@@ -21965,7 +21965,7 @@
      "files": [
       "back.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       150.9,
       118.0
@@ -22558,7 +22558,7 @@
      "files": [
       "inside.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       120.7,
       120.1
@@ -23151,7 +23151,7 @@
      "files": [
       "inlay.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       150.6,
       118.1
@@ -23744,7 +23744,7 @@
      "files": [
       "cd.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       117.5,
       117.5
@@ -24350,7 +24350,7 @@
    "discogs": "https://www.discogs.com/release/27551973",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "snel",
+   "tier": "quick",
    "slots": [
     {
      "part": "sidea",
@@ -24397,7 +24397,7 @@
       "00 8.jpeg",
       "00 9.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.7,
       309.6
@@ -24992,7 +24992,7 @@
       "00 14.jpeg",
       "00 15.jpeg"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       309.1,
       308.9
@@ -25590,7 +25590,7 @@
       "00 3.jpeg",
       "00.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       298.3,
       298.3
@@ -26186,7 +26186,7 @@
       "00 6.jpeg",
       "00 7.jpeg"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       298.4,
       298.4
@@ -26792,7 +26792,7 @@
    "discogs": "https://www.discogs.com/release/33664818",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "groot",
+   "tier": "large",
    "slots": [
     {
      "part": "insert",
@@ -26844,7 +26844,7 @@
       "Scan 14.png",
       "Scan 15.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       307.6,
       301.9
@@ -27440,7 +27440,7 @@
       "Scan 18.png",
       "Scan 19.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       307.1,
       302.0
@@ -28036,7 +28036,7 @@
       "Scan 3.png",
       "Scan.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       313.2,
       311.1
@@ -28636,7 +28636,7 @@
       "Scan 8.png",
       "Scan 9.png"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       314.7,
       309.2
@@ -29242,7 +29242,7 @@
    "discogs": "https://www.discogs.com/release/8576092",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "groot",
+   "tier": "large",
    "slots": [
     {
      "part": "front",
@@ -29291,7 +29291,7 @@
       "Scan 3.tiff",
       "Scan.tiff"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       311.8,
       312.1
@@ -29891,7 +29891,7 @@
       "Scan 7.tiff",
       "Scan 8.tiff"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.4,
       310.7
@@ -30487,7 +30487,7 @@
       "Scan 12.tiff",
       "Scan 9.tiff"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       296.7,
       296.7
@@ -31083,7 +31083,7 @@
       "Scan 15.tiff",
       "Scan 16.tiff"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       297.4,
       297.4
@@ -31679,12 +31679,12 @@
    }
   },
   {
-   "name": "us_green_paars",
+   "name": "us_green_purple",
    "folder": "vinyl/us_new_green_scan",
    "discogs": "https://www.discogs.com/release/27551973",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "groot",
+   "tier": "large",
    "slots": [
     {
      "part": "front",
@@ -31774,7 +31774,7 @@
       "IMG_20261112_0032.tif",
       "IMG_20261112_0033.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       311.7,
       310.3
@@ -32370,7 +32370,7 @@
       "IMG_20261112_0003.tif",
       "IMG_20261112_0004.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       311.5,
       310.7
@@ -32964,7 +32964,7 @@
       "IMG_20261112_0009.tif",
       "IMG_20261112_0010.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       290.4,
       290.0
@@ -33558,7 +33558,7 @@
       "IMG_20261112_0011.tif",
       "IMG_20261112_0012.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       289.9,
       290.2
@@ -34152,7 +34152,7 @@
       "IMG_20261112_0013.tif",
       "IMG_20261112_0014.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       289.5,
       290.3
@@ -34746,7 +34746,7 @@
       "IMG_20261112_0015.tif",
       "IMG_20261112_0016.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       289.1,
       290.2
@@ -35340,7 +35340,7 @@
       "IMG_20261112_0017.tif",
       "IMG_20261112_0018.tif"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       290.1,
       289.4
@@ -35936,7 +35936,7 @@
       "IMG_20261112_0019.tif",
       "IMG_20261112_0020.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       289.4,
       290.0
@@ -36532,7 +36532,7 @@
       "IMG_20261112_0023.tif",
       "IMG_20261112_0024.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       299.0,
       299.0
@@ -37128,7 +37128,7 @@
       "IMG_20261112_0027.tif",
       "IMG_20261112_0028.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       297.6,
       297.6
@@ -37724,12 +37724,12 @@
    }
   },
   {
-   "name": "us_blue_paars",
+   "name": "us_blue_purple",
    "folder": "vinyl/us_new_blue_scan/scans",
    "discogs": "https://www.discogs.com/release/23527166",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "groot",
+   "tier": "large",
    "slots": [
     {
      "part": "front",
@@ -37777,7 +37777,7 @@
       "urban_solitude_blue_20261112_0007.tif",
       "urban_solitude_blue_20261112_0008.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.8,
       310.0
@@ -38373,7 +38373,7 @@
       "urban_solitude_blue_20261112_0003.tif",
       "urban_solitude_blue_20261112_0004.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.6,
       309.4
@@ -38969,7 +38969,7 @@
       "urban_solitude_blue_20261112_0011.tif",
       "urban_solitude_blue_20261112_0012.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       299.6,
       299.6
@@ -39565,7 +39565,7 @@
       "urban_solitude_blue_20261112_0016.tif",
       "urban_solitude_blue_20261112_0017.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       299.8,
       299.8
@@ -40161,12 +40161,12 @@
    }
   },
   {
-   "name": "us_white_paars",
+   "name": "us_white_purple",
    "folder": "vinyl/us_new_white_scan",
    "discogs": "https://www.discogs.com/release/8485191",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "groot",
+   "tier": "large",
    "slots": [
     {
      "part": "front",
@@ -40232,7 +40232,7 @@
       "urban_solitude_white_20261112_0003.tif",
       "urban_solitude_white_20261112_0004.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.6,
       311.5
@@ -40828,7 +40828,7 @@
       "urban_solitude_white_20261112_0007.tif",
       "urban_solitude_white_20261112_0008.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       310.8,
       311.2
@@ -41424,7 +41424,7 @@
       "urban_solitude_white_20261112_0019.tif",
       "urban_solitude_white_20261112_0020.tif"
      ],
-     "verdict": "TWIJFEL",
+     "verdict": "DOUBT",
      "size_mm": [
       299.1,
       299.4
@@ -42022,7 +42022,7 @@
       "urban_solitude_white_20261112_0023.tif",
       "urban_solitude_white_20261112_0024.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       299.9,
       299.3
@@ -42618,7 +42618,7 @@
       "urban_solitude_white_20261112_0015.tif",
       "urban_solitude_white_20261112_0016.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       298.2,
       298.2
@@ -43214,7 +43214,7 @@
       "urban_solitude_white_20261112_0011.tif",
       "urban_solitude_white_20261112_0012.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       297.9,
       297.9
@@ -43810,12 +43810,12 @@
    }
   },
   {
-   "name": "queen_paars",
+   "name": "queen_purple",
    "folder": "vinyl/queen_new_scan",
    "discogs": "https://www.discogs.com/release/19274500",
    "format": "vinyl",
    "packaging": "auto",
-   "tier": "groot",
+   "tier": "large",
    "slots": [
     {
      "part": "front",
@@ -43890,7 +43890,7 @@
       "2021_queen_for_a_day_white_vinyl_20261114_0007.tif",
       "2021_queen_for_a_day_white_vinyl_20261114_0008.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       312.4,
       310.9
@@ -44486,7 +44486,7 @@
       "2021_queen_for_a_day_white_vinyl_20261114_0003.tif",
       "2021_queen_for_a_day_white_vinyl_20261114_0004.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       312.3,
       310.0
@@ -45082,7 +45082,7 @@
       "2021_queen_for_a_day_white_vinyl_20261114_0011.tif",
       "2021_queen_for_a_day_white_vinyl_20261114_0012.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       308.9,
       303.3
@@ -45678,7 +45678,7 @@
       "2021_queen_for_a_day_white_vinyl_20261114_0015.tif",
       "2021_queen_for_a_day_white_vinyl_20261114_0016.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       308.2,
       303.3
@@ -46271,7 +46271,7 @@
      "files": [
       "2021_queen_for_a_day_white_vinyl_20261114_0017.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       79.9,
       105.4
@@ -46868,7 +46868,7 @@
       "2021_queen_for_a_day_white_vinyl_20261114_0026.tif",
       "2021_queen_for_a_day_white_vinyl_sideb_label_20261114_0023.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       298.2,
       298.2
@@ -47465,7 +47465,7 @@
       "2021_queen_for_a_day_white_vinyl_20261114_0022.tif",
       "2021_queen_for_a_day_white_vinyl_sidea_label_20261114_0018.tif"
      ],
-     "verdict": "GOED",
+     "verdict": "GOOD",
      "size_mm": [
       297.9,
       297.9

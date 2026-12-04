@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# CD copy of scan_feiten.py (29 Nov 2026; owner's decision: CD completely separate). CD only (through scan_cd_route.py);
+# CD copy of scan_facts.py (29 Nov 2026; owner's decision: CD completely separate). CD only (through scan_cd_route.py);
 # vinyl uses the original. Changes: super jewel back card in cross shape (GF CDX NL: about 153 x 132, flaps about 122),
 # digisleeve, booklet and extra in every CD packaging.
 """Cutting by facts, without rules.
 
-Input: a stitched image with the whole scans in it (scan_stitch.py --vorm ruw) plus its .scans.json (where each
+Input: a stitched image with the whole scans in it (scan_stitch.py --shape raw) plus its .scans.json (where each
 scan lies and the dpi).
 
 Facts (no agreements, but how a record simply is):
@@ -15,7 +15,7 @@ Facts (no agreements, but how a record simply is):
 
 Method: find the shape of the right size whose outline best lies on edges in the image. Per side (or all around,
 for the record) it is measured which part of the outline really lies on a visible edge. Clearly visible everywhere:
-GOED (good). Not somewhere: TWIJFEL (doubt), with a proposal; the user decides."""
+GOOD. Not somewhere: DOUBT, with a proposal; the user decides."""
 import argparse, json, math, os, sys
 import numpy as np, cv2
 
@@ -95,7 +95,7 @@ VINYL_RIM_MM = 0.75              # record (0.5.54): the cut lies this far inside
                                  # the edge per direction (US green 295.1/293.4, HNY red 295.1/293.8). With the 2 mm
                                  # rim removed (VINYL_INSET_MM) the image ends 2.75 mm inside the outer edge: past the
                                  # rounded edge, and at the size side A already had in the archive.
-VINYL_INSET_MM = 2.0             # this much is removed all around afterwards (scan_feitenroute.VINYL_INSET_MM, same value)
+VINYL_INSET_MM = 2.0             # this much is removed all around afterwards (scan_facts_route.VINYL_INSET_MM, same value)
 FLAT_START = os.environ.get('SLEEVE_FLAT_START', '1') != '0'   # cut where the colour of the flat vinyl begins (0.5.32)
 FLAT_DE = 3.0                    # ... within this ΔE of the flat vinyl counts as flat
 EDGE_FLOOR = 3.0                 # smallest step (Sobel) that can be an edge; white on white is weak, so low
@@ -994,7 +994,7 @@ NOTCH_MM = None   # (width, height) mm: corner recesses of the cross shape (supe
 
 def missing_part(result, covered, px_mm):
     """Fact: a result consists of scanned pixels only. If a piece of the shape falls outside all scans, that piece is
-    not there: TWIJFEL (doubt), with the place. With the cross shape (super jewel) the four corners hold no
+    not there: DOUBT, with the place. With the cross shape (super jewel) the four corners hold no
     cardboard; a gap does not count there."""
     gap = ~covered
     if NOTCH_MM:
@@ -1010,7 +1010,7 @@ def missing_part(result, covered, px_mm):
             ('left' if xs.mean() < w / 3 else 'right' if xs.mean() > 2 * w / 3 else 'centre')
     MISSING['gap'] = gap; MISSING['why'] = f'not scanned: {area:.0f} mm2 ({gap.mean():.1%}) at {where} (before turning upright)'
     MISSING['verdict'] = result.get('verdict')
-    result['verdict'] = 'FOUT'                             # a missing piece = scan again (owner's decision)
+    result['verdict'] = 'FAILED'                             # a missing piece = scan again (owner's decision)
     result.setdefault('why', []).append(f'not scanned: {area:.0f} mm2 ({gap.mean():.1%}) at {where} (before turning upright)')
     result['message'] = (f'Sleeve can do no more than this: {area:.0f} mm2 at {where} is not on any scan. '
                          'Scan that part again (a black sheet under the lid makes the edges clear), '
@@ -1116,7 +1116,7 @@ def report_vinyl_edge_tone(result, crop, px_mm, disc):
                                  + f' (levels out of 255; below {PAPER_EDGE_WARNING:.0f}, not visible)').strip()
         note = 'paper tone near the cut: darker than nearby paper on the '
     if findings:
-        result['verdict'] = 'TWIJFEL'
+        result['verdict'] = 'DOUBT'
         result.setdefault('why', []).append(note + ', '.join(findings) + ' (levels out of 255)')
 
 
@@ -1555,7 +1555,7 @@ def main():
         result.update({'centre_mm': [cx / WORK_PX_MM, cy / WORK_PX_MM], 'diameter_mm': 2 * r / WORK_PX_MM,
                        'ring_cover': score, 'sectors_seen': sum(x >= SEEN for x in seen), 'sectors_scanned': len(seen),
                        'weak_degrees': unseen})
-        result['verdict'] = 'GOED' if seen and not unseen else 'TWIJFEL'
+        result['verdict'] = 'GOOD' if seen and not unseen else 'DOUBT'
         if unseen:
             # without a reason this did not count as doubt in the route: now it does
             thing = 'disc' if fmt.startswith('cd') else 'record'
@@ -1585,9 +1585,9 @@ def main():
             if cov[0] < min(wlo, hlo) or cov[1] < max(wlo, hlo):
                 msg += (f': the scans together cover only {cov[0]:.0f} x {cov[1]:.0f} mm, so part of it is missing; '
                         f'scan it again in overlapping parts (the glass is smaller than this sheet)')
-            print('final verdict: FOUT', msg)
+            print('final verdict: FAILED', msg)
             if a.out:
-                json.dump({'verdict': 'FOUT', 'why': [msg]}, open(a.out + '.feiten.json', 'w'))
+                json.dump({'verdict': 'FAILED', 'why': [msg]}, open(a.out + '.facts.json', 'w'))
             return
         _, ang, x0, y0, S0x, S0y = coarse
         landscape = S0x >= S0y
@@ -1605,7 +1605,7 @@ def main():
         weak = [k for k, v in sides.items() if v['cover'] < SEEN]
         result.update({'angle': ang, 'box_mm': [x0 / WORK_PX_MM, y0 / WORK_PX_MM, Sx / WORK_PX_MM, Sy / WORK_PX_MM],
                        'sides': sides, 'weak_sides': weak})
-        result['verdict'] = 'GOED' if not weak else 'TWIJFEL'
+        result['verdict'] = 'GOOD' if not weak else 'DOUBT'
         if weak:
             # without a reason this did not count as doubt in the route (which looks at the reasons): now it does,
             # with what to do
@@ -1693,7 +1693,7 @@ def main():
                     if f2 is not None and (flat is None or f2 > flat):
                         flat = f2
                 # Sleeve 0.5.57, fact: after this cut VINYL_INSET_MM is removed all around a record side
-                # (scan_feitenroute), so the image ends VINYL_RIM_MM + VINYL_INSET_MM (2.75 mm) inside the outer edge.
+                # (scan_facts_route), so the image ends VINYL_RIM_MM + VINYL_INSET_MM (2.75 mm) inside the outer edge.
                 # A measured edge that stays within that is already outside it; counting it anyway made side A and B
                 # of one record unequal (Together Alone 2022 yellow with light correction: A edge 1.06 mm, B nothing
                 # found: 294.8 / 295.5 mm).
@@ -1721,10 +1721,10 @@ def main():
             if off:
                 result['loose_points'] = ', '.join(f'{k * 5}deg {d / px_mm:+.1f}mm' for k, d in enumerate(dev) if d is not None and abs(d) > ROUND_MM * px_mm)
             if not measured:
-                result['verdict'] = 'TWIJFEL'
+                result['verdict'] = 'DOUBT'
                 result.setdefault('why', []).append('the edge of the record could not be measured anywhere (does the scan resolution match the real size?)')
             elif len(off) > (1 - ON_CIRCLE) * len(measured):
-                result['verdict'] = 'TWIJFEL'
+                result['verdict'] = 'DOUBT'
                 result.setdefault('why', []).append(f'{len(off)} directions more than {ROUND_MM} mm off the circle: ' + ', '.join(f'{k * 5}deg {d / px_mm:+.1f}mm' for k, d in enumerate(dev) if d is not None and abs(d) > ROUND_MM * px_mm))
             print('precise disc:', result['precise_diameter_mm'], 'mm measured, cut at', result['cut_diameter_mm'], 'mm (flat part);', result['directions_on_circle'], 'of', result['directions_measured'], 'directions on the circle; loose:', result.get('loose_points', '-'), '; verdict', result['verdict'], result.get('why', ''))
             x0f, y0f = int(round(X - rr)), int(round(Y - rr)); n = int(round(2 * rr))
@@ -1806,8 +1806,8 @@ def main():
                 # the outer edge could not be measured all around, but the hole lies exactly in its centre: the circle
                 # is right
                 result['why'] = [w_ for w_ in result['why'] if 'directions more than' not in w_]
-                if not result['why'] and result.get('verdict') == 'TWIJFEL':
-                    result['verdict'] = 'GOED'
+                if not result['why'] and result.get('verdict') == 'DOUBT':
+                    result['verdict'] = 'GOOD'
                 print('centre hole: exactly in the middle of the measured outer edge; that circle is right')
             if edge_off and wall_ok and wall_off > 0.5 * px_mm and not a.cut_circle:
                 X, Y = X + (wall[0] - n / 2), Y + (wall[1] - n / 2)
@@ -1830,8 +1830,8 @@ def main():
                 result['recentred_on_hole_mm'] = round(off_c / px_mm, 2)
                 result['cut_circle_px'] = [round(X * F, 2), round(Y * F, 2), round(rr * F, 2)]
                 result['why'] = [w_ for w_ in result.get('why', []) if 'directions more than' not in w_]
-                if not result['why'] and result.get('verdict') == 'TWIJFEL':
-                    result['verdict'] = 'GOED'
+                if not result['why'] and result.get('verdict') == 'DOUBT':
+                    result['verdict'] = 'GOOD'
                 hcx = hcy = n / 2
                 off_c = 0.0
                 print(f'centre hole: the measured hole lay {result["recentred_on_hole_mm"]} mm off the centre of the outer edge; '
@@ -1868,7 +1868,7 @@ def main():
             result['hole_edge_seen'] = round(hcov, 2)
             print('centre hole: offset', result['hole_offset_mm'], 'mm from the disc centre; measured', result['hole_diameter_mm'], 'mm; edge seen', result['hole_edge_seen'])
             if hcov < SEEN:
-                result['verdict'] = 'TWIJFEL'
+                result['verdict'] = 'DOUBT'
                 result.setdefault('why', []).append('centre hole not clearly visible')
             print('final verdict:', result['verdict'], result.get('why', ''))
             if F > 1.0:
@@ -2005,8 +2005,8 @@ def main():
                         if result.get('weak_sides'):
                             result['why'] = [w for w in result.get('why', []) if 'placed by the size of this part' not in w]
                             result['weak_sides_from_lid'] = result.pop('weak_sides')
-                            if not result['why'] and result.get('verdict') == 'TWIJFEL':
-                                result['verdict'] = 'GOED'
+                            if not result['why'] and result.get('verdict') == 'DOUBT':
+                                result['verdict'] = 'GOOD'
             result['precise_mm'] = [round(v / px_mm, 1) for v in (L, T, Rr - L, B - T)]
             print('precise box (mm):', result['precise_mm'])
             wmm, hmm = result['precise_mm'][2:]
@@ -2234,7 +2234,7 @@ def main():
                         crop[full_gap, 3] = 0; crop[full_gap, :3] = 255
                         result['why'].remove(MISSING['why'])
                         result['gap_in_notch_mm2'] = round(float(gap_.sum()) / px_mm ** 2, 1)
-                        if not result['why'] and MISSING.get('verdict') in ('GOED', 'TWIJFEL'):
+                        if not result['why'] and MISSING.get('verdict') in ('GOOD', 'DOUBT'):
                             result['verdict'] = MISSING['verdict']; result.pop('message', None)
                         print('unscanned piece lies in a corner notch (lid), not card:', result['gap_in_notch_mm2'], 'mm2')
         cut_ = locals().get('flap_cut_')
@@ -2280,7 +2280,7 @@ def main():
                 report_vinyl_edge_tone(result, crop, px_mm * F, shape == 'disc')
         cv2.imwrite(a.out, crop)
         result['dpi'] = round(dpi * F, 2)
-        json.dump(result, open(a.out + '.feiten.json', 'w'), indent=1)
+        json.dump(result, open(a.out + '.facts.json', 'w'), indent=1)
     if a.overlay:
         view = small.copy()
         if shape == 'disc':

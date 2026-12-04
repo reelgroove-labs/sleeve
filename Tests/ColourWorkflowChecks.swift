@@ -15,13 +15,13 @@ import SwiftUI
     }
     @MainActor static func run() async throws {
         let root=URL(fileURLWithPath:CommandLine.arguments[1]);try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
-        let resources=Bundle.main.resourceURL!;let sample=resources.appendingPathComponent("Samples/Voorbeeld_sidea.png")
+        let resources=Bundle.main.resourceURL!;let sample=resources.appendingPathComponent("Samples/Sample_sidea.png")
         let a=root.appendingPathComponent("record_sidea.png"),b=root.appendingPathComponent("record_sideb.png"),cover=root.appendingPathComponent("cover_front.png")
         for url in [a,b,cover] {try FileManager.default.copyItem(at:sample,to:url)}
         let original=try Data(contentsOf:sample)
         let model=StudioModel(libraryDirectory:root.appendingPathComponent("Library"))
         model.inputs=[MediaItem(url:cover,part:"front"),MediaItem(url:a,part:"sidea"),MediaItem(url:b,part:"sideb")]
-        model.changeMode(.colour);model.referenceURL=resources.appendingPathComponent("Samples/Oranje-referentie.png")
+        model.changeMode(.colour);model.referenceURL=resources.appendingPathComponent("Samples/Orange-reference.png")
         model.outputFolder=nil
         try check(model.canStart,"Colour correction needs no separate output folder")
         try check(model.colourTargets.count==2 && model.colourCandidates.count==2)
@@ -48,7 +48,7 @@ import SwiftUI
         restored.changeMode(.names)
         try check(restored.inputs.count==3 && restored.inputs.contains{colourKey($0.url)==colourKey(cover)} && restored.inputs.contains{colourKey($0.url)==colourKey(firstA)},"The next step must keep sleeves and new vinyl colours together")
         // A failed colour step for the sleeve (nothing new made) shows the sleeve, not an empty list of new colours
-        model.chooseColourKind("photo");model.referenceURL=resources.appendingPathComponent("Samples/Oranje-referentie.png")
+        model.chooseColourKind("photo");model.referenceURL=resources.appendingPathComponent("Samples/Orange-reference.png")
         let before=model.outputs.count
         model.start();try? await wait(model)                                  // gives a message
         if model.outputs.count==before {try check(!model.showResults && model.selected != nil,"Without a new colour the original stays visible")}
@@ -59,7 +59,7 @@ import SwiftUI
         model.addURLs([a,b]);model.selectedID=model.inputs[0].id
         model.updateReference(true);try check(model.stateText=="2 source images · 1 references" || model.stateText=="1 source images · 1 references","Count after reference: "+model.stateText)
         model.removeSelected();try check(model.stateText=="1 source images · 0 references","Count after removing: "+model.stateText)
-        let project=root.appendingPathComponent("Zelfde.sleeveproject")
+        let project=root.appendingPathComponent("Same.sleeveproject")
         model.rememberProject(URL(fileURLWithPath:project.path,isDirectory:false));model.rememberProject(URL(fileURLWithPath:project.path,isDirectory:true))
         try check(model.recentProjects.count==1,"A project is in the list once")
         print("Both sides at once, sleeves excluded, new colours visible at once, results stay together and originals are identical.")

@@ -168,7 +168,7 @@ def refine(crop, facts, metadata_path, paths):
         return baseline_changes
 
     changes = render_segments(crop, mappings, alternative, centre, radius, px_mm)
-    from scan_feiten import VINYL_EDGE_WARNING, vinyl_edge_tone
+    from scan_facts import VINYL_EDGE_WARNING, vinyl_edge_tone
 
     previous = dict(vinyl_edge_tone(baseline_rgb, px_mm, True)['sectors'])
     examined = dict(vinyl_edge_tone(crop, px_mm, True)['sectors'])

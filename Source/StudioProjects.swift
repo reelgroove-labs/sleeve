@@ -48,7 +48,7 @@ struct WorkspaceSnapshot: Codable {
     var showResults: Bool
     var discogs: String
     var useNames: Bool
-    var useStand: Bool
+    var useOrientation: Bool
     var useColour: Bool
     var variant: String
     var referenceFromDiscogs: Bool
@@ -135,7 +135,7 @@ enum ProjectFiles {
         try JSONEncoder.studio.encode(stored).write(to:folder.appendingPathComponent("Project.json"),options:.atomic)
     }
     static func read(_ folder: URL) throws -> StudioProject {
-        var document=try JSONDecoder().decode(StudioProject.self,from:Data(contentsOf:folder.appendingPathComponent("Project.json")))
+        var document=try JSONDecoder().decode(StudioProject.self,from:StudioLegacy.upgrade(Data(contentsOf:folder.appendingPathComponent("Project.json"))))
         guard document.schemaVersion==1 else {throw CocoaError(.fileReadCorruptFile)}
         document.workspace=try resolveReferences(document.workspace,at:folder)
         for i in document.runs.indices {document.runs[i].workspace=try resolveReferences(document.runs[i].workspace,at:folder)}
@@ -204,7 +204,7 @@ extension JSONEncoder {
         if busy,let session=editingSession{return session.workspace}
         var checked=reviews
         for item in outputs {checked[item.url.path]=review(for:item)}
-        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useStand:useStand,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots)
+        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useOrientation:useOrientation,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots)
     }
     func captureProject() -> StudioProject {StudioProject(id:projectID,title:titleForEdition,workspace:captureWorkspace(),runs:runs)}
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
@@ -213,7 +213,7 @@ extension JSONEncoder {
         let sameRelease = !snapshot.discogs.isEmpty && snapshot.discogs==discogs
         let sameScans = inputs.map{$0.id}==snapshot.inputs.map{$0.id}
         mode=snapshot.mode;inputs=snapshot.inputs;outputs=snapshot.outputs.map{repairLegacyResultPart($0)};selectedID=snapshot.selectedID;showResults=snapshot.showResults
-        discogs=snapshot.discogs;useNames=snapshot.useNames;useStand=snapshot.useStand;useColour=snapshot.useColour;variant=snapshot.variant
+        discogs=snapshot.discogs;useNames=snapshot.useNames;useOrientation=snapshot.useOrientation;useColour=snapshot.useColour;variant=snapshot.variant
         referenceFromDiscogs=snapshot.referenceFromDiscogs;references=snapshot.references;referenceURL=snapshot.referenceURL;strength=snapshot.strength
         colourScope=snapshot.colourScope;colourBatch=snapshot.colourBatch;colourSelection=snapshot.colourSelection ?? Set((colourScope=="vinyl" ? colourCandidates : Array(colourCandidates.prefix(1))).map{$0.id});proposals=snapshot.proposals;outputFolder=snapshot.outputFolder;lastJobFolder=snapshot.lastJobFolder
         enlargeLabel=snapshot.enlargeLabel ?? false
@@ -239,7 +239,7 @@ extension JSONEncoder {
         guard let file=libraryURL else{return}
         if FileManager.default.fileExists(atPath:file.path) {
             do {
-                let library=try JSONDecoder().decode(StudioLibrary.self,from:Data(contentsOf:file))
+                let library=try JSONDecoder().decode(StudioLibrary.self,from:StudioLegacy.upgrade(Data(contentsOf:file)))
                 guard library.schemaVersion==1 else{throw CocoaError(.fileReadCorruptFile)}
                 queue=library.queue;recentProjects=library.recentProjects
                 for i in queue.indices where queue[i].state == .running {queue[i].state = .interrupted;queue[i].detail="The previous session ended during this task. Nothing is repeated automatically."}

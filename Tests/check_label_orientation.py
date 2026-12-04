@@ -3,7 +3,7 @@ import sys,tempfile,json,cv2,numpy as np
 from unittest.mock import patch
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'Resources' / 'Tools'))
-import scan_rechtop as R,scan_feitenroute as F
+import scan_upright as R,scan_facts_route as F
 metadata={'artists':[{'name':'First'},{'name':'Second'}],'title':'Album','tracklist':[{'title':'Track one'},{'title':'Track two'}],'labels':[{'name':'Publisher'}]}
 with patch.object(F,'release_data',return_value=metadata):
  assert F.release_words('x',disc=True)==['First / Second','Album','Track one','Track two']

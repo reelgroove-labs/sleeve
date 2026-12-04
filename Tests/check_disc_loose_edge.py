@@ -33,9 +33,9 @@ def cut(img, work, name):
     cv2.imwrite(raw, np.dstack([img, np.full(img.shape[:2], 255, np.uint8)]))
     json.dump({'scale': 1.0, 'dpi': DPI, 'scans': [{'scan': 's.tif', 'corners': [[-60, -60], [N + 60, -60], [N + 60, N + 60], [-60, N + 60]]}]},
               open(raw + '.scans.json', 'w'))
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_feiten.py'), raw, 'sidea', '--format', 'vinyl', '--out', out],
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_facts.py'), raw, 'sidea', '--format', 'vinyl', '--out', out],
                        capture_output=True, text=True)
-    f = json.load(open(out + '.feiten.json'))
+    f = json.load(open(out + '.facts.json'))
     assert 'cut_diameter_mm' in f, (r.stdout[-800:], r.stderr[-800:])
     return f['cut_diameter_mm']
 

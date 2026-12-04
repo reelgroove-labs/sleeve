@@ -13,8 +13,8 @@ with tempfile.TemporaryDirectory() as folder:
     mixed=[dict(rows[0]),dict(rows[1],part='sideb')]
     assert B.layout_from_groups(mixed)==[{'part':'','files':['Scan 1.jpeg','Scan 2.jpeg']}]
     assert B.layout_from_groups([dict(r,group='') for r in rows])==[]
-    (folder/'.anouk-referenties.json').write_text(json.dumps({'note':'kept'}))
+    (folder/'.sleeve-references.json').write_text(json.dumps({'note':'kept'}))
     B.remember_layout(rows,layout)
-    saved=json.loads((folder/'.anouk-referenties.json').read_text())
+    saved=json.loads((folder/'.sleeve-references.json').read_text())
     assert saved['scan_groups']==layout and saved['reference_files']==['Scan 8.jpeg'] and saved['note']=='kept'
 print('Arrange slots: grouping followed, mixed parts left to Sleeve, layout remembered per folder.')

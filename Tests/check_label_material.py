@@ -12,7 +12,7 @@ for diameter,ring in [(100,93),(80,72),(106,96),(100,88)]:
  # Native mask extends to physical paper beyond the printed ring.
  y=round(centre-top);x=round(centre+(diameter/2-.5)*pm-left);assert lab[y,x,3]>250,(diameter,'paper outside print discarded')
  results.append({'physical_diameter_mm':diameter,'printed_ring_mm':ring,'measured_mm':actual});print(results[-1],flush=True)
-(out/'Material-mask-controle.json').write_text(json.dumps(results,indent=2))
+(out/'Material-mask-check.json').write_text(json.dumps(results,indent=2))
 
 p=out/'printed-ring-without-material-edge.png';im=np.full((1300,1300,3),180,np.uint8);cv2.circle(im,(650,650),465,(30,30,30),3);cv2.circle(im,(650,650),36,(250,250,250),-1);cv2.putText(im,'SIDE ONE',(520,750),0,1,(30,30,30),2);cv2.imwrite(str(p),im)
 label,facts=scan_label.extract(str(p),254,material_only=True);assert label is None, facts

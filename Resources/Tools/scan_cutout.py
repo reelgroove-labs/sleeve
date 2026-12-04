@@ -12,7 +12,7 @@ out badly from the background, such as a white disc on a light grey scanner)
 Vinyl (mode "vinyl"):
 - finds the outer edge of the whole record (so not the label)
 - the record fills the square, background transparent, small spindle hole (2.6%)
-- 7" with a large centre hole: --gat 0.217
+- 7" with a large centre hole: --hole 0.217
 
 Sleeve (mode "cover"):
 - straightens a skewed sleeve automatically (up to 8 degrees)
@@ -21,8 +21,8 @@ Sleeve (mode "cover"):
 
 Usage:
   python3 scan_cutout.py cd scan.png out.png [--angle 90]
-  python3 scan_cutout.py vinyl scan.png out.png [--angle 0] [--gat 0.217]
-  python3 scan_cutout.py cover scan.png out.png [--niet-rechtzetten]
+  python3 scan_cutout.py vinyl scan.png out.png [--angle 0] [--hole 0.217]
+  python3 scan_cutout.py cover scan.png out.png [--no-straighten]
   python3 scan_cutout.py map <input folder> <output folder> [--angles angles.json]
     processes a whole folder: files ending in _cd / _cd1 / _cd2 / _dvd as a disc, the rest as a sleeve. angles.json
 = {"file_name_without_ext": degrees}
@@ -34,7 +34,7 @@ from PIL import Image, ImageDraw, ImageFilter
 Image.MAX_IMAGE_PIXELS = None
 
 HOLE = 0.138        # cd/dvd: hole diameter / disc diameter, as on the site
-HOLE_VINYL = 0.026  # lp/7": small spindle hole, as on the site (7" with a large hole: --gat 0.217)
+HOLE_VINYL = 0.026  # lp/7": small spindle hole, as on the site (7" with a large hole: --hole 0.217)
 SWEEP_MARGIN = 1.2     # search for the reading orientation: the winner must get 20% more real words than the rest
 LABEL_REFINE_MIN = 1.5 # degrees: smaller adjustments are noise of the label design (measured up to 1.3)
 LABEL_REFINE = 8.0     # degrees: fine adjustment on the text lines after the coarse measurement (and after the search in steps of 15)
@@ -968,28 +968,28 @@ def main():
 
 def main_with_memory():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('modus', choices=['cd', 'vinyl', 'cover', 'map'])
-    p.add_argument('invoer'); p.add_argument('uitvoer')
+    p.add_argument('kind', choices=['cd', 'vinyl', 'cover', 'map'])
+    p.add_argument('input'); p.add_argument('output')
     p.add_argument('--angle', type=float, default=0, help='cd/vinyl: rotation; cover: extra rotation on top of the automatic one')
-    p.add_argument('--gat', type=float, help='hole diameter as a fraction of the disc (e.g. 0.217 for a 7" with a large hole)')
-    p.add_argument('--niet-rechtzetten', action='store_true', help='don’t straighten the cover automatically')
+    p.add_argument('--hole', type=float, help='hole diameter as a fraction of the disc (e.g. 0.217 for a 7" with a large hole)')
+    p.add_argument('--no-straighten', action='store_true', help='don’t straighten the cover automatically')
     p.add_argument('--angles', help='json with angles per file (folder mode)')
-    p.add_argument('--onvolledig-toestaan',action='store_true',help='test only: leave missing parts transparent')
+    p.add_argument('--allow-incomplete',action='store_true',help='test only: leave missing parts transparent')
     p.add_argument('--auto', action='store_true', help='cd/vinyl: straight text automatically horizontal (--angle is added on top, e.g. 180)')
     a = p.parse_args()
-    if a.modus in ('cd', 'vinyl'):
-        cut_disc(a.invoer, a.uitvoer, a.angle, vinyl=(a.modus == 'vinyl'), hole=a.gat, auto=a.auto, allow_incomplete=a.onvolledig_toestaan)
-    elif a.modus == 'cover':
-        hoek = crop_cover(a.invoer, a.uitvoer, not a.niet_rechtzetten, a.angle)
-        if hoek: print(f'straightened: {hoek:+.1f} degrees')
+    if a.kind in ('cd', 'vinyl'):
+        cut_disc(a.input, a.output, a.angle, vinyl=(a.kind == 'vinyl'), hole=a.hole, auto=a.auto, allow_incomplete=a.allow_incomplete)
+    elif a.kind == 'cover':
+        turned = crop_cover(a.input, a.output, not a.no_straighten, a.angle)
+        if turned: print(f'straightened: {turned:+.1f} degrees')
     else:
         angles = json.load(open(a.angles)) if a.angles else {}
-        os.makedirs(a.uitvoer, exist_ok=True)
-        for f in sorted(os.listdir(a.invoer)):
+        os.makedirs(a.output, exist_ok=True)
+        for f in sorted(os.listdir(a.input)):
             b, ext = os.path.splitext(f)
             if ext.lower() not in ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'):
                 continue
-            src = os.path.join(a.invoer, f); dst = os.path.join(a.uitvoer, b + '.png')
+            src = os.path.join(a.input, f); dst = os.path.join(a.output, b + '.png')
             if re.search(r'_(side[a-d]|sideone|sidetwo|lp\d?|vinyl)$', b):
                 cut_disc(src, dst, angles.get(b, 0), vinyl=True); print('vinyl ', b)
             elif re.search(r'_(cd|cd\d|dvd|dvd\d|disc\d?)$', b):

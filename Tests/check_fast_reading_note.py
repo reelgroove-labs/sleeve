@@ -3,7 +3,7 @@ reads fast (CPU). Orientation and side are then less certain, which is stated in
 in 'applied'). Read with the accurate model: no note."""
 import os, sys, tempfile, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources', 'Tools'))
-import scan_rechtop as R, scan_feitenroute as FR
+import scan_upright as R, scan_facts_route as FR
 img = np.full((120, 700, 3), 255, np.uint8); cv2.putText(img, 'Jerusalem 3:55', (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 3)
 R.FAST_READS = 0; R.accurate_is_slow = lambda: True
 lines = R.ocr_lines(img)

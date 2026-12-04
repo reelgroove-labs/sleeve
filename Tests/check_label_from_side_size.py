@@ -18,7 +18,7 @@ img[r < 3.6 * pm] = 245
 img += rng.normal(0, 2.5, img.shape)
 work = tempfile.mkdtemp(); side = os.path.join(work, 'x_sidea.png')
 Image.fromarray(img.clip(0, 255).astype(np.uint8)).save(side, dpi=(300, 300))
-cmd = [sys.executable, os.path.join(ROOT, 'Tools', 'scan_feitenroute.py'), '--part', 'labela', '--out', os.path.join(work, 'o'),
+cmd = [sys.executable, os.path.join(ROOT, 'Tools', 'scan_facts_route.py'), '--part', 'labela', '--out', os.path.join(work, 'o'),
        '--work', os.path.join(work, 'w'), '--decision', json.dumps({'rotate': 0}), '--label-enlarged-mm', '1', side]
 p = subprocess.run(cmd, capture_output=True, text=True)
 assert p.returncode == 0, p.stderr[-600:]
@@ -30,7 +30,7 @@ assert w_mm < 100.6, f'separate label from the side not at its own size: {w_mm} 
 
 import studio_bridge as B
 out = Path(work) / 'o2'; out.mkdir()
-(out / 'Studio-verwerking.json').write_text(json.dumps({'results': [
+(out / 'Studio-processing.json').write_text(json.dumps({'results': [
     {'part': 'sidea', 'path': str(out / 'k_sidea.png'), 'applied': 'x; user retouch: paper label and printing enlarged 1 mm radially (2 mm diameter); centre hole preserved'},
     {'part': 'sideb', 'path': str(out / 'k_sideb.png'), 'applied': 'label from one scan'}]}))
 assert B.label_grown(B.side_result_for(out, out / 'k_sidea.png')) == 1.0

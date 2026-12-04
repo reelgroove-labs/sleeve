@@ -10,13 +10,14 @@ measured in the overlap; also for the difficult greys
 
 Usage:
   python3 scan_stitch.py out.png part1.jpg part2.jpg part3.jpg ...
-    [--geen-kleur]         do not even out colours
-    [--vorm hoes|plaat]    sleeve or record; by default it finds out itself
-    [--referentie N]       piece N (1 = first) is the colour reference (default: the piece with most overlap)
+    [--no-colour]          do not even out colours
+    [--shape sleeve|record] sleeve or record; by default it finds out itself
+    [--reference N]        piece N (1 = first) is the colour reference (default: the piece with most overlap)
 
 The orientation of the result is that of the first part. Output: png with transparency where there was no scan.
 Then scan_cutout.py (cover/vinyl) if needed, and the watermark step."""
 import argparse, os, sys, gc, contextlib, math
+import scan_legacy
 from scan_progress import progress
 from scan_blend import detail_blur
 from scan_fields import GainPlane, CorrectedImage, FieldGain
@@ -75,7 +76,7 @@ def open_srgb(path, factor=1.0):
     return image
 
 
-LICHTKOLOM = None   # only with --lichtkolom (transparent vinyl): light correction per scanner column, see scan_lichtkolom.py
+LIGHT_COLUMNS = None   # only with --light-columns (transparent vinyl): light correction per scanner column, see scan_light_columns.py
 
 
 def load_into(path,target):
@@ -86,20 +87,20 @@ def load_into(path,target):
             stop=min(image.height,start+256)
             with image.crop((0,start,image.width,stop)) as band:
                 target[start:stop]=cv2.cvtColor(np.asarray(band),cv2.COLOR_RGB2BGR)
-            if LICHTKOLOM is not None:
-                import scan_lichtkolom
-                scan_lichtkolom.apply(target,LICHTKOLOM,rows=(start,stop,image.height))
+            if LIGHT_COLUMNS is not None:
+                import scan_light_columns
+                scan_light_columns.apply(target,LIGHT_COLUMNS,rows=(start,stop,image.height))
             flush_array_rows(target,start,stop)
 
 
 def load(path,f=1.0,consume_cache=False):
     """Read BGR in sRGB, optionally resized; no source file is modified."""
     try:
-        if LICHTKOLOM is not None:
-            import scan_lichtkolom
+        if LIGHT_COLUMNS is not None:
+            import scan_light_columns
             with open_srgb(path,f) as image:
                 bgr=cv2.cvtColor(np.asarray(image),cv2.COLOR_RGB2BGR)
-            if not scan_lichtkolom.apply(bgr,LICHTKOLOM):
+            if not scan_light_columns.apply(bgr,LIGHT_COLUMNS):
                 print(f'light columns: {os.path.basename(path)} does not belong to this glass; not corrected',flush=True)
             return bgr
         from scan_previews import get
@@ -720,7 +721,7 @@ SEAM_LEVEL = False   # off: it shifted the tone along the scan edges and with it
 if os.environ.get('SLEEVE_SEAM_LEVEL') == '1':
     SEAM_LEVEL = True  # option 'Level tone across the seams' (0.5.33): only for the pixels, the edges come from a normal run
                      # Deena front 1-1.4 mm in the fixed test, 13 Nov); on the backs it made hardly any difference
-GLASS_FILE = '.sleeve-glas.json'   # the measured light pattern, kept with the scans (same scanner, same session)
+GLASS_FILE = '.sleeve-glass.json'   # the measured light pattern, kept with the scans (same scanner, same session)
 
 
 def glass_apply(img, ks, H, Tsh, sizes, height, width, pattern, q=8):
@@ -746,7 +747,7 @@ def glass_load(path, sizes, ks):
     resolution; the working scale may differ, that is a fixed factor)."""
     import json
     try:
-        data = json.load(open(path))
+        data = scan_legacy.load(path)
     except (OSError, ValueError, TypeError):
         return None
     w0, h0 = data.get('scan_size', [0, 0])
@@ -1072,13 +1073,13 @@ def apply_field(arr, d, q, interp):
 
 
 TONE_INSET_MM = 2.5     # the coarse tone is only measured on the part itself, this far inside the edge that was found
-                        # (= the shadow size of scan_feiten.trim_edge_lines; about 1 sigma of TONE_SIGMA)
+                        # (= the shadow size of scan_facts.trim_edge_lines; about 1 sigma of TONE_SIGMA)
 
 
 def tone_support(out, ox, oy, meta, part, fmt, px_mm, height, width, workbase):
     """Fact: what lies outside the edge that was found never reaches the final result; so the coarse tone is only
     measured on the part itself. Lid, background and edge shadow differ per scan and gave a different haze per scan
-    or a small step in the edge of the part (sleeve, insert, record, CD). The edge is searched with scan_feiten on
+    or a small step in the edge of the part (sleeve, insert, record, CD). The edge is searched with scan_facts on
     the normal blend (same code and rules as the route after it); `out` is that blend at working scale, cropped to
     what was scanned (ox, oy = the crop on the canvas).
     
@@ -1088,7 +1089,7 @@ def tone_support(out, ox, oy, meta, part, fmt, px_mm, height, width, workbase):
     shadow outside the edge moved a weak edge 2.2 mm). None if no edge was found."""
     import json, shutil, subprocess, tempfile
     here = os.path.dirname(os.path.abspath(__file__))
-    d = tempfile.mkdtemp(prefix='toon_', dir=os.path.dirname(os.path.abspath(workbase)) or '.')
+    d = tempfile.mkdtemp(prefix='tone_', dir=os.path.dirname(os.path.abspath(workbase)) or '.')
     try:
         img = os.path.join(d, 'mix.png'); crop = os.path.join(d, 'crop.png')
         # search the edge at half the working scale: 4x fewer pixels, and the edge is used 2.5 mm inwards anyway
@@ -1098,14 +1099,14 @@ def tone_support(out, ox, oy, meta, part, fmt, px_mm, height, width, workbase):
         if not cv2.imwrite(img, half, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
             return None
         json.dump(meta, open(img + '.scans.json', 'w'))
-        cmd = [sys.executable, os.path.join(here, 'scan_feiten.py'), img, part, '--out', crop] + (['--format', fmt] if fmt else [])
+        cmd = [sys.executable, os.path.join(here, 'scan_facts.py'), img, part, '--out', crop] + (['--format', fmt] if fmt else [])
         subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        F = json.load(open(crop + '.feiten.json'))
+        F = json.load(open(crop + '.facts.json'))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    if F.get('verdict') not in ('GOED', 'TWIJFEL'):
+    if F.get('verdict') not in ('GOOD', 'DOUBT'):
         return None
     x_h, x_w = out.shape[:2]
     O = np.zeros((height, width), np.uint8)
@@ -1151,14 +1152,14 @@ def tone_blur(x, m, sup, sigma, blur):
 def scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi, small=False):
     """Where every scan lies in the (cropped) output image: the .scans.json next to the result (small: the small
     scale)."""
-    klein = a.klein or small
+    reduced = a.small or small
     outlines = []
     for k in order:
         hk, wk = int(a_sizes[k][1]), int(a_sizes[k][0])
         cor = np.float32([[0, 0], [wk, 0], [wk, hk], [0, hk]]).reshape(-1, 1, 2)
         cor = cv2.perspectiveTransform(cv2.perspectiveTransform(cor, Tsh @ H[k]), O).reshape(-1, 2)
-        outlines.append({'scan': os.path.basename(a.delen[k]), 'corners': (cor / (1 if (klein or f >= 1) else f)).round(1).tolist()})
-    return {'scale': 1 if (klein or f >= 1) else 1 / f, 'dpi': (ref_dpi or 0) * (f if (klein and f < 1) else 1), 'scans': outlines}
+        outlines.append({'scan': os.path.basename(a.scans[k]), 'corners': (cor / (1 if (reduced or f >= 1) else f)).round(1).tolist()})
+    return {'scale': 1 if (reduced or f >= 1) else 1 / f, 'dpi': (ref_dpi or 0) * (f if (reduced and f < 1) else 1), 'scans': outlines}
 
 
 def feather_weight(mask):
@@ -1815,46 +1816,46 @@ def main():
 
 def main_with_resources(resources,lease=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('uitvoer'); p.add_argument('delen', nargs='+')
-    p.add_argument('--geen-kleur', action='store_true')
-    p.add_argument('--niet-op-vinyl', default='', help='use this scan (file name) only where no other scan lies (label scan)')
-    p.add_argument('--belichting-alleen', default='', help='with --geen-kleur: even out only this scan (file name) with the others')
-    p.add_argument('--lichtkolom', default=None, help='transparent vinyl: light correction per scanner column from this profile (scan_lichtkolom.py)')
-    p.add_argument('--rechtop',action='store_true',help=argparse.SUPPRESS)
-    p.add_argument('--snelle-tussenbestanden',action='store_true',help=argparse.SUPPRESS)
-    p.add_argument('--referentie', type=int)
-    p.add_argument('--plaat-onderdeel', action='store_true', help=argparse.SUPPRESS)   # facts route: this is a record (gloss is not shadow here)
-    p.add_argument('--toon-onderdeel', default=None, help=argparse.SUPPRESS)   # facts route: which part this is (for finding the edge of the tone)
-    p.add_argument('--toon-format', default=None, help=argparse.SUPPRESS)
-    p.add_argument('--klein', action='store_true', help='output at ~300 dpi (fast) instead of full scan resolution')
-    p.add_argument('--vorm', choices=['auto', 'hoes', 'plaat', 'geen', 'ruw'], default='auto', help='hoes = square, plaat = round, geen = by color only, ruw = whole scans, no cropping (default: decide automatically)')
+    p.add_argument('output'); p.add_argument('scans', nargs='+')
+    p.add_argument('--no-colour', action='store_true')
+    p.add_argument('--not-on-vinyl', default='', help='use this scan (file name) only where no other scan lies (label scan)')
+    p.add_argument('--exposure-only', default='', help='with --no-colour: even out only this scan (file name) with the others')
+    p.add_argument('--light-columns', default=None, help='transparent vinyl: light correction per scanner column from this profile (scan_light_columns.py)')
+    p.add_argument('--upright',action='store_true',help=argparse.SUPPRESS)
+    p.add_argument('--fast-intermediates',action='store_true',help=argparse.SUPPRESS)
+    p.add_argument('--reference', type=int)
+    p.add_argument('--record-part', action='store_true', help=argparse.SUPPRESS)   # facts route: this is a record (gloss is not shadow here)
+    p.add_argument('--tone-part', default=None, help=argparse.SUPPRESS)   # facts route: which part this is (for finding the edge of the tone)
+    p.add_argument('--tone-format', default=None, help=argparse.SUPPRESS)
+    p.add_argument('--small', action='store_true', help='output at ~300 dpi (fast) instead of full scan resolution')
+    p.add_argument('--shape', choices=['auto', 'sleeve', 'record', 'none', 'raw'], default='auto', help='sleeve = square, record = round, none = by color only, raw = whole scans, no cropping (default: decide automatically)')
     a = p.parse_args()
-    if a.lichtkolom:
-        import scan_lichtkolom
-        global LICHTKOLOM
-        LICHTKOLOM=scan_lichtkolom.load_profile(a.lichtkolom)
-        print(f'light columns: profile {a.lichtkolom} ({len(LICHTKOLOM["columns"])} columns)',flush=True)
+    if a.light_columns:
+        import scan_light_columns
+        global LIGHT_COLUMNS
+        LIGHT_COLUMNS=scan_light_columns.load_profile(a.light_columns)
+        print(f'light columns: profile {a.light_columns} ({len(LIGHT_COLUMNS["columns"])} columns)',flush=True)
     cv2.setNumThreads(2)
-    if len(a.delen) < 2:
+    if len(a.scans) < 2:
         sys.exit('at least two partial scans needed')
 
     # reduce large scans (1200 dpi) first: a Mac with 8 GB freezes otherwise. One factor for all parts, otherwise they
     # no longer fit together.
     from PIL import Image as _I
     _I.MAX_IMAGE_PIXELS = None
-    metadata = [_I.open(path) for path in a.delen]
+    metadata = [_I.open(path) for path in a.scans]
     max_source_pixels=max(im.width*im.height for im in metadata)
     # Reserve the larger of preparation and full-source decoding before allocating.
     # Admission only shrinks later, so concurrent workers cannot deadlock upgrading.
-    reserve=max(29+max(0,len(a.delen)-4)*3, int(np.ceil((max_source_pixels*8+512*1024**2)/(64*1024**2))))
-    if a.toon_format == 'vinyl' and reserve > int(os.environ.get('SLEEVE_MEMORY_SLOTS', '72')):
+    reserve=max(29+max(0,len(a.scans)-4)*3, int(np.ceil((max_source_pixels*8+512*1024**2)/(64*1024**2))))
+    if a.tone_format == 'vinyl' and reserve > int(os.environ.get('SLEEVE_MEMORY_SLOTS', '72')):
         for im in metadata: im.close()
         raise ValueError('These scans cannot be prepared safely with the available memory; '
                          'process fewer scans together. No lower-resolution export was made.')
-    weight = reserve if a.toon_format == 'vinyl' else min(70, reserve)
+    weight = reserve if a.tone_format == 'vinyl' else min(70, reserve)
     lease=resources.enter_context(MemoryLease(weight,phase='Opening partial scans'))
     import scan_dpi
-    dpis = [scan_dpi.read(path) for path in a.delen]          # fact: EXIF/JFIF read properly (scan_dpi)
+    dpis = [scan_dpi.read(path) for path in a.scans]          # fact: EXIF/JFIF read properly (scan_dpi)
     ref_dpi = max(dpis) if all(50<d<5000 for d in dpis) else None
     ratios = [ref_dpi/d for d in dpis] if ref_dpi else [1.]*len(dpis)
     longest = max(max(im.size)*ratio for im,ratio in zip(metadata,ratios))
@@ -1863,17 +1864,17 @@ def main_with_resources(resources,lease=None):
         print('Different scan resolutions normalized: '+', '.join(str(round(d))+' dpi' for d in dpis),flush=True)
     f = min(1.0, MAX_SIDE / longest)
     if f < 1:
-        print(f'computing at factor {f:.3f} ({int(longest * f)} px); output at ' + ('that scale' if a.klein else f'full resolution ({longest} px)'))
-    if f < 1 and not a.klein:
+        print(f'computing at factor {f:.3f} ({int(longest * f)} px); output at ' + ('that scale' if a.small else f'full resolution ({longest} px)'))
+    if f < 1 and not a.small:
         # Check scratch requirements before expensive alignment/blending can trigger swap.
-        MappedScanStore(a.delen,range(len(a.delen)),load)
+        MappedScanStore(a.scans,range(len(a.scans)),load)
     source_scales = [f*ratio for ratio in ratios]
     px_mm = ref_dpi * f / 25.4 if ref_dpi else None      # canvas pixels per mm (working scale)
-    imgs=[];progress('Opening partial scans',0,len(a.delen))
-    for index,(fn,scale) in enumerate(zip(a.delen,source_scales)):
-        imgs.append(load(fn,scale,consume_cache=True));progress('Opening partial scans',index+1,len(a.delen))
+    imgs=[];progress('Opening partial scans',0,len(a.scans))
+    for index,(fn,scale) in enumerate(zip(a.scans,source_scales)):
+        imgs.append(load(fn,scale,consume_cache=True));progress('Opening partial scans',index+1,len(a.scans))
     progress('Detecting edges and background')
-    if a.vorm == 'ruw':
+    if a.shape == 'raw':
         # Facts approach: no guess about what is lid; matching points on the whole scan (a plain lid gives no points
         # anyway), except the scan edge itself.
         def whole(im):
@@ -1897,10 +1898,10 @@ def main_with_resources(resources,lease=None):
         feats2 = [features(faint_print(im), fmask(im, v)) for im, v in zip(imgs, valid)]
         H2, ref2, W2, missing2 = place(len(imgs), feats2)
         if len(missing2) < len(missing):
-            print('NOTE: aligned on faint print (contrast raised for matching only): ' + ', '.join(os.path.basename(a.delen[k]) for k in missing if k not in missing2), flush=True)
+            print('NOTE: aligned on faint print (contrast raised for matching only): ' + ', '.join(os.path.basename(a.scans[k]) for k in missing if k not in missing2), flush=True)
             H, ref, W, missing = H2, ref2, W2, missing2
         feats2 = None
-    if missing and a.vorm == 'ruw' and len(H) >= 2:
+    if missing and a.shape == 'raw' and len(H) >= 2:
         # Then: no shared print, but there are the paper edges (scan_edges): they run straight on across the part
         # scans.
         import scan_edges
@@ -1910,7 +1911,7 @@ def main_with_resources(resources,lease=None):
             on_edges = {}; print(f'edge placement not possible: {error}', flush=True)
         for k, Hk in on_edges.items():
             H[k] = Hk
-            print('NOTE: placed on its paper edges (no print in common with the other scans): ' + os.path.basename(a.delen[k]), flush=True)
+            print('NOTE: placed on its paper edges (no print in common with the other scans): ' + os.path.basename(a.scans[k]), flush=True)
         missing = [k for k in missing if k not in H]
     if missing:
         unresolved = []
@@ -1919,14 +1920,14 @@ def main_with_resources(resources,lease=None):
             h,w = gray.shape; gray = gray[int(.15*h):int(.85*h),int(.15*w):int(.85*w)]
             detail = gray-cv2.GaussianBlur(gray,(0,0),3)
             if (np.abs(detail)>8).mean() < .001:
-                print('NOTE: left out, no print in common and no paper edge to place it on: '+os.path.basename(a.delen[k]))
+                print('NOTE: left out, no print in common and no paper edge to place it on: '+os.path.basename(a.scans[k]))
             else:
                 unresolved.append(k)
         if unresolved or len(H)<2:
-            raise ValueError('Not all scans fit together reliably: ' + ', '.join(a.delen[k] for k in missing) + '. Select only parts of the same side.')
+            raise ValueError('Not all scans fit together reliably: ' + ', '.join(a.scans[k] for k in missing) + '. Select only parts of the same side.')
     order = [k for k in range(len(imgs)) if k in H]
-    if a.referentie:
-        r = a.referentie - 1
+    if a.reference:
+        r = a.reference - 1
         Hr = np.linalg.inv(H[r]); H = {k: Hr @ v for k, v in H.items()}; ref = r
 
     # orientation always from the first part (the colour reference can be another part)
@@ -1953,8 +1954,8 @@ def main_with_resources(resources,lease=None):
 
     fields = {}; support = None
     # Isolated research switch: never enabled by the app or ordinary pipeline.
-    groove_probe = a.plaat_onderdeel and os.environ.get('SLEEVE_GROOVE_FLOW_PROBE') == '1'
-    if LOCAL_ALIGN and a.vorm == 'ruw' and (not a.plaat_onderdeel or groove_probe) and len(order) > 1:
+    groove_probe = a.record_part and os.environ.get('SLEEVE_GROOVE_FLOW_PROBE') == '1'
+    if LOCAL_ALIGN and a.shape == 'raw' and (not a.record_part or groove_probe) and len(order) > 1:
         progress('Laying partial scans on each other locally')
         alignment_images = {k: faint_print(warped[k]) for k in order} if groove_probe else warped
         fields = local_fields(alignment_images, frames, order, px_mm, log=lambda t: print(t, flush=True))
@@ -1972,24 +1973,24 @@ def main_with_resources(resources,lease=None):
     # colour the sleeve has (white and grey cannot be told from the lid by colour, and the lid gets greyer the thicker
     # the sleeve).
     square = None; disc_c = None
-    if a.vorm == 'ruw':
+    if a.shape == 'raw':
         # Facts approach: cut nothing away, stitch the whole scans; cutting happens afterwards by facts
-        # (scan_feiten.py).
+        # (scan_facts.py).
         for k in order:
             masks[k] = frames[k].copy()
-    if a.vorm not in ('geen', 'ruw'):
+    if a.shape not in ('none', 'raw'):
         Gx, Gy, gmean, cover = edge_maps(warped, frames, order, size)
         G = np.hypot(Gx, Gy)
         # Opened inside: the stitched area is about twice as long as wide (Deena & Jim: 6 part scans, ~61 x 30 cm).
         # Then find a rectangle of 2:1; Sleeve splits it into two panels afterwards.
         spread = max(size) / min(size) >= SPREAD_ASPECT
-        sq = find_square(Gx, Gy, size, ratio=2.0 if spread else 1.0, px_mm=px_mm) if a.vorm in ('auto', 'hoes') else None
-        ci = find_circle(gmean, cover, G) if a.vorm == 'plaat' or (a.vorm == 'auto' and not spread) else None
+        sq = find_square(Gx, Gy, size, ratio=2.0 if spread else 1.0, px_mm=px_mm) if a.shape in ('auto', 'sleeve') else None
+        ci = find_circle(gmean, cover, G) if a.shape == 'record' or (a.shape == 'auto' and not spread) else None
         if os.environ.get('STITCH_DEBUG'): print('DEBUG square support', None if sq is None else round(sq[3], 1), 'circle', None if ci is None else round(ci[0], 1))
         # Doubt (circle almost as strong as the square, such as transparent vinyl on the white lid, To Get Her
         # Together): the spindle hole decides.
         holed = ci is not None and sq is not None and not sq[4] and ci[0] > .85 * sq[3] and centre_hole(gmean, cover, ci[1])
-        is_disc = ci is not None and (sq is None or a.vorm == 'plaat' or (not sq[4] and (ci[0] > 1.15 * sq[3] or holed)))
+        is_disc = ci is not None and (sq is None or a.shape == 'record' or (not sq[4] and (ci[0] > 1.15 * sq[3] or holed)))
         if is_disc:
             cx, cy, r = (v / 0.2 for v in ci[1])
             disc = np.zeros((size[1], size[0]), np.uint8)
@@ -2019,7 +2020,7 @@ def main_with_resources(resources,lease=None):
     wts={k:work.put(('weight',k),feather_weight(masks[k])) for k in ks}
     gainm={}
     paper_white={}
-    if a.toon_format == 'vinyl' and a.toon_onderdeel == 'insert' and len(ks)>1:
+    if a.tone_format == 'vinyl' and a.tone_part == 'insert' and len(ks)>1:
         from scan_paper_light import agreement,paper_samples
         qw,qh=max(1,width//4),max(1,height//4)
         previews=[];preview_masks=[]
@@ -2037,14 +2038,14 @@ def main_with_resources(resources,lease=None):
             print('PAPER_WHITE: '+__import__('json').dumps(paper),flush=True)
         previews=preview_masks=None
     progress('Matching exposure between partial scans',0,len(ks))
-    glass_path=os.path.join(os.path.dirname(os.path.abspath(a.delen[0])),GLASS_FILE)
-    if not a.geen_kleur and len(ks)>1 and not a.plaat_onderdeel:
+    glass_path=os.path.join(os.path.dirname(os.path.abspath(a.scans[0])),GLASS_FILE)
+    if not a.no_colour and len(ks)>1 and not a.record_part:
         # first the light pattern of the glass out of the raw scans (otherwise the light field per scan extends that
         # pattern as a slope over the whole scan: Urban Solitude backs, left 99.6 / right 95); kept with the scans,
         # for the records of the same release
         progress('Measuring the light of the scanner glass')
         glass_fields(img,masks,ks,H,Tsh,a_sizes,height,width,px_mm,log=lambda t:print(t,flush=True),save=glass_path)
-    elif GLASS_FOR_RECORDS and not a.geen_kleur and len(ks)>1 and a.plaat_onderdeel:
+    elif GLASS_FOR_RECORDS and not a.no_colour and len(ks)>1 and a.record_part:
         # record: do not measure on the vinyl (the grooves shine differently per direction), but do use the pattern of
         # a sleeve from the same folder
         stored=glass_load(glass_path,a_sizes,ks)
@@ -2052,8 +2053,8 @@ def main_with_resources(resources,lease=None):
             glass_apply(img,ks,H,Tsh,a_sizes,height,width,stored['pattern'])
             pat=np.asarray(stored['pattern'])
             print(f'scanner light pattern from the sleeve scans in this folder: {100*(pat.min()-1):+.1f}% to {100*(pat.max()-1):+.1f}%',flush=True)
-    only=[k for k in ks if a.belichting_alleen and os.path.basename(a.delen[k])==a.belichting_alleen] if a.belichting_alleen else []
-    if not a.geen_kleur or only:
+    only=[k for k in ks if a.exposure_only and os.path.basename(a.scans[k])==a.exposure_only] if a.exposure_only else []
+    if not a.no_colour or only:
         done=[ref];todo=[k for k in ks if k!=ref]
         if only:
             # even out only this scan (the label scan, often from another session) with the rest; the other part scans
@@ -2080,8 +2081,8 @@ def main_with_resources(resources,lease=None):
         for k in only:                                     # which exposure the label scan got (log)
             g_=img[k].gain
             if isinstance(g_,FieldGain):g_=g_.plane
-            if isinstance(g_,GainPlane):print('label scan exposure: %s x%s'%(os.path.basename(a.delen[k]),'/'.join('%.3f'%float(np.exp(c[0])) for c in g_.coefficients[::-1])),flush=True)
-    if not a.geen_kleur and len(ks)>1:
+            if isinstance(g_,GainPlane):print('label scan exposure: %s x%s'%(os.path.basename(a.scans[k]),'/'.join('%.3f'%float(np.exp(c[0])) for c in g_.coefficients[::-1])),flush=True)
+    if not a.no_colour and len(ks)>1:
         for k in ks:
             if isinstance(img[k].gain,FieldGain):gainm[k]=img[k].gain
     # Which part scan per spot. Fact: sharpness only says something where there is detail (text, print); there the
@@ -2097,7 +2098,7 @@ def main_with_resources(resources,lease=None):
         # one extra row at the bottom (copy of the last): with a height just above a multiple of 768 the last band
         # otherwise fell outside the reduced map and stitching stopped (0.5.29)
         dk=cv2.distanceTransform(mk,cv2.DIST_L2,5);depth.append(np.concatenate([dk,dk[-1:]],0))
-    if a.plaat_onderdeel:
+    if a.record_part:
         # Record: gloss in the grooves depends on the direction, not on sharpness. Only strong detail (label, edge)
         # counts; this coarse threshold (measured at 1/4) gave clean vinyl. With the fine threshold of paper the
         # patchwork returned (Urban Solitude blue side B, 12 Nov).
@@ -2123,7 +2124,7 @@ def main_with_resources(resources,lease=None):
                 g=cv2.cvtColor(np.clip(img[k][top:bottom],0,255).astype(np.uint8),cv2.COLOR_BGR2GRAY).astype(np.float32)
                 sigma = SHARP_SIGMA_MM*px_mm if px_mm else 25
                 sh = (masked_detail_energy(g, masks[k][top:bottom], sigma)
-                      if a.toon_format == 'vinyl' else cv2.GaussianBlur(cv2.Laplacian(g,cv2.CV_32F)**2,(0,0),sigma))[y0-top:y1-top:4,::4]
+                      if a.tone_format == 'vinyl' else cv2.GaussianBlur(cv2.Laplacian(g,cv2.CV_32F)**2,(0,0),sigma))[y0-top:y1-top:4,::4]
                 sh[~masks[k][y0:y1:4,::4]]=0
                 m=sh if m is None else np.maximum(m,sh)
                 work.drop_pages()
@@ -2131,10 +2132,10 @@ def main_with_resources(resources,lease=None):
         tops=np.concatenate(tops) if tops else np.zeros(0,np.float32)
         floor=float(np.percentile(tops,40))*3.0 if tops.size else 0.0
         tops=None
-    # --niet-op-vinyl: this scan (the label scan) only supplies where no other scan lies; the label itself comes in
-    # later (scan_feitenroute.paste_label). A label scan from another session was rotated 180 degrees; there the
+    # --not-on-vinyl: this scan (the label scan) only supplies where no other scan lies; the label itself comes in
+    # later (scan_facts_route.paste_label). A label scan from another session was rotated 180 degrees; there the
     # shadow of the grooves reverses and it gave groove jumps in the vinyl (Together Alone yellow A, 20 Nov).
-    excl={k for k in ks if a.niet_op_vinyl and os.path.basename(a.delen[k])==a.niet_op_vinyl and len(ks)>1}
+    excl={k for k in ks if a.not_on_vinyl and os.path.basename(a.scans[k])==a.not_on_vinyl and len(ks)>1}
     if excl:
         # only if that scan lies differently from the rest (rotated more than 20 degrees): then the groove shadow is
         # wrong
@@ -2144,7 +2145,7 @@ def main_with_resources(resources,lease=None):
         turned={k:abs((ang(k)-mid+180)%360-180) for k in excl}
         excl={k for k,v in turned.items() if v>20}
         print(('label scan not used on the vinyl where other scans lie: %s (turned %.0f degrees against the other scans)' if excl else
-               'label scan lies like the other scans (%s, %.0f degrees): also used on the vinyl')%(a.niet_op_vinyl,max(turned.values())),flush=True)
+               'label scan lies like the other scans (%s, %.0f degrees): also used on the vinyl')%(a.not_on_vinyl,max(turned.values())),flush=True)
     # Keep the same 102-row convolution halo; wider bands avoid recomputing it.
     for y0 in range(0,height,768):
         y1=min(height,y0+768);top=max(0,y0-102);bottom=min(height,y1+102)
@@ -2155,7 +2156,7 @@ def main_with_resources(resources,lease=None):
             # sharpness over about 0.7 mm: wider counted the shadow line along the edge of a sleeve as 'sharp' (the
             # blurred scan won the text there, Urban Solitude back)
             sigma = SHARP_SIGMA_MM*px_mm if px_mm else 25
-            paper_detail = not a.plaat_onderdeel and a.toon_format == 'vinyl'
+            paper_detail = not a.record_part and a.tone_format == 'vinyl'
             sh = (masked_detail_energy(g, masks[k][top:bottom], sigma)
                   if paper_detail else cv2.GaussianBlur(cv2.Laplacian(g,cv2.CV_32F)**2,(0,0),sigma))[y0-top:y1-top]
             sh[~masks[k][y0:y1]]=-1.0
@@ -2164,7 +2165,7 @@ def main_with_resources(resources,lease=None):
             d=cv2.resize(depth[n][r0:r1],(width,(r1-r0)*q),interpolation=cv2.INTER_LINEAR)[y0-r0*q:y0-r0*q+(y1-y0)]
             if d.shape[0]<y1-y0:d=np.pad(d,((0,y1-y0-d.shape[0]),(0,0)),mode='edge')
             d[~masks[k][y0:y1]]=-1.0
-            if not a.plaat_onderdeel:
+            if not a.record_part:
                 # sleeve: outside text the choice of 0.5.28 (sharpness over about 25 px, weighted by the distance to
                 # the scan edge). Choosing the deepest scan moved the sleeve edge 1-1.4 mm where a sleeve was not flat
                 # (Deena front, Queen insert, fixed test 13 Nov).
@@ -2182,7 +2183,7 @@ def main_with_resources(resources,lease=None):
         # real detail (text, print, the edge of a record): the sharpest. Also small, light text: there one scan is
         # clearly sharper than the other (a blurred scan gave double letters, Urban Solitude back).
         detail=(first>floor)|((first>DETAIL_RATIO*np.maximum(second,1e-6))&(first>.3*floor))
-        if not a.plaat_onderdeel:
+        if not a.record_part:
             # sleeve: only where one scan is clearly sharper (small text that is blurred in another scan). Single
             # letters were then swallowed again by the scan around them when making the map coherent; so take the
             # whole text block (about 1.5 mm around the letters) from the scan that is sharpest there on average.
@@ -2221,12 +2222,12 @@ def main_with_resources(resources,lease=None):
         if seams is not None:best[:]=np.where(seams<255,seams,best)
         if os.environ.get('STITCH_BEST'):cv2.imwrite(os.environ['STITCH_BEST'],(best.astype(np.float32)*(255/max(1,len(ks)-1))).astype(np.uint8))   # helper image: which part scan per spot
         if os.environ.get('STITCH_CHOICE_ONLY'):
-            # quick test (Tests/feiten/snel.py): only the choice of which part scan where, at working scale; no final
+            # quick test (Tests/facts/quick.py): only the choice of which part scan where, at working scale; no final
             # image
             lab_=np.full(best.shape,255,np.uint8)
             for n_,k_ in enumerate(ks):lab_[(best==n_)&masks[k_]]=k_   # number of the scan in the input: equal between versions
             cv2.imwrite(os.environ['STITCH_CHOICE_ONLY'],lab_);sys.exit(0)
-        if not a.geen_kleur:
+        if not a.no_colour:
             progress('Levelling tone across the seams')
             if SEAM_LEVEL and seam_level(img,masks,ks,best,height,width,px_mm,log=lambda t:print(t,flush=True)):
                 for k in ks:gainm[k]=img[k].gain
@@ -2266,7 +2267,7 @@ def main_with_resources(resources,lease=None):
             progress(label,len(ks)*y1,len(ks)*height)
         return out,anymask
     out=anymask=None
-    if a.toon_onderdeel and a.vorm=='ruw' and len(ks)>1 and px_mm:
+    if a.tone_part and a.shape=='raw' and len(ks)>1 and px_mm:
         # fact: the coarse tone only on the part itself (see tone_support); first the normal blend for finding the
         # edge
         import time as _t; t_0=_t.time()
@@ -2278,18 +2279,18 @@ def main_with_resources(resources,lease=None):
             ox0,oy0=int(xs0.min()),int(ys0.min())
             O0=np.array([[1,0,-ox0],[0,1,-oy0],[0,0,1]],float)
             support=tone_support(out0[ys0.min():ys0.max()+1,xs0.min():xs0.max()+1],ox0,oy0,
-                                 scans_meta(order,a_sizes,Tsh,H,O0,a,f,ref_dpi,small=True),a.toon_onderdeel,a.toon_format,px_mm,height,width,a.uitvoer)
+                                 scans_meta(order,a_sizes,Tsh,H,O0,a,f,ref_dpi,small=True),a.tone_part,a.tone_format,px_mm,height,width,a.output)
         out0=am0=None
         print(f'tone: plain mix {t_1-t_0:.0f}s, edge search {_t.time()-t_1:.0f}s',flush=True)
-        if support is None:print('tone: no edge found for the '+a.toon_onderdeel+'; measured over everything each scan sees',flush=True)
+        if support is None:print('tone: no edge found for the '+a.tone_part+'; measured over everything each scan sees',flush=True)
     seam_locations = {}
     seam_evidence = {}
     if len(ks) > 1:
-        audit_lines = a.toon_format == 'vinyl' and not a.plaat_onderdeel
+        audit_lines = a.tone_format == 'vinyl' and not a.record_part
         quality = stitch_quality(img, masks, ks, best, height, width, 1.0 / f,
                                  support if audit_lines else None, px_mm, seam_locations, seam_evidence)
         print('SLEEVE_QUALITY ' + __import__('json').dumps(quality), flush=True)
-    if f<1 and not a.klein and a.vorm=='ruw':
+    if f<1 and not a.small and a.shape=='raw':
         # at full resolution render_full replaces this small image; only the coverage (crop and size) is still needed:
         # do not blend
         anymask=np.zeros((height,width),bool)
@@ -2301,7 +2302,7 @@ def main_with_resources(resources,lease=None):
     work.keep_only({('weight',k) for k in ks}|{('gain',k) for k in ks})
     gc.collect()
     flat = None
-    if square is not None and not a.geen_kleur:
+    if square is not None and not a.no_colour:
         progress('Evening out cover lighting')
         flat = flatten_paper(out, square[0])
     progress('Straightening shape and checking edges')
@@ -2318,10 +2319,10 @@ def main_with_resources(resources,lease=None):
     ys, xs = np.where(nz)
     out = out[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     O = np.array([[1, 0, -xs.min()], [0, 1, -ys.min()], [0, 0, 1]], float) @ O
-    if a.vorm == 'ruw':
+    if a.shape == 'raw':
         import json
-        json.dump(scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi), open(a.uitvoer + '.scans.json', 'w'), indent=1)
-    if f < 1 and not a.klein:
+        json.dump(scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi), open(a.output + '.scans.json', 'w'), indent=1)
+    if f < 1 and not a.small:
         shape = ('square', None) if square is not None else (('disc', disc_c) if disc_c is not None else (None, None))
         out_wh=(out.shape[1],out.shape[0])
         imgs=valid=feats=warped=frames=img=score=low=high=res=acc=msU=nz=anymask=None
@@ -2338,10 +2339,10 @@ def main_with_resources(resources,lease=None):
         def release_preparation():
             work.keep_only(set())
             if lease is not None:lease.resize(field_units)
-        out = render_full(a.delen, order, H, Tsh, O, f, out_wh, size,
+        out = render_full(a.scans, order, H, Tsh, O, f, out_wh, size,
                           masks, wts, gainm, best, ks, flat, shape, source_scales, release_work=release_preparation,sources_ready=lambda:lease.resize(min(lease.weight,12+max(0,len(ks)-4))) if lease is not None else None,output_allocator=lambda shape:work.empty(('full-output',0),shape,np.uint8),before_sources=lambda:lease.grow(decoder_units,phase='Opening original scans') if lease is not None else None,fields=fields,support=support,
-                          vinyl_px_mm=ref_dpi / 25.4 if a.plaat_onderdeel and a.toon_format == 'vinyl' and ref_dpi else None,
-                          cover_dpi=ref_dpi if a.toon_onderdeel == 'front' and a.toon_format == 'vinyl'
+                          vinyl_px_mm=ref_dpi / 25.4 if a.record_part and a.tone_format == 'vinyl' and ref_dpi else None,
+                          cover_dpi=ref_dpi if a.tone_part == 'front' and a.tone_format == 'vinyl'
                           and os.environ.get('SLEEVE_COVER_LINE_SOURCE', '1') == '1' else None,
                           paper_white=paper_white)
         masks=wts=gainm=best=flat=None
@@ -2374,7 +2375,7 @@ def main_with_resources(resources,lease=None):
     if seam_locations:
         # O maps the analysis canvas to the cropped merge. The full renderer
         # uses that same mapping at native scan resolution.
-        transform = O[:2] / (f if f < 1 and not a.klein else 1)
+        transform = O[:2] / (f if f < 1 and not a.small else 1)
         diagnostics_dir = os.environ.get('SLEEVE_SEAM_DIAGNOSTICS_DIR')
         diagnostics = [] if diagnostics_dir else None
         for (k, other), points in seam_locations.items():
@@ -2386,32 +2387,32 @@ def main_with_resources(resources,lease=None):
             if unresolved:
                 for x, y, reason in unresolved:
                     center = transform @ [x, y, 1]
-                    diagnostics.append((center, reason, os.path.basename(a.delen[k]),
-                                        os.path.basename(a.delen[other])))
-            names = f'{os.path.basename(a.delen[k])} / {os.path.basename(a.delen[other])}'
+                    diagnostics.append((center, reason, os.path.basename(a.scans[k]),
+                                        os.path.basename(a.scans[other])))
+            names = f'{os.path.basename(a.scans[k])} / {os.path.basename(a.scans[other])}'
             if len(points) > count:
                 print(f'SEAM_CHECK: {names} ({len(points) - count} source differences resolved in merged image)', flush=True)
             if count:
                 print(f'NOTE: cover line changes at a seam: {names} ({count} unconfirmed locations)', flush=True)
         if diagnostics:
             from scan_seam_probe import write_seam_diagnostics
-            folder = write_seam_diagnostics(diagnostics_dir, a.toon_onderdeel, out, diagnostics, ref_dpi)
+            folder = write_seam_diagnostics(diagnostics_dir, a.tone_part, out, diagnostics, ref_dpi)
             from scan_seam_probe import write_source_evidence
             write_source_evidence(folder, seam_locations, seam_evidence, transform, px_mm,
-                                  {k: os.path.basename(a.delen[k]) for k in ks})
+                                  {k: os.path.basename(a.scans[k]) for k in ks})
             print(f'SEAM_DETAILS: {folder}', flush=True)
-    if a.rechtop and square is not None:
+    if a.upright and square is not None:
         out=upright_output(out,work)
     progress('Saving merged image')
-    if a.snelle_tussenbestanden and disc_c is not None:
+    if a.fast_intermediates and disc_c is not None:
         import json
-        a.uitvoer += '.tif'
-        if not cv2.imwrite(a.uitvoer,out,[cv2.IMWRITE_TIFF_COMPRESSION,1]):
+        a.output += '.tif'
+        if not cv2.imwrite(a.output,out,[cv2.IMWRITE_TIFF_COMPRESSION,1]):
             raise OSError('Could not write lossless intermediate')
-        print('SLEEVE_INTERMEDIATE '+json.dumps({'path':a.uitvoer}),flush=True)
-    elif not cv2.imwrite(a.uitvoer, out, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
+        print('SLEEVE_INTERMEDIATE '+json.dumps({'path':a.output}),flush=True)
+    elif not cv2.imwrite(a.output, out, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
         raise OSError('Could not save merged image')
-    print(f'done: {a.uitvoer}  ({out.shape[1]}x{out.shape[0]}, {len(order)} parts, reference: {a.delen[ref]})')
+    print(f'done: {a.output}  ({out.shape[1]}x{out.shape[0]}, {len(order)} parts, reference: {a.scans[ref]})')
 
 
 if __name__ == '__main__':

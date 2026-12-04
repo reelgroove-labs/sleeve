@@ -4,7 +4,7 @@ side, the explanation of that slot says so."""
 import os, sys, subprocess, tempfile, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
 from PIL import Image
-import scan_vakken as V
+import scan_slots as V
 d = tempfile.mkdtemp(); p = os.path.join(d, 'label.png')
 img = np.full((1300, 1300, 3), 30, np.uint8); cv2.circle(img, (650, 650), 580, (90, 90, 90), -1)
 Image.fromarray(img).save(p, dpi=(300, 300))

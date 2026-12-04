@@ -26,7 +26,7 @@ from pathlib import Path
 b.tool=lambda name,req:%r
 w=Path(%r)
 with CF.ThreadPoolExecutor(max_workers=2) as pool:
- jobs=[pool.submit(b.feiten_part,{},'insert',[],w,w/('job%%d'%%i)) for i in range(6)]
+ jobs=[pool.submit(b.facts_part,{},'insert',[],w,w/('job%%d'%%i)) for i in range(6)]
  for f in CF.as_completed(jobs):f.result()
 '''%(str(root/'Resources'),str(part),str(folder))
 p=subprocess.Popen([sys.executable,'-c',code],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)

@@ -4,7 +4,7 @@ name in scan order gets _n, also when two parts run at the same time."""
 import os, sys, tempfile, types, numpy as np, cv2
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, '..', 'Resources', 'Tools'))
-import scan_feitenroute as FR, scan_rechtop as RT, scan_discogs as SD
+import scan_facts_route as FR, scan_upright as RT, scan_discogs as SD
 
 # 1. degenerate against real
 img = np.full((400, 400, 3), 128, np.uint8)
@@ -23,18 +23,18 @@ for row in range(1100, 2500, 46):
 turned = cv2.rotate(sheet, cv2.ROTATE_90_CLOCKWISE)          # this is how the sheet was scanned
 p = os.path.join(tempfile.mkdtemp(), 'insert.png'); cv2.imwrite(p, turned)
 got = RT.centre_tile_text(p)
-assert got and got['rotate_clockwise'] == 270 and got['verdict'] == 'LEESBAAR', got
+assert got and got['rotate_clockwise'] == 270 and got['verdict'] == 'READABLE', got
 
 # 3. fixed numbering in scan order
 sys.path.insert(0, os.path.join(HERE, '..', 'Resources'))
 import studio_bridge as B
 cmds = []
 class P:
-    def __init__(self, cmd, **kw): cmds.append(cmd); self.stdout = types.SimpleNamespace(read=lambda: '{"part":"insert","verdict":"GOED"}'); self.stderr = iter(()); self.pid = 0
+    def __init__(self, cmd, **kw): cmds.append(cmd); self.stdout = types.SimpleNamespace(read=lambda: '{"part":"insert","verdict":"GOOD"}'); self.stderr = iter(()); self.pid = 0
     def wait(self): return 0
 B.subprocess.Popen = P
 out = tempfile.mkdtemp(); from pathlib import Path
 for n in (1, 2):
-    B.feiten_part({}, 'insert', [f'/x/{n}.jpg'], Path(out), Path(out) / f'w{n}', None, 'vinyl', 300.0, None, n)
+    B.facts_part({}, 'insert', [f'/x/{n}.jpg'], Path(out), Path(out) / f'w{n}', None, 'vinyl', 300.0, None, n)
 assert '--occurrence' not in cmds[0] and cmds[1][cmds[1].index('--occurrence') + 1] == '2', cmds
 print('a degenerate Discogs match gives no orientation; small text reads at full resolution; sheets numbered in scan order')

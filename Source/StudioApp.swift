@@ -276,7 +276,7 @@ struct StudioView: View {
                     Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 16 mm centre hole is transparent and the clear ring stays as scanned. On: the clear plastic is made transparent too, up to the print. A disc with print on that clear plastic keeps its ring.").font(.caption).foregroundStyle(.secondary)}}
                 }
                 Text("Processing").font(.system(size:12,weight:.semibold))
-                Toggle("Rotate cover and record correctly",isOn:$model.useStand)
+                Toggle("Rotate cover and record correctly",isOn:$model.useOrientation)
                 Text("File names").font(.system(size:12,weight:.semibold))
                 Toggle("Name files from Discogs",isOn:$model.useNames)
                 if model.useNames {
@@ -329,7 +329,7 @@ struct StudioView: View {
             Button {model.chooseOutput()} label:{HStack{Image(systemName:"folder");Text(model.outputFolder.map{$0.deletingLastPathComponent().lastPathComponent+" › "+$0.lastPathComponent} ?? "Choose an Output Folder…").lineLimit(1).truncationMode(.head);Spacer();Image(systemName:"chevron.down").font(.caption2)}}.help(model.outputFolder?.path ?? "").disabled(model.busy)
             }
             // Sleeve 0.5.60: more compact (the settings above fell off screen): one line of explanation, queue and project side by side
-            Text(model.mode == .colour ? "Next to the chosen images, with _kleur. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(model.mode == .colour ? "Next to the chosen images, with _color. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Button {model.start()} label:{Text(model.mode == .scans ? "Process Scans" : model.mode == .colour ? model.colourActionTitle : "Save with New Names").frame(maxWidth:.infinity).padding(.vertical,3)}.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canStart)
             HStack {
                 Button("Add to Queue"){model.enqueueCurrent()}.disabled(!model.canStart).help("Add this task to the queue")
@@ -424,7 +424,7 @@ struct StudioThumbnail: View {
     }
 }
 
-/// Sleeve 0.5.61: parts of the name template and an example, same rules as scan_naam.template()
+/// Sleeve 0.5.61: parts of the name template and an example, same rules as scan_name.template()
 /// (unknown parts do not count, without 'part' it goes at the end, nothing valid = default).
 let nameTemplateTokens=["year","title","format","label","country","colour","variant","catno","date","artist","part"]
 @MainActor func nameTemplatePreview(_ template:String)->String {

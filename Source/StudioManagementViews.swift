@@ -121,17 +121,17 @@ func choiceLabel(_ choice:String)->String {
     default:return choice
     }
 }
-/// Facts route: GOED (good) or TWIJFEL (doubt). With doubt, the reason and the choices; Sleeve remembers your choice for this part.
+/// Facts route: GOOD or DOUBT. With doubt, the reason and the choices; Sleeve remembers your choice for this part.
 struct StudioVerdictView:View {
     @ObservedObject var model:StudioModel
     let item:MediaItem
     var body:some View {
         if let verdict=item.verdict {
             VStack(alignment:.leading,spacing:6) {
-                if verdict=="GOED" {
+                if verdict=="GOOD" {
                     Label("Good on the facts"+(item.applied.map{" · your decision: \($0)"} ?? ""),systemImage:"checkmark.seal.fill").font(.caption).foregroundStyle(studioAccent)
                 } else {
-                    Label(verdict=="TWIJFEL" ? "In doubt: you decide" : "Not processed",systemImage:"questionmark.diamond.fill").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Label(verdict=="DOUBT" ? "In doubt: you decide" : "Not processed",systemImage:"questionmark.diamond.fill").font(.caption.weight(.semibold)).foregroundStyle(.orange)
                     ForEach(item.why ?? [],id:\.self){reason in Text("• "+reason).font(.caption).foregroundStyle(.secondary);HelpForReason(reason:reason)}
                     if let message=item.message {Text(message).font(.caption).foregroundStyle(.secondary)}
                     if let choices=item.choices,!choices.isEmpty {
@@ -139,7 +139,7 @@ struct StudioVerdictView:View {
                             .disabled(model.busy || model.queueRunning)
                     }
                 }
-            }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background((verdict=="GOED" ? studioAccent : Color.orange).opacity(0.08),in:RoundedRectangle(cornerRadius:8))
+            }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background((verdict=="GOOD" ? studioAccent : Color.orange).opacity(0.08),in:RoundedRectangle(cornerRadius:8))
         }
     }
 }

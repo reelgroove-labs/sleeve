@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sorts CD scans by facts. CD only; vinyl uses scan_vakken.py and is not affected.
+"""Sorts CD scans by facts. CD only; vinyl uses scan_slots.py and is not affected.
 
-Same call and output as scan_vakken.py:
+Same call and output as scan_slots.py:
   scan_cd.py <discogs-url> <format> <slots> <scans...>
   last line: {"groups": [{"part", "files", "why"}], "why": {scan: reason}}
 
@@ -32,7 +32,7 @@ SMALL = 100
 SAME_CARD_MM = 8.0
 MAXI_FRONT = ((150, 172), (115, 132))   # maxi single: front card with flap (Together Alone IT: 166 x 128 on the scan)
 MAXI_INSIDE = ((124, 138), (115, 128))  # inside of that card: square + narrow strip (Together Alone IT: 132 x 126)
-COVER_MIN = 40                    # matches with the Discogs sleeve photo (as in scan_vakken)
+COVER_MIN = 40                    # matches with the Discogs sleeve photo (as in scan_slots)
 COVER_SIZE = 0.10                 # the sleeve photo covers the size of the card to within 10%
 GLASS_MIN = 175                   # short side (mm) larger than any CD part: a scan of the whole glass plate
 SHADOW_AB = 3.0                   # shadow on the lid: a, b at most this far from the lid model (OpenCV Lab, 8 bit)
@@ -50,7 +50,7 @@ class Scan:
     codes: set = field(default_factory=set)
     cover: int = 0                # matches with the Discogs sleeve photo
     tracks: int = 0               # titles of the tracklist that were read
-    sticker: bool = False         # sticker shape (scan_vakken.is_sticker)
+    sticker: bool = False         # sticker shape (scan_slots.is_sticker)
     cover_mm: tuple = None        # (long, short) mm covered by the Discogs sleeve photo on this scan
     on_glass: bool = False        # w, h is the card on the glass plate, not the whole scan
 
@@ -369,7 +369,7 @@ def card_on_glass(a, ppm):
 
 
 def measure(path, work, release):
-    import scan_dpi, scan_vakken as V, scan_discogs as D, cv2
+    import scan_dpi, scan_slots as V, scan_discogs as D, cv2
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
     with Image.open(path) as im:
@@ -377,7 +377,7 @@ def measure(path, work, release):
     dpi = scan_dpi.read(path)
     w, h = (wpx / dpi * 25.4, hpx / dpi * 25.4) if dpi else (0.0, 0.0)
     disc = None
-    th, scale = V.thumb(path, work)                   # as in scan_vakken: the circle on the thumbnail (about 1600 px)
+    th, scale = V.thumb(path, work)                   # as in scan_slots: the circle on the thumbnail (about 1600 px)
     if th is not None:
         if dpi and V.has_cd(th, dpi * scale / 25.4):
             disc = 120.0

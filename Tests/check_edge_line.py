@@ -2,7 +2,7 @@
 import os, sys
 import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
-import scan_feiten as SF
+import scan_facts as SF
 
 px_mm = 600 / 25.4
 cap = round(SF.EDGE_LINE_MAX_MM * px_mm)

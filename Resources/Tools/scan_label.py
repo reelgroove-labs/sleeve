@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 import scan_dpi
-from scan_feiten import find_hole, hole_outline
+from scan_facts import find_hole, hole_outline
 from scan_stitch import open_srgb
 
 
@@ -390,7 +390,7 @@ def extract(path, dpi, material_only=False):
         if alt is not None:
             result = alt
     if result is None:
-        return None, {'verdict': 'TWIJFEL', 'why': ['the printed label edge could not be measured around the scan']}
+        return None, {'verdict': 'DOUBT', 'why': ['the printed label edge could not be measured around the scan']}
     _, cx, cy, r, coverage = result
     cx, cy, r = (v/preview_scale for v in (cx, cy, r))
     # The label lies around the centre hole. If there is no hole in the centre of the circle that was found, but there
@@ -419,7 +419,7 @@ def extract(path, dpi, material_only=False):
         if material is None and abs(r-detected_radius) > .5*px_mm:
             material = persistent_material_boundary(im, cx, cy, detected_radius, px_mm)
         if material is None:
-            return None, {'verdict': 'TWIJFEL', 'why': ['native paper boundary not independently confirmed outside the print ring']}
+            return None, {'verdict': 'DOUBT', 'why': ['native paper boundary not independently confirmed outside the print ring']}
         cx, cy, r, coverage = material
         detected_radius = min(detected_radius, r-.01*px_mm)
     left, top, right, bottom = (int(np.floor(cx-r)), int(np.floor(cy-r)),
@@ -515,7 +515,7 @@ def extract(path, dpi, material_only=False):
     alpha = np.rint(255*np.minimum(outer, inside)).astype(np.uint8)
     out = np.dstack((crop, alpha))
     out[alpha == 0, :3] = 255
-    return out, {'verdict': 'GOED' if coverage >= .8 and not hole_note else 'TWIJFEL',
+    return out, {'verdict': 'GOOD' if coverage >= .8 and not hole_note else 'DOUBT',
                  'why': ([] if coverage >= .8 else ['the printed label edge is weak in some directions']) + ([hole_note] if hole_note else []),
                  'edge_coverage': round(coverage, 3), 'diameter_mm': round((da+db)/2/px_mm, 2),
                  **({'edge_confirmed_by': confirmed_by} if confirmed_by else {}),
@@ -530,7 +530,7 @@ def main():
     p.add_argument('--out', required=True)
     args = p.parse_args()
     dpi = scan_dpi.read(args.scan)
-    result = {'verdict': 'TWIJFEL', 'why': ['label scan has no reliable dpi']}
+    result = {'verdict': 'DOUBT', 'why': ['label scan has no reliable dpi']}
     if dpi:
         crop, result = extract(args.scan, dpi)
         if crop is not None:

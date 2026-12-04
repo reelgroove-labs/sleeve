@@ -61,7 +61,7 @@ with patch('scan_memory.Image.open',return_value=Header()), \
 # and then decode an arbitrarily large number of previews.
 import scan_stitch
 with patch('PIL.Image.open',return_value=Header()), \
-     patch.object(sys,'argv',['scan_stitch','unused.png']+['source']*100+['--toon-format','vinyl']), \
+     patch.object(sys,'argv',['scan_stitch','unused.png']+['source']*100+['--tone-format','vinyl']), \
      patch('scan_stitch.load',side_effect=AssertionError('Must refuse before decoding')), \
      patch.dict('os.environ',{'SLEEVE_MEMORY_SLOTS':'72'}):
  try:scan_stitch.main();raise AssertionError('Expected preparation budget check')

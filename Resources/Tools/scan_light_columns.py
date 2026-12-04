@@ -6,17 +6,17 @@ shines through and this shows as narrow vertical stripes (about 1.5-2.5%), alway
 wherever the record lies (measured 19 Nov: correlation 0.7-0.98 between scans at other record positions).
 
 Measure:
-  scan_lichtkolom.py meet <profile.json> <stitch.png> [<stitch.png> ...] --scans <folder>
+  scan_light_columns.py meet <profile.json> <stitch.png> [<stitch.png> ...] --scans <folder>
   (stitch = output of scan_stitch.py with .scans.json next to it; record with label)
   Per part scan: record ring 62-142 mm, divided by its own ring profile (removes grooves and edge), median per
 column, only the narrow part (<40 mm). Median over all scans.
 
-Use: scan_stitch.py ... --lichtkolom <profile.json>
+Use: scan_stitch.py ... --light-columns <profile.json>
   Every part scan is divided per column by (1 + profile) when it is read. Without the option nothing changes."""
 import json, os, sys
 import numpy as np, cv2
 
-SMAL_MM = 40.0     # only stripes narrower than this; broader light (lid, glass edge) stays
+NARROW_MM = 40.0     # only stripes narrower than this; broader light (lid, glass edge) stays
 RING_MM = (62, 142)
 
 
@@ -89,7 +89,7 @@ def measure(pngs, scandir, q=4):
             for i in np.unique(ri[m]):
                 prof[i] = np.median(gs[(ri == i) & m])
             col = np.nanmedian(np.where(m, gs / np.maximum(prof[ri], 1), np.nan), 0)
-            ok = np.isfinite(col); v = np.where(ok, col, 0); sg = SMAL_MM * pm / q
+            ok = np.isfinite(col); v = np.where(ok, col, 0); sg = NARROW_MM * pm / q
             sm = cv2.GaussianBlur(v[None], (0, 0), sg)[0] / np.maximum(cv2.GaussianBlur(ok[None].astype(np.float64), (0, 0), sg)[0], 1e-6)
             profiles.append(np.where(ok, col - sm, np.nan))
             print(os.path.basename(src), 'strepen p5/p95 %+.3f %+.3f' % tuple(np.nanpercentile(profiles[-1], [5, 95])))

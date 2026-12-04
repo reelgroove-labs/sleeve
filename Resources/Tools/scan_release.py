@@ -17,7 +17,7 @@ Packaging (a Discogs fact, from the format description and the notes):
 import json, re, sys, os
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import scan_naam as N
+import scan_name as N
 
 PACKAGING = [  # (key, words Discogs uses for it), in order: specific first
     ('superjewel', ['super jewel']),
@@ -91,7 +91,7 @@ def transparency(fmt, formats, notes):
     for source in [text] + near:
         if re.search(OPAQUE, source, re.I):
             return 'no', source
-    colours = [k for k in N.KLEUREN if re.search(r'\b' + k + r'\b', text, re.I)]
+    colours = [k for k in N.COLOURS if re.search(r'\b' + k + r'\b', text, re.I)]
     if not colours and not re.search(r'[a-z]', re.sub(r'\d+ ?(gram|gr|g)\b|180|audiophile|limited|numbered|edition|,', '', text, flags=re.I), re.I):
         return 'no', 'no colour on Discogs (black vinyl)'
     return 'unknown', text
@@ -109,8 +109,8 @@ def info(url):
     sides = sorted({(t.get('position') or ' ')[0].lower() for t in r.get('tracklist', []) if (t.get('position') or ' ')[0].isalpha()}) if fmt == 'vinyl' else []
     colour = ''
     try:
-        name = N.naam(f'https://www.discogs.com/release/{rid}', 'front')
-        colour = next((k for k in N.KLEUREN if f'_{k}_' in name + '_'), '')
+        name = N.release_name(f'https://www.discogs.com/release/{rid}', 'front')
+        colour = next((k for k in N.COLOURS if f'_{k}_' in name + '_'), '')
     except Exception:
         pass
     see = transparency(fmt, formats, r.get('notes') or '')

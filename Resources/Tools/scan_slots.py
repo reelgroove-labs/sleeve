@@ -23,7 +23,7 @@ file
 order. That is a proposal: after processing Sleeve reads the letter on the label and doubts if it is wrong.
 front/back exist only once: two stacks with the same fact are one part (scanned again).
 
-Usage: scan_vakken.py <discogs-url> <cd|vinyl> <slots,comma> <scan> ...
+Usage: scan_slots.py <discogs-url> <cd|vinyl> <slots,comma> <scan> ...
 Output: one JSON line {"groups": [{"part": ..., "files": [...]}], "why": {scan: reason}}"""
 import json, os, re, subprocess, sys, tempfile, math, statistics
 import numpy as np, cv2
@@ -113,7 +113,7 @@ def tracks_side(lines):
 
 def printed_record_side(path, work):
     """Read side lettering on the dark label at multiple physical rotations."""
-    import scan_rechtop as upright
+    import scan_upright as upright
     from pathlib import Path
     # Sleeve 0.5.56: read the whole scan once (about 107 MB from the NAS) and take from it both the 2200 px copy (to
     # find the label) and the label at full resolution (to read the text). Fact: at 2200 px (the label about 730 px)
@@ -592,7 +592,7 @@ def is_sticker(scan, work):
         res = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError, subprocess.TimeoutExpired, OSError):
         return None
-    if res.get('verdict') == 'FOUT' or not res.get('area_frac') or res['area_frac'] > .15:
+    if res.get('verdict') == 'FAILED' or not res.get('area_frac') or res['area_frac'] > .15:
         return None
     # A sticker is at least 25 mm in both directions (MOV: about 50 x 80 mm). TA clear 0003: a shape of 11 x 31 mm in
     # the print of the sleeve otherwise counted as a sticker.
@@ -600,7 +600,7 @@ def is_sticker(scan, work):
         return None
     dpi = res.get('dpi') or 0
     if res.get('shape') == 'circle':
-        if res.get('verdict') != 'GOED':
+        if res.get('verdict') != 'GOOD':
             return None                                     # edge of the circle only partly visible: no sticker (Paradise 2014 Scan 6: 61%)
         d = (res.get('size_mm') or [0])[0]
         if dpi and 112 <= d <= 125:
@@ -642,7 +642,7 @@ def shape_in_print(scan, others, work):
 
 
 def card_size(scan, work):
-    """Size (mm) of the card on one CD scan, measured as in cutting (scan_feiten, as the back card of a jewel case:
+    """Size (mm) of the card on one CD scan, measured as in cutting (scan_facts, as the back card of a jewel case:
     136-154 x 114-120 mm). Returns (width, height), or None if there is no such card."""
     import shutil as _sh
     d = tempfile.mkdtemp(dir=work); src = os.path.join(d, 'scan' + os.path.splitext(scan)[1])
@@ -657,13 +657,13 @@ def card_size(scan, work):
             w, h = im.size
             im.convert('RGBA').save(os.path.join(d, 'raw.png'))
         json.dump({'scale': 1, 'dpi': dpi, 'scans': [{'scan': 'scan', 'corners': [[0, 0], [w, 0], [w, h], [0, h]]}]}, open(os.path.join(d, 'raw.png.scans.json'), 'w'))
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_feiten.py'), os.path.join(d, 'raw.png'), 'back', '--format', 'cd'], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_facts.py'), os.path.join(d, 'raw.png'), 'back', '--format', 'cd'], capture_output=True, text=True, timeout=300)
         try:
             res = json.loads(r.stdout[r.stdout.index('{'):r.stdout.rindex('}') + 1]) if '{' in r.stdout else {}
         except ValueError:
             res = {}
         box = res.get('precise_mm') or res.get('box_mm')
-        if res.get('verdict') == 'FOUT' or not box or len(box) < 4:
+        if res.get('verdict') == 'FAILED' or not box or len(box) < 4:
             return None
         return box[2], box[3]
     except (OSError, subprocess.TimeoutExpired):
@@ -892,7 +892,7 @@ def small_sticker(path, mm, work):
     if res.get('shape', '').startswith('rectangle') and res.get('size_mm') and min(res['size_mm']) >= 25 and dpi \
             and res.get('corner_px', 0) / dpi * 25.4 >= 1.5:
         return f'a separate scan of one small card with rounded corners ({res["size_mm"][0]:.0f} x {res["size_mm"][1]:.0f} mm): the sticker'
-    if res.get('verdict') == 'FOUT' and max(mm) <= 125:
+    if res.get('verdict') == 'FAILED' and max(mm) <= 125:
         return f'a separate small scan ({mm[0]:.0f} x {mm[1]:.0f} mm) of one small card that fills it: the sticker'
     return None
 

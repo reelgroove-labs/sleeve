@@ -5,9 +5,9 @@ print. 'run' makes the release again through the bridge (the same way as the app
 
 reference.py list    which releases there are, and whether their scans are on this Mac
 reference.py run [name ...]    make and compare (without a name: all fast ones)
-  [--groot]    also the large releases (1200 dpi, slow, needs about 5 GB free)
+  [--large]    also the large releases (1200 dpi, slow, needs about 5 GB free)
   [--keep DIR]    keep the images in DIR
-reference.py run ... --hoezen    only sleeves and sheets (when snel.py says records and CDs are equal)
+reference.py run ... --covers    only sleeves and sheets (when quick.py says records and CDs are equal)
 reference.py ... [--no-cache]    always merge again (default: merged images from the cache while the merge code is
 equal)
 reference.py record name ... [--approved]    record the present outcome (--approved after the owner's approval)
@@ -25,7 +25,7 @@ ANGLE = 1.0              # degrees: the orientation of a record or CD may differ
 THUMB = 24               # image print: 24 x 24 grey levels
 THUMB_DIFF = 6.0         # mean difference (0-255) above which the image really differs
 CACHE_STITCH = Path.home() / 'Library/Caches/com.repriselabs.Sleeve/reference/stitch'   # reuse merged images while the merge code is equal (--no-cache: off)
-REMEMBERED = ('.anouk-referenties.json', '.sleeve-beslissingen.json', '.sleeve-release.json', '.sleeve-glas.json')
+REMEMBERED = ('.sleeve-references.json', '.sleeve-decisions.json', '.sleeve-release.json', '.sleeve-glass.json')
 
 
 def version():
@@ -66,19 +66,19 @@ def make(case, keep=None, sleeves_only=False):
     rows = []
     for i, slot in enumerate(case['slots']):
         if sleeves_only and slot['part'] in DISC_PARTS:
-            continue                                       # --hoezen: do not make records and CDs (pre-test: unchanged)
+            continue                                       # --covers: do not make records and CDs (pre-test: unchanged)
         for f in slot['files']:
             if not (folder / f).is_file():
                 return f'scans not on this Mac: {folder / f}'
             rows.append({'path': str(folder / f), 'part': slot['part'], 'group': f'g{i}', 'reference': False, 'partial': False, 'source': ''})
     saved = {n: (folder / n).read_bytes() for n in REMEMBERED if (folder / n).exists()}
-    for n in ('.sleeve-beslissingen.json',):               # the test measures the facts, not earlier decisions
+    for n in ('.sleeve-decisions.json',):               # the test measures the facts, not earlier decisions
         if (folder / n).exists():
             (folder / n).unlink()
     work = Path(tempfile.mkdtemp(prefix='sleeve-reference-'))
     try:
         out = work / 'out'; out.mkdir()
-        req = {'action': 'scan', 'inputs': rows, 'discogs': case.get('discogs', ''), 'variant': '', 'useNames': True, 'useStand': True,
+        req = {'action': 'scan', 'inputs': rows, 'discogs': case.get('discogs', ''), 'variant': '', 'useNames': True, 'useOrientation': True,
                'format': case.get('format', 'auto'), 'packaging': case.get('packaging', 'auto'), 'year': '', 'output': str(out)}
         (work / 'request.json').write_text(json.dumps(req))
         py = Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3'
@@ -87,7 +87,7 @@ def make(case, keep=None, sleeves_only=False):
             env['SLEEVE_STITCH_CACHE'] = str(CACHE_STITCH)
         p = subprocess.run([str(py) if py.exists() else sys.executable, str(ROOT / 'Resources/studio_bridge.py'), str(work / 'request.json')],
                            capture_output=True, text=True, timeout=3 * 3600, env=env)
-        found = list(out.glob('*/Studio-verwerking.json'))
+        found = list(out.glob('*/Studio-processing.json'))
         if not found:
             last = [json.loads(s).get('message', '') for s in p.stdout.splitlines() if s.startswith('{"event": "error"')]
             return 'nothing made: ' + (last[-1] if last else (p.stderr or p.stdout)[-300:])
@@ -143,9 +143,9 @@ def compare(want, got):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('command', choices=['list', 'run', 'record']); p.add_argument('names', nargs='*')
-    p.add_argument('--groot', action='store_true'); p.add_argument('--keep'); p.add_argument('--approved', action='store_true')
+    p.add_argument('--large', action='store_true'); p.add_argument('--keep'); p.add_argument('--approved', action='store_true')
     p.add_argument('--no-cache', action='store_true', help='always merge again (do not reuse merged images)')
-    p.add_argument('--hoezen', action='store_true', help='only sleeves and sheets (records and CDs not made; use when snel.py says they are unchanged)')
+    p.add_argument('--covers', action='store_true', help='only sleeves and sheets (records and CDs not made; use when quick.py says they are unchanged)')
     a = p.parse_args()
     global CACHE_STITCH
     if a.no_cache:
@@ -159,21 +159,21 @@ def main():
         for c in data['cases']:
             here = all((SCANS / c['folder'] / f).is_file() for s in c['slots'] for f in s['files'])
             rec = c.get('recorded') or {}
-            print(f"{c['name']:<22} {c.get('tier', 'snel'):<6} {len(c['slots'])} parts  scans {'here' if here else 'MISSING'}  "
+            print(f"{c['name']:<22} {c.get('tier', 'quick'):<6} {len(c['slots'])} parts  scans {'here' if here else 'MISSING'}  "
                   f"recorded {rec.get('version', '-')} {rec.get('date', '')}  {'approved' if c.get('approved') else 'not yet approved'}")
         return
     if a.command == 'record' and not a.names:
         sys.exit('record: name the releases (so nothing is recorded by accident)')
-    chosen = [cases[n] for n in a.names] if a.names else [c for c in data['cases'] if a.groot or c.get('tier', 'snel') != 'groot']
+    chosen = [cases[n] for n in a.names] if a.names else [c for c in data['cases'] if a.large or c.get('tier', 'quick') != 'large']
     bad = skipped = 0
     for c in chosen:
         t0 = time.time(); print(f"== {c['name']}", flush=True)
-        got = make(c, a.keep, a.hoezen)
+        got = make(c, a.keep, a.covers)
         if isinstance(got, str):
             print('   SKIPPED:' if got.startswith('scans not') else '   FAILED:', got, flush=True)
             skipped += got.startswith('scans not'); bad += not got.startswith('scans not'); continue
         if a.command == 'record':
-            if a.hoezen:                                   # replace only sleeves and sheets; records and CDs stay
+            if a.covers:                                   # replace only sleeves and sheets; records and CDs stay
                 c['expect'] = [e for e in c.get('expect', []) if e['part'] in DISC_PARTS] + list(got.values())
             else:
                 c['expect'] = list(got.values())
@@ -186,7 +186,7 @@ def main():
             want = {key(e['part'], e['files']): e for e in c.get('expect', [])}
             if not want:
                 print('   nothing recorded yet for this release (use: record)'); bad += 1; continue
-            if a.hoezen:
+            if a.covers:
                 want = {k: v for k, v in want.items() if v['part'] not in DISC_PARTS}
             for k in sorted(set(want) | set(got)):
                 if k not in got:
@@ -196,7 +196,7 @@ def main():
                 else:
                     diff = compare(want[k], got[k])
                     print(f"   {'DIFFERENT' if diff else 'same     '} {got[k]['part']:<8} {got[k]['verdict']:<8} {got[k]['size_mm']}" + ('  | ' + '; '.join(diff) if diff else '')
-                          + (f"  | WHY {'; '.join(got[k]['why'])[:240]}" if got[k]['verdict'] != 'GOED' and got[k].get('why') and not any(d_.startswith('verdict') for d_ in diff) else ''))
+                          + (f"  | WHY {'; '.join(got[k]['why'])[:240]}" if got[k]['verdict'] != 'GOOD' and got[k].get('why') and not any(d_.startswith('verdict') for d_ in diff) else ''))
                     bad += bool(diff)
         print(f'   ({time.time() - t0:.0f} s)', flush=True)
     if a.command == 'run':

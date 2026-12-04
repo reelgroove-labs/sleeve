@@ -5,7 +5,7 @@ import os, sys, tempfile, numpy as np
 from PIL import Image
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources')
 sys.path.insert(0, R); sys.path.insert(0, os.path.join(R, 'Tools'))
-import studio_bridge as B, scan_feiten as SF
+import studio_bridge as B, scan_facts as SF
 dpi = 100.0; work = tempfile.mkdtemp()
 def side(mm, name):
     n = int(round(mm * dpi / 25.4)); a = np.zeros((n, n, 4), np.uint8); a[..., 0] = 200; a[..., 3] = SF.soft_disc(n, n / 2)
