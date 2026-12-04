@@ -725,8 +725,8 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
 
 
 HOLE_BEVEL_MM = 0.5   # cd: de afgeronde en vaak beschadigde wand van het spilgat; die hoort niet bij de schijf
-WALL_KEEP_MM = 0.12   # cd: zoveel binnen de gemeten gatwand snijden: de hele wand blijft staan, de schaduw in het gat niet
-WALL_SHARPER = 1.25   # cd: zoveel scherper dan de omgeving moet de cirkel van de gatwand zijn
+WALL_KEEP_MM = 0.05   # cd: zoveel binnen de gemeten gatwand snijden: de wand blijft staan, het witte deksel ernaast niet (0,12 gaf een licht randje op donker)
+WALL_SHARPER = 1.5    # cd: zoveel scherper dan de omgeving moet de cirkel van de gatwand zijn
 HOLE_WALL_SEEN = 0.6  # cd: zoveel van de omtrek moet als scherpe gatwand te zien zijn
 
 
@@ -775,7 +775,7 @@ def wall_circle(img, cx, cy, r, px_mm):
     k = 24.0 / px_mm; s = int((r / px_mm + 2) * px_mm); x0, y0 = max(0, int(cx) - s), max(0, int(cy) - s)
     v = cv2.resize(img[y0:int(cy) + s, x0:int(cx) + s, :3], None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
     L = cv2.cvtColor(v, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    H = np.minimum(np.abs(cv2.GaussianBlur(L, (0, 0), .7) - cv2.GaussianBlur(L, (0, 0), 2)), 8)
+    H = np.minimum(np.abs(cv2.GaussianBlur(L, (0, 0), .5) - cv2.GaussianBlur(L, (0, 0), 1.2)), 20)
     X, Y = (cx - x0) * k, (cy - y0) * k; th = np.linspace(0, 2 * math.pi, 720, endpoint=False); cs, sn = np.cos(th), np.sin(th)
     bx, by, br = 0.0, 0.0, r / px_mm + .1; seen = 0.0
     for step, reach, blur in ((.08, .4, 2.5), (.03, .08, 1.5), (.01, .03, 1.2)):
