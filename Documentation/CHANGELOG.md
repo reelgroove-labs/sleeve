@@ -1,3 +1,8 @@
+# 0.5.71 — File names
+
+- **Name files from Discogs.** Switched off, the results keep the name of the scan with the part behind it. Since 0.5.1 this switch did nothing.
+- The switch "Rotate cover and record correctly" is gone. It did nothing either: covers and records are always set upright.
+
 # 0.5.70 — All English
 
 The processing of scans is unchanged.

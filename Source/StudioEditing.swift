@@ -7,7 +7,6 @@ struct StudioScanRecipe:Codable {
     var discogs:String
     var variant:String
     var useNames:Bool
-    var useOrientation:Bool
     var useColour:Bool
     var labelExpandMM:Int? = nil
 }
@@ -38,7 +37,7 @@ extension StudioModel {
     func scanSettings(for item:MediaItem)->WorkspaceSnapshot {
         guard let run=originalScanRun(for:item) else {return captureWorkspace()}
         var value=run.workspace
-        if let recipe=run.scanRecipe {value.inputs=recipe.inputs;value.discogs=recipe.discogs;value.variant=recipe.variant;value.useNames=recipe.useNames;value.useOrientation=recipe.useOrientation;value.useColour=recipe.useColour;value.enlargeLabel=(recipe.labelExpandMM ?? 0)==1}
+        if let recipe=run.scanRecipe {value.inputs=recipe.inputs;value.discogs=recipe.discogs;value.variant=recipe.variant;value.useNames=recipe.useNames;value.useColour=recipe.useColour;value.enlargeLabel=(recipe.labelExpandMM ?? 0)==1}
         return value
     }
     func prepareEditing(_ item:MediaItem,retry:Bool)->Bool {
@@ -58,7 +57,7 @@ extension StudioModel {
     func retryPart(target:MediaItem,sources:[MediaItem],settings:WorkspaceSnapshot,seamLevel:Bool=false,levelVinyl:Bool=false) {
         guard !sources.isEmpty,prepareEditing(target,retry:true) else{return}
         let rows=sources.map{MediaItem(url:$0.url,part:target.part)}
-        launch(action:"scan",rowsOverride:rows,extra:["rerunPart":target.part,"discogs":settings.discogs,"variant":settings.variant,"useNames":settings.useNames,"useOrientation":settings.useOrientation,"useColour":settings.useColour,"seamLevel":seamLevel,"levelVinyl":levelVinyl])
+        launch(action:"scan",rowsOverride:rows,extra:["rerunPart":target.part,"discogs":settings.discogs,"variant":settings.variant,"useNames":settings.useNames,"useColour":settings.useColour,"seamLevel":seamLevel,"levelVinyl":levelVinyl])
         if !busy && editingSession != nil {finishEditing(success:false);lastEditingWasRetry=false}
     }
     @discardableResult func finishEditing(success:Bool)->Bool {

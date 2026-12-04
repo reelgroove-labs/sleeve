@@ -775,7 +775,7 @@ def sticker_route(a, decision):
     if result['why']:
         result['verdict'] = 'DOUBT'; result['choices'] = ['keep'] + (['rotate90', 'rotate180', 'rotate270'] if any(w.startswith('which way is up') for w in result['why']) else [])
     name = None
-    if a.discogs:
+    if a.discogs and not a.own_names:
         try:
             import scan_name as N
             name = N.release_name(a.discogs, 'sticker', a.variant, a.year)
@@ -1515,9 +1515,11 @@ def label_route(a, decision):
     result['choices'] = ['keep', 'rotate90', 'rotate180', 'rotate270'] if result['why'] else []
     try:
         import scan_name
-        side_name = scan_name.release_name(a.discogs, 'side' + a.part[-1], a.variant, a.year) if a.discogs else ''
+        side_name = scan_name.release_name(a.discogs, 'side' + a.part[-1], a.variant, a.year) if a.discogs and not a.own_names else ''
     except Exception:
         side_name = ''
+    if a.own_names:                                        # the name of the scan, with the side behind it
+        side_name = re.sub(r'_side[a-d]$', '', Path(source).stem) + '_side' + a.part[-1]
     filename = (side_name + '_label') if side_name else Path(source).stem + '_cut'
     path = a.target or os.path.join(a.out, filename + '.png')
     if not a.target:
@@ -1826,6 +1828,7 @@ def main():
     p.add_argument('scans', nargs='+'); p.add_argument('--part', required=True)
     p.add_argument('--discogs', default=''); p.add_argument('--out', required=True); p.add_argument('--work', required=True)
     p.add_argument('--decision', default=''); p.add_argument('--variant', default=''); p.add_argument('--format', default=''); p.add_argument('--release-dpi', type=float, default=0.0); p.add_argument('--year', default='')
+    p.add_argument('--own-names', action='store_true')       # "Name files from Discogs" is off: the name of the scan, with the part behind it
     p.add_argument('--seam-level', action='store_true')       # option: even out the tone along the seams (edges from the normal run)
     p.add_argument('--level-vinyl', action='store_true')     # option: even out the brightness of plain light vinyl (scan_even)
     p.add_argument('--occurrence', type=int, default=1)    # Sleeve 0.5.53: the rank of this part among those with this name in scan order (insert, insert_2, ...)
@@ -2665,7 +2668,7 @@ def main():
         paths = []
         for side_part, pimg in panels:
             nm = None
-            if a.discogs:
+            if a.discogs and not a.own_names:
                 try:
                     import scan_name as N
                     nm = N.release_name(a.discogs, side_part, a.variant, a.year)
@@ -2696,7 +2699,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False)); return
     # name
     name = None
-    if a.discogs:
+    if a.discogs and not a.own_names:
         try:
             import scan_name as N
             name = N.release_name(a.discogs, a.part, a.variant, a.year)

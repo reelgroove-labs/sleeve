@@ -4,9 +4,9 @@ import SwiftUI
     @MainActor static func main() async throws {
         let model=StudioModel(libraryDirectory:FileManager.default.temporaryDirectory.appendingPathComponent("StudioModelChecks-"+UUID().uuidString))
         // projects from before 0.5.70
-        let old=#"{"mode":"Kleur aanpassen","useStand":true,"verdict":"GOED","logText":"a \"GOED\" b"}"#
+        let old=#"{"mode":"Kleur aanpassen","verdict":"GOED","logText":"a \"GOED\" b"}"#
         let upgraded=String(decoding:StudioLegacy.upgrade(Data(old.utf8)),as:UTF8.self)
-        precondition(upgraded==#"{"mode":"colour","useOrientation":true,"verdict":"GOOD","logText":"a \"GOED\" b"}"#,"Old project not upgraded: "+upgraded)
+        precondition(upgraded==#"{"mode":"colour","verdict":"GOOD","logText":"a \"GOED\" b"}"#,"Old project not upgraded: "+upgraded)
         precondition((try? JSONDecoder().decode([WorkMode].self,from:StudioLegacy.upgrade(Data(#"["Scans verwerken","Kleur aanpassen","Namen aanpassen"]"#.utf8))))==[.scans,.colour,.names],"Old work modes not read")
         for (name,part) in [("release_sidea_color.png","sidea"),("release_sidea_kleur.png","sidea"),("release_sideb_2_kleur_3.png","sideb"),("release_cd1.png","cd1"),("release_front.png","front")] {
             precondition(model.inferredPart(name)==part,"Part lost: "+name)
@@ -105,7 +105,7 @@ import SwiftUI
         let sample=Bundle.main.resourceURL!.appendingPathComponent("Samples/Sample_sidea.png")
         let failed=StudioModel(libraryDirectory:checkRoot.appendingPathComponent("Library"))
         failed.inputs=[MediaItem(url:broken,part:"sidea")];failed.outputFolder=checkRoot
-        failed.discogs="";failed.useNames=false;failed.useOrientation=false;failed.useColour=false
+        failed.discogs="";failed.useNames=false;failed.useColour=false
         failed.launch(action:"scan")
         precondition(failed.busy,"The checked error must run through a real process")
         failed.receive(BridgeEvent(event:"outputs",files:[BridgeFile(path:sample.path,source:broken.path,partial:true,part:"front")]))

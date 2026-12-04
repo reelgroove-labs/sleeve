@@ -24,3 +24,15 @@ b.names_apply({'proposals':proposals,'output':str(w)},rows)
 made=next(kw['files'] for event,kw in events if event=='outputs')
 assert made[0]['part']=='labela',made
 print('Separate labels keep their name and part when renamed.')
+
+# "Name files from Discogs" off: the parts are made with the names of the scans (it was ignored from 0.5.1 to 0.5.70)
+import tempfile
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Resources'))
+import studio_bridge as b
+work=Path(tempfile.mkdtemp());stub=work/'stub.py'
+stub.write_text('import sys,json;print(json.dumps({"part":"front","verdict":"GOOD","why":sys.argv[1:]}))')
+b.tool=lambda name,req:stub
+for on in (True,False):
+ got=b.facts_part({'useNames':on,'discogs':'https://www.discogs.com/release/1'},'front',['a.png'],work,work/f'w{on}')
+ assert ('--own-names' in got['why'])==(not on),got
+print('Name files from Discogs: on and off reach the processing.')

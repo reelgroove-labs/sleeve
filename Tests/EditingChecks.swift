@@ -27,7 +27,7 @@ import CryptoKit
         require(m.review(for:other).completed && !m.review(for:cut).completed,"Approval wrongly taken over or lost")
         require(m.reviews[cut.url.path]?.audit?.round==true)
         let reopen=StudioModel(libraryDirectory:root.appendingPathComponent("OtherLibrary"));reopen.openProject(m.projectURL!);require(reopen.errorMessage==nil,"Reopening: "+(reopen.errorMessage ?? ""));require(reopen.outputs[1].previousVersion?.path==sample.path && reopen.runs.last?.action=="manualCrop","Previous version not reopened: \(reopen.outputs.map{$0.previousVersion?.absoluteString ?? "nil"}) / \(sample.absoluteString) / \(reopen.runs.last?.action ?? "nil")")
-        var settings=m.captureWorkspace();settings.discogs="";settings.useNames=false;settings.useOrientation=false;settings.useColour=false
+        var settings=m.captureWorkspace();settings.discogs="";settings.useNames=false;settings.useColour=false
         m.retryPart(target:cut,sources:[MediaItem(url:sample,part:"sidea")],settings:settings);try await wait(m)
         require(m.errorMessage==nil,m.errorMessage ?? "")
         let retry=m.outputs[1];require(m.outputs.count==2 && m.outputs[0]==other && retry.previousVersion==cut.url)

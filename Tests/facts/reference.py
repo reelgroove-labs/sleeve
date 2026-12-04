@@ -78,7 +78,7 @@ def make(case, keep=None, sleeves_only=False):
     work = Path(tempfile.mkdtemp(prefix='sleeve-reference-'))
     try:
         out = work / 'out'; out.mkdir()
-        req = {'action': 'scan', 'inputs': rows, 'discogs': case.get('discogs', ''), 'variant': '', 'useNames': True, 'useOrientation': True,
+        req = {'action': 'scan', 'inputs': rows, 'discogs': case.get('discogs', ''), 'variant': '', 'useNames': True,
                'format': case.get('format', 'auto'), 'packaging': case.get('packaging', 'auto'), 'year': '', 'output': str(out)}
         (work / 'request.json').write_text(json.dumps(req))
         py = Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3'
