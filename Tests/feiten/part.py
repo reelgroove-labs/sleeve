@@ -1,4 +1,4 @@
-"""Eén onderdeel door de feitenroute: samenvoegen, uitsnijden, rechtop. Gebruik: part.py <release> <onderdeel> <discogs-id> <scan>..."""
+"""One part through the facts route: merge, cut, turn upright. Usage: part.py <release> <part> <discogs-id> <scan>..."""
 import subprocess, sys, json, re, os
 P = sys.executable
 T = '/Users/andrevanos/Documents/Codex/2026-11-04/referenced-chatgpt-conversation-this-is-an/outputs/Sleeve/Resources/Tools'

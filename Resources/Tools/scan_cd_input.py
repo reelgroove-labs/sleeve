@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Cd-invoer leesbaar maken (alleen voor cd; vinyl gebruikt dit niet).
+"""Makes CD input readable (CD only; vinyl does not use this).
 
-Sommige scans laden niet in Pillow, terwijl macOS ze wel opent: TIFF's van 1200 dpi met een XMP-blok als
-tuple laten Pillow vastlopen in exif_transpose (TypeError, Trails of Fails cd, 29 nov 2026). Dan maakt
-`sips` er een PNG-kopie van (zelfde pixels, maat en dpi). Laadt een scan gewoon, dan blijft alles zoals het is.
-(Claude, 29 nov 2026; plan docs/superpowers/plans/2026-11-29-cd-indeling.md, taak 2.)
-"""
+Some scans do not load in Pillow while macOS does open them: 1200 dpi TIFFs with an XMP block as a tuple make
+Pillow crash in exif_transpose (TypeError, Trails of Fails cd, 29 Nov 2026). `sips` then makes a PNG copy (same
+pixels, size and dpi). If a scan loads normally, everything stays as it is. (Claude, 29 Nov 2026)"""
 import hashlib, os, subprocess
 from PIL import Image
 
@@ -18,18 +16,18 @@ def _load(path):
 
 
 def readable(path, work):
-    """(path, None) als Pillow de scan laadt; anders (png-kopie, reden). ValueError met de bestandsnaam als
-    ook sips hem niet kan omzetten."""
+    """(path, None) if Pillow loads the scan; otherwise (png copy, reason). ValueError with the file name if sips
+    cannot convert it either."""
     try:
         _load(path)
         return path, None
-    except Exception as e:                       # elke leesfout: de uitwijkroute proberen
+    except Exception as e:                       # any read error: try the fallback route
         reason = f'{type(e).__name__}: {e}'
     return _convert(path, work, reason), reason
 
 
 def png_copy(path, work):
-    """Altijd een PNG-kopie (voor bestandssoorten die de app niet aanneemt, zoals psd)."""
+    """Always a PNG copy (for file types the app does not accept, such as psd)."""
     return _convert(path, work, 'file type')
 
 

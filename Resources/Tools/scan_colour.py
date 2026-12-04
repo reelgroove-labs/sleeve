@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Een plaatkleur uit een referentiefoto toepassen, met etiket en alfa intact.
-Deze expliciete kleurproef verandert geen vorm, stand, namen of ontbrekende delen.
-"""
+"""Applies a record colour from a reference photo, keeping label and alpha intact.
+
+This explicit colour trial changes no shape, orientation, names or missing parts."""
 import argparse,json
 from pathlib import Path
 import cv2,numpy as np
 from PIL import Image
 Image.MAX_IMAGE_PIXELS=None
 AUTO_DELTA=12.
-LABEL_RAMP=.0008  # overgang label-vinyl (deel van de straal). Was .0035: liet een smal paars bandje langs het label (HNY magenta, 25 nov 2026)
-AB_KEEP=.5        # deel van de eigen kleurvariatie (groeven, transparantie) dat blijft. Was .25: maakte het vinyl vlak (gebruiker koos .5, 25 nov 2026)
-SMALLEST_DISC=.1  # kleiner dan een tiende van de foto is geen bruikbare plaat
-BACKLIT_GAIN=3.   # labelversterking boven deze factor: tegenlichtfoto (label zwart, vinyl licht), dan geldt de eigen belichting van de foto  # ΔE (Lab) tussen scan en Discogs-foto waarboven Sleeve zelf een kleurvoorstel maakt
+LABEL_RAMP=.0008  # transition label-vinyl (part of the radius). Was .0035: left a narrow purple band along the label (HNY magenta, 25 Nov 2026)
+AB_KEEP=.5        # part of the own colour variation (grooves, transparency) that stays. Was .25: made the vinyl flat (the owner chose .5, 25 Nov 2026)
+SMALLEST_DISC=.1  # smaller than a tenth of the photo is not a usable record
+BACKLIT_GAIN=3.   # label gain above this factor: backlit photo (label black, vinyl light), then the photo's own exposure applies # ΔE (Lab) between scan and Discogs photo above which Sleeve makes a colour proposal itself
 
-# Kleurruimte van de referentiefoto. iPhone-foto's zijn Display P3: als sRGB gelezen is het
-# plaatkleur te flets (gemeten op roze vinyl: felheid 57,7 i.p.v. 67,3). Daarom rekenen we de foto
-# om naar lineair sRGB zonder af te kappen, en Lab (D65, zoals OpenCV) rechtstreeks daaruit.
+# Colour space of the reference photo. iPhone photos are Display P3: read as sRGB the record colour is too pale
+# (measured on pink vinyl: saturation 57.7 instead of 67.3). So the photo is converted to linear sRGB without
+# clipping, and Lab (D65, as in OpenCV) is computed directly from that.
 P3_TO_SRGB=np.linalg.inv(np.array([[.4124,.3576,.1805],[.2126,.7152,.0722],[.0193,.1192,.9505]]))@np.array([[.4866,.2657,.1982],[.2290,.6917,.0793],[0,.0451,1.0439]])
 
 def profile_name(image):
@@ -28,7 +28,7 @@ def profile_name(image):
  except Exception:return None
 
 def as_srgb_image(image):
- """Een niet-P3-profiel (bijv. Adobe RGB) via ImageCms naar sRGB; P3 en sRGB blijven zoals ze zijn."""
+ """Converts a profile other than P3 (for example Adobe RGB) to sRGB through ImageCms; P3 and sRGB stay as they are."""
  name=profile_name(image)
  if not name or 'P3' in name or 'sRGB' in name:return image
  try:
@@ -38,7 +38,7 @@ def as_srgb_image(image):
  except Exception:return image
 
 def linear(rgb,p3=False):
- """RGB (0..1, laatste as R,G,B) naar lineair sRGB; bij P3 omgerekend en niet afgekapt."""
+ """RGB (0..1, last axis R,G,B) to linear sRGB; converted and not clipped for P3."""
  c=np.asarray(rgb,np.float32);lin=np.where(c<=.04045,c/12.92,((c+.055)/1.055)**2.4)
  return (lin@P3_TO_SRGB.T.astype(np.float32)) if p3 else lin
 
@@ -48,7 +48,8 @@ def lab_linear(lin):
  return np.stack([116*f[...,1]-16,500*(f[...,0]-f[...,1]),200*(f[...,1]-f[...,2])],-1)
 
 def unshadowed(lab,mask,scale=1.):
- """Schaduw (bijv. van vingers achter de plaat) telt niet mee: duidelijk donkerder dan de plaat, met een marge eromheen."""
+ """Shadow (for example of fingers behind the record) does not count: clearly darker than the record, with a margin
+ around it."""
  L=lab[...,0];m=np.median(L[mask]);k=max(3,int(round(15*scale))|1)
  shadow=cv2.dilate((mask&(L<m-6)).astype(np.uint8),np.ones((k,k),np.uint8))>0
  keep=mask&~shadow
@@ -71,9 +72,9 @@ def swatch(image,reference=False):
  return np.median(lab[mask],axis=0)
 
 def discogs_proposal(path,images):
- """Zoek tussen de Discogs-foto's (BGR) die van deze plaat (het label past) en
- vergelijk de plaatkleur. De foto wordt in de stand van de scan gelegd, zodat
- swatch() dezelfde ring meet. Geeft None zonder bruikbare gekleurde foto."""
+ """Finds the Discogs photos (BGR) of this record (the label matches) and compares the record colour. The photo is
+ placed in the orientation of the scan, so swatch() measures the same ring. Returns None without a usable colour
+ photo."""
  import scan_discogs as D
  with Image.open(path) as im:raw=im.convert('RGBA');raw.thumbnail((1000,1000))
  ours=D.on_white(cv2.cvtColor(np.asarray(raw),cv2.COLOR_RGBA2BGRA))
@@ -88,9 +89,8 @@ def discogs_proposal(path,images):
  best['source']=swatch(raw);best['delta']=float(np.linalg.norm(best['target']-best['source']))
  return best
 
-# Tintbereik (Lab-hoek in graden) per Discogs-kleurnaam. Neutrale kleuren
-# (zilver, zwart, clear …) en mengvormen (marbled, splatter) zijn bewust weggelaten:
-# Discogs-foto's daarvan zijn te wisselend belicht om op te vertrouwen.
+# Hue range (Lab angle in degrees) per Discogs colour name. Neutral colours (silver, black, clear …) and mixtures
+# (marbled, splatter) are left out on purpose: Discogs photos of those are lit too differently to rely on.
 HUES={'red':(10,42),'orange':(43,75),'yellow':(76,105),'gold':(60,100),'green':(110,200),
       'turquoise':(180,230),'blue':(220,300),'purple':(290,330),'magenta':(320,355),'pink':(330,30)}
 
@@ -99,9 +99,8 @@ def fits(lab,name):
  return float(np.hypot(lab[1],lab[2]))>=8 and (lo<=hue<=hi if lo<hi else hue>=lo or hue<=hi)
 
 def vinyl_plan(paths,images,name):
- """Welke plaatkanten wijken af van de Discogs-kleurnaam, en met welke foto
- (waarvan de tint wél bij die naam past) kan Sleeve een voorstel maken?
- Eén referentie voor de hele uitgave: beide kanten hebben dezelfde plaat."""
+ """Which record sides deviate from the Discogs colour name, and with which photo (whose hue does fit that name) can
+ Sleeve make a proposal? One reference for the whole release: both sides are the same record."""
  if name not in HUES:return {},None
  proposals={path:discogs_proposal(path,images) for path in paths}
  usable=[p for p in proposals.values() if p and fits(p['target'],name)]
@@ -114,40 +113,40 @@ def vinyl_plan(paths,images,name):
  return plan,chosen
 
 def label_edge(raw,source,n=360):
- """Feit: het label houdt op waar de plaat begint. Per richting vanuit het midden: van buiten naar
- binnen lopen tot de kleur geen plaatkleur meer is. Geeft per richting de straal van het label
- (deel van de plaatstraal), of None als dat niet rondom te meten is (dan de vaste grens 0,34)."""
+ """Fact: the label ends where the record begins. Per direction from the centre: walk from outside to inside until the
+ colour is no longer record colour. Returns the radius of the label per direction (part of the record radius), or
+ None if this cannot be measured all around (then the fixed limit 0.34)."""
  a=raw.copy();a.thumbnail((2400,2400));rgb=np.asarray(a.convert('RGB'));h,w=rgb.shape[:2];R=min(w,h)/2
  lab=cv2.cvtColor(rgb.astype(np.float32)/255,cv2.COLOR_RGB2LAB)
  radii=np.arange(.42,.27,-.5/R);out=np.full(n,np.nan,np.float32)
  inner=lab[int(h/2-.2*R):int(h/2+.2*R),int(w/2-.2*R):int(w/2+.2*R)].reshape(-1,3)
  paper=np.median(inner,axis=0);gap=float(np.linalg.norm(paper-source))
- if gap<15:return None                                   # label en plaat lijken te veel op elkaar
+ if gap<15:return None                                   # label and record look too much alike
  for k in range(n):
   t=2*np.pi*k/n;xs=(w/2+radii*R*np.cos(t)).astype(int).clip(0,w-1);ys=(h/2+radii*R*np.sin(t)).astype(int).clip(0,h-1)
   d=np.linalg.norm(lab[ys,xs]-source,axis=1)
   off=np.nonzero(d>.5*gap)[0]
-  if len(off) and off[0]>3:out[k]=radii[off[0]-1]         # de laatste straal die nog plaat is
+  if len(off) and off[0]>3:out[k]=radii[off[0]-1]         # the last radius that is still record
  if np.isnan(out).mean()>.2:return None
  med=np.nanmedian(out);out=np.where(np.isnan(out),med,out)
- pad=np.r_[out[-8:],out,out[:8]];out=np.array([np.median(pad[i:i+17]) for i in range(n)],np.float32)   # glad over ±8 graden
+ pad=np.r_[out[-8:],out,out[:8]];out=np.array([np.median(pad[i:i+17]) for i in range(n)],np.float32)   # smooth over about 8 degrees
  if not (.30<=out.min() and out.max()<=.40) or out.std()>.012:return None
  return out
 
 def label_gain(scan_label,photo_label_lin):
- """Belichting van de foto gelijktrekken op het label (hetzelfde papier in scan en foto). Feit: bij tegenlicht (plaat
- voor het raam) laat het papieren label geen licht door en is het zwart, het vinyl wel: dan is het label geen
- belichtingsmaat (HNY magenta IMG_4532: versterking x12-48) en houdt de foto zijn eigen belichting."""
+ """Evens out the exposure of the photo on the label (the same paper in scan and photo). Fact: with backlight (record
+ in front of the window) the paper label lets no light through and is black, while the vinyl does: then the label
+ is no measure of exposure (HNY magenta IMG_4532: gain x12-48) and the photo keeps its own exposure."""
  gain=linear(scan_label)/np.maximum(photo_label_lin,1e-4);note={'label_gain_rgb':[round(float(g),3) for g in gain]}
  if gain.max()>BACKLIT_GAIN or gain.min()<1/BACKLIT_GAIN:
   gain=np.ones(3,np.float32);note['label_exposure']='backlit photo: label much darker than in the scan; photo exposure kept'
  return gain.astype(np.float32),note
 
 def photo_target(raw,reference):
- """Feit: op jouw foto staat dezelfde plaat met hetzelfde label. Het label wijst de plaat aan in de
- foto (waar hij ook ligt), en is in scan en foto hetzelfde papier: daarmee wordt de belichting en de
- kleurzweem van de foto gelijkgetrokken met de scan. Daarna is de plaatkleur van de foto de maat.
- Geeft (Lab, toelichting) of None als het label niet in de foto te vinden is."""
+ """Fact: your photo shows the same record with the same label. The label locates the record in the photo (wherever it
+ lies) and is the same paper in scan and photo: that evens out the exposure and colour cast of the photo with the
+ scan. After that the record colour of the photo is the measure. Returns (Lab, explanation), or None if the label
+ cannot be found in the photo."""
  import scan_discogs as D
  small=raw.copy();small.thumbnail((1000,1000))
  ours=D.on_white(cv2.cvtColor(np.asarray(small),cv2.COLOR_RGBA2BGRA))
@@ -157,8 +156,8 @@ def photo_target(raw,reference):
  found=D.matches(ours,[photo])
  if not found or found[0][0]<25:return None
  M=found[0][2];h,w=ours.shape[:2]
- # Feit: de plaat heeft op de foto een grootte. Valt alles op (bijna) één punt, dan is het label niet herkend
- # (Graduated Fool groen kant B op de foto van kant A: schaal 0,000, 26 punten -> de plaat werd wit).
+ # Fact: the record has a size on the photo. If everything falls on (almost) one point, the label was not recognised
+ # (Graduated Fool green side B on the photo of side A: scale 0.000, 26 points -> the record became white).
  if np.hypot(M[0,0],M[1,0])*min(w,h)<SMALLEST_DISC*min(photo.shape[:2]):return None
  inv=cv2.invertAffineTransform(M)
  aligned=cv2.warpAffine(photo,inv,(w,h),flags=cv2.INTER_AREA,borderValue=(0,0,0))
@@ -173,20 +172,21 @@ def photo_target(raw,reference):
  scan_label=np.median(ours[label][:,::-1].astype(np.float32)/255,axis=0);photo_label=np.median(rgb[label],axis=0)
  note={'matches':int(found[0][0]),'photo_profile':'Display P3' if p3 else 'sRGB'}
  if photo_label.max()>.98 or photo_label.min()<.08:
-  # label overbelicht of te donker (zwart label in tegenlicht): geen belichtingsmaat, de foto houdt zijn eigen belichting
+  # label overexposed or too dark (black label in backlight): no measure of exposure, the photo keeps its own exposure
   gain=np.ones(3,np.float32);note['label_exposure']='label too dark or too bright to match exposure; photo exposure kept'
  else:
   gain,extra=label_gain(scan_label,np.median(photo_lin[label],axis=0));note.update(extra)
  ring=(r>.47)&(r<.80)&inside&alpha
- if ring.sum()<.3*((r>.47)&(r<.80)).sum():return None                # de plaat staat niet genoeg op de foto
+ if ring.sum()<.3*((r>.47)&(r<.80)).sum():return None                # not enough of the record is on the photo
  lab=lab_linear(np.maximum(photo_lin*gain,0))
  ring,shadow=unshadowed(lab,ring,w/1000)
  note['shadow_left_out']=round(shadow,3)
  return np.median(lab[ring],axis=0),note
 
 def shared_target(paths,reference):
- """Feit: alle kanten zijn dezelfde plaat, en een foto toont meestal maar één kant. De kant waarvan het label het best op
- de foto herkend is, geeft de kleur voor alle kanten. None: geen label herkend (dan de ring rond het midden van de foto)."""
+ """Fact: all sides are the same record, and a photo usually shows only one side. The side whose label is recognised
+ best on the photo gives the colour for all sides. None: no label recognised (then the ring around the centre of
+ the photo)."""
  best=None
  with Image.open(reference) as ref:
   ref=as_srgb_image(ref)
@@ -211,7 +211,7 @@ def recolor(src,reference,dst,strength=1.,progress=None,lightness=0.,vividness=1
    target,note=found
    how={'reference':'record located by its label; '+('photo exposure kept (label too dark or too bright to match)' if 'label_exposure' in note else 'exposure matched on the label')+(f"; {round(100*note.get('shadow_left_out',0))}% shadow left out" if note.get('shadow_left_out') else ''),**note}
   else:target=swatch(ref,True)
- # jouw keuze in het kleurpaneel: Helderheid (L-punten) en Felheid (factor op a/b)
+ # your choice in the colour panel: Brightness (L points) and Saturation (factor on a/b)
  target=np.asarray(target,np.float32).copy();target[0]=np.clip(target[0]+lightness,0,100);target[1:]=target[1:]*vividness
  how={**how,'lightness':float(lightness),'vividness':float(vividness)}
  w,h=raw.size;out=raw;xs=np.arange(w,dtype=np.float32)[None,:]
@@ -223,7 +223,7 @@ def recolor(src,reference,dst,strength=1.,progress=None,lightness=0.,vividness=1
   r=np.hypot(xs-w/2,yy-h/2)/(min(w,h)/2)
   if edge is None:weight=np.clip((r-.34)/.018,0,1)
   else:
-   # tot aan de gemeten rand van het label kleuren (overgang van ±0,5 mm), zodat er geen donkere ring blijft staan
+   # colour up to the measured edge of the label (transition of about 0.5 mm), so no dark ring remains
    at=edge[(np.degrees(np.arctan2(yy-h/2,xs-w/2))%360/360*len(edge)).astype(int)%len(edge)]
    weight=np.clip((r-at)/LABEL_RAMP,0,1)
   weight=weight*strength*(block[:,:,3]>0)

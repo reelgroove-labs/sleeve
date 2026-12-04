@@ -9,7 +9,7 @@ func durationText(_ interval:TimeInterval)->String {
     return hours>0 ? String(format:"%d:%02d:%02d",hours,(seconds/60)%60,seconds%60) : String(format:"%d:%02d",seconds/60,seconds%60)
 }
 let supportedExtensions: Set<String> = ["png","jpg","jpeg","tif","tiff","bmp","webp"]
-// cd-namen (plan 2026-11-29-cd-indeling, Documentation/CD-VERPAKKINGEN.md); vinyl gebruikt ze niet
+// CD names; vinyl does not use them
 let cdParts = ["tray","outside","spine","obi","innersleeve","poster","slipcasefront","slipcaseback"]
     + (1...12).map{String(format:"booklet_%02d",$0)} + (1...6).map{String(format:"extra_%02d",$0)} + (1...4).map{String(format:"inside_%02d",$0)}
 let partChoices = ["unknown","front","back","inside","insert","insert_left","insert_right","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","labela","labelb","labelc","labeld"] + cdParts
@@ -26,7 +26,7 @@ func numberedPartLabel(_ value: String) -> String? {
 enum WorkMode: String, CaseIterable, Identifiable, Codable {
     case scans = "Scans verwerken", colour = "Kleur aanpassen", names = "Namen aanpassen"
     var id: String { rawValue }
-    // rawValue is de opgeslagen sleutel in projecten (Nederlands, ongewijzigd); title is wat de app toont.
+    // rawValue is the key saved in projects (unchanged); title is what the app shows.
     var title: String { switch self {case .scans:return "Process Scans";case .colour:return "Adjust Color";case .names:return "Rename Files"} }
     var icon: String { switch self {case .scans:return "scanner";case .colour:return "slider.horizontal.3";case .names:return "tag"} }
     var caption: String { switch self {case .scans:return "One release · CD and vinyl separately";case .colour:return "Make color copies of the checked images";case .names:return "Check the names and save new copies"} }
@@ -40,9 +40,9 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var partial = false
     var previousVersion: URL? = nil
     var colourSource:URL? = nil
-    // Vak in het indelingsscherm: scans met hetzelfde vak vormen samen één onderdeel.
+    // Slot in the arrange screen: scans with the same slot form one part together.
     var group:String? = nil
-    // Feitenroute: oordeel per onderdeel, en bij twijfel de reden en de keuzes.
+    // Facts route: verdict per part, and with doubt the reason and the choices.
     var verdict:String? = nil
     var why:[String]? = nil
     var choices:[String]? = nil
@@ -108,17 +108,17 @@ final class PipeReader: @unchecked Sendable {
     @Published var showResults = false
     @Published var discogs = ""
     @Published var useNames = true
-    // Sleeve 0.5.60: eigen naamsjabloon (onderdelen met _), bewaard tussen sessies; leeg of standaard = collectieschema
+    // Sleeve 0.5.60: own name template (parts joined with _), kept between sessions; empty or default = collection scheme
     static let defaultNameTemplate = "year_title_format_label_country_variant_part"
-    // cd: standaard blijft de stapelring (alleen het spilgat van 16 mm doorzichtig); aan = het hele doorzichtige midden weg (André 29 nov)
+    // CD: by default the stacking ring stays (only the 16 mm spindle hole transparent); on = the whole transparent centre removed (owner, 29 Nov)
     @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}
     @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}
     @Published var useStand = true
     @Published var enlargeLabel = true    // user-approved default; stored projects keep their setting
-    @Published var lightCorrection = false   // Sleeve Transparant: lichtcorrectie per scannerkolom; standaard uit, per release gezet (Discogs 'transparent' of jouw keuze in het releasescherm)
-    // Feit van de gebruiker: cd of vinyl ("auto" = uit Discogs, of cd als er een cd-vak is).
+    @Published var lightCorrection = false   // light correction per scanner column; off by default, set per release (Discogs 'transparent' or your choice in the release screen)
+    // Fact from the user: CD or vinyl ("auto" = from Discogs, or CD if there is a CD slot).
     @Published var mediaFormat = "auto"
-    // Bevestigde release (Discogs): gegevens, verbeterd jaartal en verpakking
+    // Confirmed release (Discogs): data, corrected year and packaging
     @Published var releaseInfo: ReleaseInfo? = nil
     @Published var releaseYear = ""
     @Published var packaging = "auto"
@@ -143,8 +143,8 @@ final class PipeReader: @unchecked Sendable {
     @Published var references: [MediaItem] = []
     @Published var referenceURL: URL?
     @Published var strength = 1.0
-    @Published var colourLightness = 0.0   // kleurpaneel: Helderheid in L-punten (-10...+10)
-    @Published var colourVividness = 1.0   // kleurpaneel: Felheid als factor (0,8...1,3)
+    @Published var colourLightness = 0.0   // colour panel: Brightness in L points (-10...+10)
+    @Published var colourVividness = 1.0   // colour panel: Saturation as a factor (0.8...1.3)
     @Published var colourScope = "vinyl"
     @Published var colourBatch = false // Older saved projects.
     @Published var colourSelection:Set<UUID> = []
@@ -191,9 +191,9 @@ final class PipeReader: @unchecked Sendable {
     @Published var emptySlots: [ScanSlot] = []
     @Published var suggesting = false
     @Published var suggestStatus = ""
-    /// Waarom Sleeve een stapel zo noemde (of geen naam gaf), per vak.
+    /// Why Sleeve named a stack this way (or gave no name), per slot.
     @Published var slotNotes: [String:String] = [:]
-    /// Het onderwerp waarop het hulpvenster opent (nil: bovenaan).
+    /// The topic the help window opens at (nil: at the top).
     @Published var helpTopic: String? = nil
     var suggestProcess:Process?
     var showQueue: Bool {get{panel == .queue} set{if newValue{panel = .queue}else if panel == .queue{panel=nil}}}
@@ -242,7 +242,7 @@ final class PipeReader: @unchecked Sendable {
         libraryURL=(libraryDirectory ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve")).appendingPathComponent("StudioLibrary.json")
         initializeLibrary()
     }
-    /// De map die jij zelf als vaste opslagmap koos (als die er nog is); anders nil: dan naast de scans van de release.
+    /// The folder you chose as the fixed save folder (if it still exists); otherwise nil: then next to the scans of the release.
     static var chosenOutputFolder:URL? {
         guard let path=UserDefaults.standard.string(forKey:"outputFolder"),FileManager.default.fileExists(atPath:path) else{return nil}
         return URL(fileURLWithPath:path)
@@ -262,9 +262,9 @@ final class PipeReader: @unchecked Sendable {
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
-        strength=1;colourLightness=0;colourVividness=1   // de kleurschuifjes horen bij één plaat
-        outputFolder=Self.chosenOutputFolder   // niet de map van de vorige release
-        mode = .scans   // een nieuwe release begint altijd bij Process Scans (bleef in Adjust Color hangen)
+        strength=1;colourLightness=0;colourVividness=1   // the colour sliders belong to one record
+        outputFolder=Self.chosenOutputFolder   // not the folder of the previous release
+        mode = .scans   // a new release always starts at Process Scans (it stayed in Adjust Color)
     }
     func pickImages() {
         guard !busy else{return}
@@ -295,7 +295,7 @@ final class PipeReader: @unchecked Sendable {
                 reference=(json["reference_files"] as? [String] ?? []).contains(url.lastPathComponent)
                 for (index,saved) in (json["scan_groups"] as? [[String:Any]] ?? []).enumerated() where (saved["files"] as? [String] ?? []).contains(url.lastPathComponent) {
                     if let name=saved["part"] as? String,partChoices.contains(name){part=name}
-                    group="saved-\(index)"     // eerder opgeslagen indeling van deze map
+                    group="saved-\(index)"     // arrangement of this folder saved before
                 }
             }
             inputs.append(MediaItem(url:url,part:part,reference:reference,group:group))
@@ -309,7 +309,7 @@ final class PipeReader: @unchecked Sendable {
     }
     func inferredPart(_ name:String)->String {
         let stem=URL(fileURLWithPath:name).deletingPathExtension().lastPathComponent.lowercased().replacingOccurrences(of:#"(?:_kleur(?:_\d+)?)+$"#,with:"",options:.regularExpression)
-        if let side=stem.range(of:#"_side[abcd]_label(?:_\d+)?$"#,options:.regularExpression) {return "label"+String(stem[side].dropFirst(5).prefix(1))}   // zo heet een los label bij het verwerken
+        if let side=stem.range(of:#"_side[abcd]_label(?:_\d+)?$"#,options:.regularExpression) {return "label"+String(stem[side].dropFirst(5).prefix(1))}   // the name of a separate label during processing
         for part in partChoices.sorted(by:{$0.count>$1.count}) where stem.range(of:"_"+part+#"(?:_\d+)?$"#,options:.regularExpression) != nil{return part}
         return "unknown"
     }
@@ -366,7 +366,7 @@ final class PipeReader: @unchecked Sendable {
     func loadDemo() {
         guard !busy,let resources=Bundle.main.resourceURL else{return}
         newEdition();mode = .colour
-        // De kleurkopie komt naast het beeld: dus nooit in de app zelf werken (dat maakt de handtekening van Sleeve ongeldig).
+        // The colour copy goes next to the image: so never work inside the app itself (that makes Sleeve's signature invalid).
         let folder=(libraryURL?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("Samples")
         let image=folder.appendingPathComponent("Voorbeeld_sidea.png"),photo=folder.appendingPathComponent("Oranje-referentie.png")
         do {
@@ -474,7 +474,7 @@ final class PipeReader: @unchecked Sendable {
             for file in event.files ?? [] {
                 let url=URL(fileURLWithPath:file.path)
                 if let i=outputs.firstIndex(where:{$0.url==url}),file.verdict != nil {
-                    // beslissing toegepast: zelfde bestand, nieuw oordeel (nieuwe id zodat het voorbeeld ververst)
+                    // decision applied: same file, new verdict (new id so the preview refreshes)
                     var item=outputs[i];item.id=UUID();item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails
                     if let scans=file.scans {item.scans=scans}
                     outputs[i]=item;reviews[url.path]=nil
@@ -488,7 +488,7 @@ final class PipeReader: @unchecked Sendable {
             }
         case "error":reportedError=true;stateText=cancelled ? "Stopped" : "Stopped on an error";if !cancelled{errorMessage=event.message}
         case "complete":receivedComplete=true;stateText=event.message ?? "Finished"
-            // een onderdeel dat niet gemaakt kon worden, staat niet in de eindcontrole: meteen laten zien
+            // a part that could not be made is not in the final check: show it at once
             if let message=event.message,message.contains("NOT MADE") {errorMessage=message}
         default:break
         }

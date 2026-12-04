@@ -1,4 +1,4 @@
-"""Controle per release: oordeel, maten tegen de feiten, randbanden, gat, labelhoek; plus controlebeelden."""
+"""Check per release: verdict, sizes against the facts, edge strips, hole, label angle; plus check images."""
 import sys, os, json, glob, math, re
 import numpy as np, cv2
 sys.path.insert(0, '/Users/andrevanos/Documents/Codex/2026-11-04/referenced-chatgpt-conversation-this-is-an/outputs/Sleeve/Resources/Tools')
@@ -73,7 +73,7 @@ for r in res:
         col = a[h // 2, w // 2:]; idx = np.nonzero(col > 0)[0]
         item['hole_mm'] = round(2 * idx[0] / pxmm, 1) if len(idx) else None
         item['corner_transparent'] = bool(a[2, 2] == 0)
-        # randring: helderheid net binnen de rand in 72 richtingen tegen 3 mm verder naar binnen
+        # edge ring: brightness just inside the edge in 72 directions against 3 mm further inwards
         g = cv2.cvtColor(im[:, :, :3], cv2.COLOR_BGR2GRAY).astype(float); rr = w / 2; diffs = []
         for k in range(72):
             t = 2 * math.pi * k / 72
@@ -81,7 +81,7 @@ for r in res:
             i_ = g[int(h / 2 + (rr - 3 * pxmm) * math.sin(t)), int(w / 2 + (rr - 3 * pxmm) * math.cos(t))]
             diffs.append(abs(o - i_))
         item['rim_diff_max'] = int(max(diffs)); item['rim_diff_median'] = int(np.median(diffs))
-        # label recht?
+        # label straight?
         lr = int(52 * pxmm); lab = im[h // 2 - lr:h // 2 + lr, w // 2 - lr:w // 2 + lr, :3]
         lab = cv2.resize(lab, (1240, 1240), interpolation=cv2.INTER_AREA)
         item['label_tilt_deg'] = baseline_tilt(lab)
@@ -89,7 +89,7 @@ for r in res:
         chk = np.indices((h, w)).sum(0) // max(1, w // 60) % 2
         bg = np.where(chk[..., None] == 1, np.array([255, 0, 255]), np.array([0, 200, 0])).astype(np.uint8)
         vis = (im[:, :, :3] * al + bg * (1 - al)).astype(np.uint8)
-        # randdetail 4 richtingen
+        # edge detail in 4 directions
         z = int(4 * pxmm); pad = z
         big = np.zeros((h + 2 * pad, w + 2 * pad, 3), np.uint8); big[:, :] = (0, 200, 0); big[pad:pad + h, pad:pad + w] = vis
         tiles = []
@@ -115,7 +115,7 @@ for r in res:
     sheet.append(c); sheet.append(np.full((400, 6, 3), 255, np.uint8))
     report['parts'].append(item)
 if sheet:
-    cv2.imwrite(f'{CTRL}/{rel}_overzicht.jpg', np.hstack(sheet))
+    cv2.imwrite(f'{CTRL}/{rel}_overview.jpg', np.hstack(sheet))
 if edges:
     W = max(e.shape[1] for e in edges)
     cv2.imwrite(f'{CTRL}/{rel}_randen.jpg', np.vstack([np.hstack([e, np.full((e.shape[0], W - e.shape[1], 3), 255, np.uint8)]) for e in edges]))

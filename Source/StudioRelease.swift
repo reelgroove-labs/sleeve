@@ -1,13 +1,13 @@
 import Foundation
 import AppKit
 
-/// Release-gegevens van Discogs (scan_release.py) voor het bevestigingsvenster.
+/// Release data from Discogs (scan_release.py) for the confirmation window.
 struct ReleaseInfo: Codable, Equatable {
     var id:Int; var url:String; var artist:String; var title:String; var year:String
     var country:String; var label:String; var catno:String; var format:String; var formatText:String
     var qty:Int; var colour:String; var packaging:String; var packagingLabel:String
     var packagingFromDiscogs:Bool; var sides:[String]; var slots:[String]; var thumbs:[String]?
-    var transparent:String?; var transparentWhy:String?   // Sleeve Transparant: 'yes' / 'no' / 'unknown' uit Discogs (scan_release.transparency)
+    var transparent:String?; var transparentWhy:String?   // 'yes' / 'no' / 'unknown' from Discogs (scan_release.transparency)
 }
 
 let packagingChoices:[(String,String)] = [("jewel","Jewel case"),("slimjewel","Slim jewel case"),("superjewel","Super Jewel Box"),
@@ -16,7 +16,7 @@ let packagingChoices:[(String,String)] = [("jewel","Jewel case"),("slimjewel","S
 extension StudioModel {
     private var releaseMemoryURL:URL? { inputs.first.map{$0.url.deletingLastPathComponent().appendingPathComponent(".sleeve-release.json")} }
 
-    /// Na het inslepen: een eerder bevestigde release van deze map overnemen, anders het venster tonen.
+    /// After dragging in: take over a release confirmed before for this folder, otherwise show the window.
     func offerReleaseConfirmation() {
         guard !inputs.isEmpty,!restoringProject,!queueRunning else{return}
         if releaseConfirmed {return}
@@ -34,7 +34,7 @@ extension StudioModel {
         }
     }
 
-    /// Release-gegevens ophalen (bridge: action releaseInfo).
+    /// Fetches the release data (bridge: action releaseInfo).
     func loadReleaseInfo() {
         let link=discogs.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !link.isEmpty,let resources=Bundle.main.resourceURL else{releaseStatus="Paste a Discogs link or choose a release first.";return}
@@ -54,7 +54,7 @@ extension StudioModel {
                 if let info=event.info {
                     self.releaseInfo=info;self.releaseYear=info.year
                     self.packaging=info.packaging=="unknown" ? "unknown" : info.packaging
-                    self.lightCorrection=info.transparent=="yes"   // doorzichtig volgens Discogs: lichtcorrectie aan; bij twijfel uit tot jij kiest
+                    self.lightCorrection=info.transparent=="yes"   // transparent according to Discogs: light correction on; in doubt off until you choose
                     self.releaseStatus=info.packagingFromDiscogs ? "Found on Discogs. Check the details." : "Discogs doesn't say how this release is packed. Choose the packaging."
                 }
                 if event.event=="error" {self.releaseStatus=event.message ?? "The release couldn't be loaded."}
@@ -69,7 +69,7 @@ extension StudioModel {
         } catch {releaseLoading=false;releaseStatus="The release couldn't be loaded."}
     }
 
-    /// "Ja, dit klopt": formaat, verpakking en jaartal vastleggen, vakken aanmaken, per map onthouden.
+    /// "Yes, this is right": record format, packaging and year, make slots, remember per folder.
     func confirmRelease() {
         guard let info=releaseInfo else{return}
         if info.format=="cd" || info.format=="vinyl" {mediaFormat=info.format}
@@ -81,7 +81,7 @@ extension StudioModel {
         if arrangedCount==0 {
             for part in parts where !existing.contains(part) {
                 let slot=addSlot(part:part)
-                // een scan die al naar dit onderdeel heet (front.jpeg, cd.png …) gaat meteen in dit vak
+                // a scan already named after this part (front.jpeg, cd.png …) goes into this slot at once
                 if let item=unassignedInputs.first(where:{partFromName($0.url)==part}) {assign(item.id,to:slot)}
             }
         }
@@ -90,11 +90,11 @@ extension StudioModel {
         if let url=releaseMemoryURL {
             let files=inputs.filter{!$0.reference}.map{$0.url.lastPathComponent}
             let saved=SavedRelease(discogs:discogs,year:releaseYear,packaging:packaging,format:mediaFormat,info:info,files:files,transparent:info.format=="vinyl" ? lightCorrection : nil)
-            // andere sets in dezelfde map blijven bewaard; een set met (deels) dezelfde scans wordt vervangen
+            // other sets in the same folder are kept; a set with (partly) the same scans is replaced
             let others=savedReleases().filter{Set($0.files ?? []).isDisjoint(with:Set(files))}
             try? JSONEncoder().encode(others+[saved]).write(to:url)
         }
-        if !unassignedInputs.isEmpty {   // Sleeve vult op feiten in wat vaststaat; de rest sleep je zelf
+        if !unassignedInputs.isEmpty {   // Sleeve fills in by facts what is certain; you drag the rest
             suggestArrangement()
             DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {[weak self] in if self?.panel==nil {self?.panel = .arrange}}
         }
@@ -103,8 +103,8 @@ extension StudioModel {
     func skipRelease() {releaseConfirmed=true;panel=nil;releaseStatus="No Discogs release. Choose CD or vinyl and the packaging yourself."}
 }
 
-/// Onderdeel uit de bestandsnaam (feit): 'front.png', '2015_hold_me_front.png', 'Deena cd.jpg' …
-/// Het laatste woord van de naam (na _ - of spatie) moet precies een onderdeel zijn.
+/// Part from the file name (fact): 'front.png', '2015_hold_me_front.png', 'Deena cd.jpg' …
+/// The last word of the name (after _ - or a space) must be exactly a part.
 func partFromName(_ url:URL)->String? {
     let stem=url.deletingPathExtension().lastPathComponent.lowercased()
     let last=stem.split(whereSeparator:{"_- ".contains($0)}).last.map(String.init) ?? stem
@@ -114,12 +114,12 @@ func partFromName(_ url:URL)->String? {
 struct SavedRelease: Codable {var discogs:String;var year:String;var packaging:String;var format:String;var info:ReleaseInfo?;var files:[String]?;var transparent:Bool?=nil}
 
 extension StudioModel {
-    /// De release die bij deze scans bevestigd is. Per set scans: een map kan meerdere releases bevatten (bv. promo's in één map).
+    /// The release confirmed for these scans. Per set of scans: a folder can hold several releases (for example promos in one folder).
     func rememberedRelease()->SavedRelease? {
         let names=Set(inputs.filter{!$0.reference}.map{$0.url.lastPathComponent})
         return savedReleases().first(where:{!names.isEmpty && names.isSubset(of:Set($0.files ?? []))})
     }
-    /// Bevestigde releases in de map van de scans (oude opslag zonder bestandenlijst telt niet mee).
+    /// Confirmed releases in the folder of the scans (old storage without a file list does not count).
     func savedReleases()->[SavedRelease] {
         guard let url=inputs.first.map({$0.url.deletingLastPathComponent().appendingPathComponent(".sleeve-release.json")}),let data=try? Data(contentsOf:url) else{return []}
         return (try? JSONDecoder().decode([SavedRelease].self,from:data)) ?? []

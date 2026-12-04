@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""Rechtop zetten op feiten, zonder regels.
+"""Sets parts upright by facts, without rules.
 
-Feiten: drukwerk (hoes, label) is gemaakt om gelezen te worden, en welke tekst
-erop staat is bekend (artiest, titel, tracks, label van de release op Discogs).
-Lees het onderdeel in alle vier de standen met de tekstherkenning van macOS; in de
-stand waarin die bekende tekst terug te lezen is, staat het rechtop. Is er geen
-duidelijke winnaar: TWIJFEL, de gebruiker beslist.
-"""
+Facts: print (sleeve, label) is made to be read, and it is known which text is on it (artist, title, tracks, label
+of the release on Discogs). Read the part in all four orientations with the macOS text recognition; in the
+orientation where that known text can be read, it is upright. No clear winner: TWIJFEL (doubt), the user decides."""
 import argparse, difflib, json, math, os, re, subprocess, sys, tempfile, time
 import numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OCR = os.path.join(HERE, 'sleeve_ocr')
-READABLE_MIN = 40     # zonder bekende tekst: zoveel letters echte tekst minstens in de beste stand (zoals voor een hoes)
-CLEAR = 2.0          # de beste stand moet minstens zoveel keer meer tekst opleveren dan de op één na beste
-MATCH = 0.85         # zo gelijk moet een gelezen stuk tekst aan een bekend woord zijn
+READABLE_MIN = 40     # without known text: at least this many letters of real text in the best orientation (as for a sleeve)
+CLEAR = 2.0          # the best orientation must give at least this many times more text than the second best
+MATCH = 0.85         # how equal a piece of text must be to a known word
 
 
 def norm(t):
@@ -22,7 +19,7 @@ def norm(t):
 
 
 def found(known, line):
-    """Komt het bekende stuk tekst (genormaliseerd) in de gelezen regel voor?"""
+    """Does the known piece of text (normalised) occur in the line that was read?"""
     if len(known) < 3 or len(line) < len(known) - 1:
         return False
     best = max(difflib.SequenceMatcher(None, known, line[i:i + len(known)]).ratio() for i in range(0, max(1, len(line) - len(known) + 1)))
@@ -33,7 +30,7 @@ DEAD_FLAG = os.path.join(tempfile.gettempdir(), 'sleeve-ocr-unavailable')
 
 
 def ocr_unavailable():
-    """Reageerde de tekstherkenning van macOS de afgelopen 10 minuten helemaal niet (ook snel niet)?"""
+    """Did the macOS text recognition not respond at all in the last 10 minutes (fast mode neither)?"""
     try:
         return time.time() - os.path.getmtime(DEAD_FLAG) < 600
     except OSError:
@@ -41,15 +38,15 @@ def ocr_unavailable():
 
 
 def run_ocr(args, timeout):
-    """Eén aanroep van sleeve_ocr met een harde tijdgrens. Reageert ook het snelle lezen niet
-    (Mac mini: minutenlang niets), dan 10 minuten lang geen tekst meer lezen: dan bepalen de
-    Discogs-foto of jouw keuze de stand, in plaats van dat elk onderdeel minuten wacht."""
+    """One call of sleeve_ocr with a hard time limit. If fast reading does not respond either (Mac mini: nothing for
+    minutes), read no text for 10 minutes: then the Discogs photo or your choice gives the orientation, instead of
+    every part waiting for minutes."""
     if ocr_unavailable():
         return ''
     try:
         return subprocess.run([OCR] + args, capture_output=True, text=True, timeout=timeout).stdout
     except subprocess.TimeoutExpired:
-        if '--boxes' not in args:                          # snel lezen hing: tekstherkenning is er niet
+        if '--boxes' not in args:                          # fast reading hung: there is no text recognition
             try:
                 open(DEAD_FLAG, 'w').close()
             except OSError:
@@ -58,9 +55,9 @@ def run_ocr(args, timeout):
 
 
 def read_rotations(path, max_side=2200):
-    """Per stand (graden dat het beeld met de klok mee moet): de gelezen regels."""
+    """Per orientation (degrees the image must turn clockwise): the lines that were read."""
     im = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    if im.shape[2] == 4:                                   # plaat: buiten de cirkel donker maken
+    if im.shape[2] == 4:                                   # record: darken outside the circle
         a = im[:, :, 3:4] / 255.0
         im = (im[:, :, :3] * a + 40 * (1 - a)).astype(np.uint8)
     s = max_side / max(im.shape[:2])
@@ -68,7 +65,7 @@ def read_rotations(path, max_side=2200):
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, small)
         out = ''
-        for attempt in range(2):                           # Vision geeft soms (de eerste keer) niets terug
+        for attempt in range(2):                           # Vision sometimes returns nothing (the first time)
             out = run_ocr([p], 15)
             if out.strip() or ocr_unavailable():
                 break
@@ -116,9 +113,9 @@ def faint_known_lines(image, words):
 
 
 def readable_text_score(lines):
-    """Per stand: hoeveel echte woorden Vision leest (ook tekst die niet van de release is).
-    Feit: tekst leest alleen als woorden (Hoofdletter+kleine letters, of alles hoofdletters, met
-    een klinker) als hij rechtop staat; ondersteboven of gekanteld wordt het een mengsel als 'aJaAas'."""
+    """Per orientation: how many real words Vision reads (also text that is not from the release). Fact: text only
+    reads as words (capital + lower case, or all capitals, with a vowel) when upright; upside down or tilted it
+    becomes a mixture like 'aJaAas'."""
     score, hits = {}, {}
     for deg, texts in lines.items():
         good = []
@@ -134,13 +131,14 @@ WORD = re.compile(r'^[(\'"]?(?:[A-Z]?[a-z]{2,}|[A-Z]{3,})[.,;:!?)\'"]?$')
 
 
 def centre_tile_text(path, side=1400):
-    """Sleeve 0.5.53 - feit: kleine tekst op een groot vel leest Vision niet op het hele vel (verkleind tot 2200 px is hij
-    ±10 px hoog), wel op een stuk op volle resolutie. For Bitter Or Worse 2021 goud, tekstkant van het insert (lichte
-    songteksten op donker papier, 3600 px): heel vel 0-16 woordtekens per stand; het middelste stuk van 1400 px 1685 bij
-    270 graden tegen 566 bij 90. Dezelfde regel als voor het hele beeld (minstens 40, CLEAR keer de tweede stand)."""
+    """Sleeve 0.5.53, fact: Vision does not read small text on a large sheet from the whole sheet (reduced to 2200 px
+    it is about 10 px high), but does from a piece at full resolution. For Bitter Or Worse 2021 gold, text side of
+    the insert (light lyrics on dark paper, 3600 px): whole sheet 0-16 word characters per orientation; the middle
+    piece of 1400 px 1685 at 270 degrees against 566 at 90. Same rule as for the whole image (at least 40, CLEAR
+    times the second orientation)."""
     im = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if im is None or max(im.shape[:2]) <= 2200 * 1.2:
-        return None                                       # het hele beeld is al op (bijna) volle resolutie gelezen
+        return None                                       # the whole image was already read at (almost) full resolution
     h, w = im.shape[:2]; k = min(side, h, w)
     tile = im[(h - k) // 2:(h - k) // 2 + k, (w - k) // 2:(w - k) // 2 + k]
     with tempfile.TemporaryDirectory() as tmp:
@@ -208,7 +206,7 @@ def numbered_track_lines(lines, shape):
 
 
 def known_text_score(lines, words):
-    """Per stand: welke bekende woorden terug te lezen zijn, en hun totale lengte."""
+    """Per orientation: which known words can be read, and their total length."""
     score, hits = {}, {}
     for deg, texts in lines.items():
         got = [w for w in words if any(found(norm(w), norm(t)) for t in texts)]
@@ -216,9 +214,9 @@ def known_text_score(lines, words):
     return score, hits
 
 
-# sleeve_ocr leest met CGImagePropertyOrientation .up/.right/.down/.left (0/90/180/270);
-# '.right' betekent: het beeld moet 90 graden met de klok mee om rechtop te staan.
-LABEL_MM = 105.0     # feit: een 12"-label is ±100 mm; iets ruimer zodat de rand meedoet
+# sleeve_ocr reads with CGImagePropertyOrientation .up/.right/.down/.left (0/90/180/270); '.right' means: the image
+# must turn 90 degrees clockwise to be upright.
+LABEL_MM = 105.0     # fact: a 12" label is about 100 mm; slightly more so the edge is included
 ROTATE = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
 
@@ -226,7 +224,7 @@ def read_image(im):
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, im)
         out = ''
-        for attempt in range(2):                           # Vision geeft soms (de eerste keer) niets terug
+        for attempt in range(2):                           # Vision sometimes returns nothing (the first time)
             out = run_ocr([p], 15)
             if out.strip() or ocr_unavailable():
                 break
@@ -242,9 +240,8 @@ def read_image(im):
 
 
 def text_level(label, angle, r_px, hole_px):
-    """Feit: de tekstregels op een label zijn recht en evenwijdig. Rond de grove hoek
-    in stappen van 0,1 graad draaien; waar de regels het scherpst horizontaal
-    liggen (rij-voor-rij het grootste verschil in drukwerk) staat het label recht."""
+    """Fact: the text lines on a label are straight and parallel. Turn around the coarse angle in steps of 0.1 degree;
+    where the lines are sharpest horizontally (the largest row-by-row difference in print) the label is straight."""
     g = cv2.cvtColor(label, cv2.COLOR_BGR2GRAY).astype(np.float32)
     mag = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
     ink = (mag > np.percentile(mag, 90)).astype(np.float32)
@@ -265,11 +262,11 @@ def text_level(label, angle, r_px, hole_px):
 SLOW_FLAG = os.path.join(tempfile.gettempdir(), 'sleeve-accurate-ocr-slow')
 
 
-FAST_READS = 0       # Sleeve 0.5.60: zoveel keer las dit proces tekst alleen snel (nauwkeurig model van macOS niet beschikbaar)
+FAST_READS = 0       # Sleeve 0.5.60: how many times this process read text in fast mode only (accurate macOS model not available)
 
 
 def accurate_is_slow():
-    """Hing het nauwkeurige lezen de afgelopen 10 minuten? (gedeeld tussen alle onderdelen)"""
+    """Did accurate reading hang in the last 10 minutes? (shared between all parts)"""
     try:
         return time.time() - os.path.getmtime(SLOW_FLAG) < 600
     except OSError:
@@ -284,25 +281,26 @@ def mark_accurate_slow():
 
 
 def ocr_lines(view):
-    """Gelezen regels met hun kader in pixels (x0, y0, x1, y1), via sleeve_ocr --boxes."""
+    """Lines that were read, with their box in pixels (x0, y0, x1, y1), through sleeve_ocr --boxes."""
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, view)
         out = ''
         slow = accurate_is_slow()
-        for attempt in range(3):                           # Vision geeft soms (vaak de eerste keer) niets terug: opnieuw
-            # Nauwkeurig lezen draait op de Neural Engine: normaal 0,5 s, maar het kan minuten
-            # hangen als die bezet is of zijn model nog voorbereidt (Mac mini: 4,5 min voor één cd).
-            # Daarom kort proberen; hangt het, dan 10 minuten lang meteen snel lezen (CPU).
+        for attempt in range(3):                           # Vision sometimes (often the first time) returns nothing: again
+            # Accurate reading runs on the Neural Engine: normally 0.5 s, but it can hang for minutes if that is busy
+            # or still preparing its model (Mac mini: 4.5 min for one CD). So try briefly; if it hangs, read in fast
+            # mode (CPU) for 10 minutes.
             mode = '--fast-boxes' if (slow or attempt >= 1) else '--boxes'
             t0 = time.time()
-            # SLEEVE_OCR_ACCURATE_WAIT: een tweede poging mag langer wachten (koude start TA zwart sticker: 98 s, daarna 0,4 s)
+            # SLEEVE_OCR_ACCURATE_WAIT: a second attempt may wait longer (cold start TA black sticker: 98 s, then 0.4
+            # s)
             out = run_ocr([p, mode], float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) if mode == '--boxes' else 15)
             if mode == '--boxes' and not out.strip() and time.time() - t0 >= float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) - .5:
                 mark_accurate_slow(); slow = True
             if out.strip() or ocr_unavailable():
                 if out.strip() and mode == '--fast-boxes':
                     global FAST_READS
-                    FAST_READS += 1                        # Sleeve 0.5.60: alleen snel gelezen (melding in de uitkomst)
+                    FAST_READS += 1                        # Sleeve 0.5.60: read in fast mode only (message in the result)
                 break
             time.sleep(0.3 * (attempt + 1))
     h, w = view.shape[:2]; lines = []
@@ -314,20 +312,19 @@ def ocr_lines(view):
             continue
         xs, ys = pts[:, 0] * w, (1 - pts[:, 1]) * h
         P = np.c_[xs, ys]                                  # tl, tr, br, bl
-        direction = math.degrees(math.atan2(P[0][1] - P[1][1], P[1][0] - P[0][0]))   # leesrichting, tegen de klok in vanaf rechts
-        height = (np.linalg.norm(P[0] - P[3]) + np.linalg.norm(P[1] - P[2])) / 2   # letterhoogte, ook als de regel scheef staat
+        direction = math.degrees(math.atan2(P[0][1] - P[1][1], P[1][0] - P[0][0]))   # reading direction, anticlockwise from the right
+        height = (np.linalg.norm(P[0] - P[3]) + np.linalg.norm(P[1] - P[2])) / 2   # letter height, also when the line is skewed
         lines.append({'text': text, 'box': (xs.min(), ys.min(), xs.max(), ys.max()), 'height': height,
                       'width': (np.linalg.norm(P[0] - P[1]) + np.linalg.norm(P[3] - P[2])) / 2, 'direction': direction})
     return lines
 
 
 def line_angle(view, box, around):
-    """Hoek van één tekstregel: een ruim stuk rond de regel draaien in stappen van
-    0,1 graad en daarna precies de regel eruit nemen (zo vallen er geen lege hoeken
-    in de meting); recht is waar de boven- en onderkanten van de letters per rij het
-    scherpst samenvallen."""
+    """Angle of one text line: turn a wide piece around the line in steps of 0.1 degree and then take exactly the line
+    from it (so no empty corners fall in the measurement); straight is where the tops and bottoms of the letters
+    coincide sharpest per row."""
     x0, y0, x1, y1 = box; hgt = y1 - y0; wid = x1 - x0
-    pad = int(.08 * wid + hgt)                                 # ruim genoeg voor 4 graden over de halve regel
+    pad = int(.08 * wid + hgt)                                 # wide enough for 4 degrees over half the line
     X0, X1 = int(max(0, x0 - pad)), int(min(view.shape[1], x1 + pad))
     Y0, Y1 = int(max(0, y0 - pad)), int(min(view.shape[0], y1 + pad))
     g = cv2.cvtColor(view[Y0:Y1, X0:X1], cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -345,8 +342,8 @@ def line_angle(view, box, around):
 
 
 def label_lines(view, words):
-    """Regels op het label; vindt Vision geen tracklist, dan nog eens op dubbele grootte
-    lezen (kleine of omcirkelde cijfers) en de kaders terugschalen."""
+    """Lines on the label; if Vision finds no tracklist, read once more at double size (small or circled digits) and
+    scale the boxes back."""
     lines = ocr_lines(view)
     def track_count(rows):
         return sum(any(found(norm(w), norm(l['text'])) for w in words[2:]) for l in rows)
@@ -410,15 +407,15 @@ def parallel_label_text(view, lines):
 
 
 def level_label(label, coarse, words):
-    """Feit: de tracklist op een label staat recht. Draai het label naar de grove
-    stand en zet de regels van de tracklist (bekend van Discogs) precies horizontaal.
-    Is er geen tracklist te lezen, dan de grootste tekst (artiest of titel).
-    Meten, bijdraaien en opnieuw meten tot de regels recht liggen (de grove stand
-    kan tot ±7,5 graad naast zitten)."""
+    """Fact: the tracklist on a label is straight. Turn the label to the coarse orientation and set the lines of the
+    tracklist (known from Discogs) exactly horizontal. If no tracklist can be read, use the largest text (artist or
+    title). Measure, turn and measure again until the lines are straight (the coarse orientation can be up to about
+    7.5 degrees off)."""
     n = label.shape[0]; c = (n / 2, n / 2); angle = coarse; how = 'none'
-    # Sleeve 0.5.58 - feit: de randtekst loopt rond het label buiten RIM_MM; een woord daarin kan op een tracktitel lijken
-    # ('ALL RIGHTS' ~ 'Alright', Hotel New York 2023 geel kant B) en ligt nooit recht. Alleen regels binnen RIM_MM tellen. En
-    # de grove stand kan verder dan 7,5 graad naast zitten (kant B: ±20 graden, per stap hooguit 4): doormeten tot het recht ligt.
+    # Sleeve 0.5.58, fact: the edge text runs around the label outside RIM_MM; a word in it can look like a track
+    # title ('ALL RIGHTS' ~ 'Alright', Hotel New York 2023 yellow side B) and is never straight. Only lines inside
+    # RIM_MM count. And the coarse orientation can be more than 7.5 degrees off (side B: about 20 degrees, at most 4
+    # per step): keep measuring until it is straight.
     inner = RIM_MM / (LABEL_MM / 2) * n / 2
     def within(l):
         x0, y0, x1, y1 = l['box']; return math.hypot((x0 + x1) / 2 - n / 2, (y0 + y1) / 2 - n / 2) < inner
@@ -428,16 +425,15 @@ def level_label(label, coarse, words):
         lines = [l for l in label_lines(view, words) if len(re.findall(r'\w', l['text'])) >= 3 and within(l)]
         titles = [l for l in lines if any(found(norm(w), norm(l['text'])) for w in words[:2])]
         tracks = [l for l in lines if any(found(norm(w), norm(l['text'])) for w in words[2:])]
-        # Feit (André, 8 nov): de tracklist staat op een label (bijna) altijd recht.
-        # Die is leidend; alleen als er geen tracklist te lezen is, de grootste tekst
-        # (artiest of titel).
-        # een tracktitel die ook de albumtitel is (bv. 'Set This Thing On Fire') telt niet als tracklistregel
+        # Fact (owner, 8 Nov): the tracklist on a label is (almost) always straight. It leads; only if no tracklist
+        # can be read, use the largest text (artist or title). A track title that is also the album title (for example
+        # 'Set This Thing On Fire') does not count as a tracklist line.
         tracks = [l for l in tracks if l not in titles or len(tracks) == 1 and not titles]
         if not words:
             tracks = numbered_track_lines(lines, view.shape)
             if not tracks:
-                # Sleeve Transparant: geen genummerde regels gelezen (Vision las bij een scherp label het nummer los, of als
-                # andere letter: 'TOO LONG', 'З HAIL'); de speelduren (m:ss) van de tracklist staan ook recht onder elkaar
+                # No numbered lines read (on a sharp label Vision read the number separately, or as another letter:
+                # 'TOO LONG', 'З HAIL'); the durations (m:ss) of the tracklist are also straight below each other
                 hh_, ww_ = view.shape[:2]
                 tracks = [l for l in lines if re.match(r'^\s*\d{1,2}[:.]\d{2}\s*$', l['text'])
                           and abs((l['box'][0] + l['box'][2]) / 2 - ww_ / 2) < .38 * ww_ and abs((l['box'][1] + l['box'][3]) / 2 - hh_ / 2) < .38 * hh_]
@@ -466,17 +462,16 @@ def level_label(label, coarse, words):
     return angle, how
 
 
-RIM_MM = 44.0        # Sleeve Transparant: randtekst van een 12"-label loopt rond buiten deze straal (mm vanaf het midden)
+RIM_MM = 44.0        # edge text of a 12" label runs around outside this radius (mm from the centre)
 
 
 def disc_angle(path, words, px_mm):
-    """Plaat: alleen het label lezen (midden, volle resolutie), in stappen rondgedraaid.
-    De hoek waarin de bekende tekst het best terug te lezen is, is rechtop.
-    Geeft (hoek met de klok mee, score per geteste hoek, gelezen woorden).
-    Sleeve Transparant, zonder bekende tekst: feit, de kleine randtekst loopt rond het label
-    en leest daardoor in elke stand een stukje; de tracklist en titel staan recht en lezen
-    maar in één stand. Is de winnaar niet duidelijk, dan nog eens zonder de rand lezen; dat
-    telt alleen als het dan wel duidelijk is (anders blijft het TWIJFEL)."""
+    """Record: read only the label (centre, full resolution), turned in steps. The angle at which the known text reads
+    best is upright. Returns (clockwise angle, score per tested angle, words that were read).
+    
+    Without known text, fact: the small edge text runs around the label and so reads a little in every orientation;
+    tracklist and title are straight and read in one orientation only. If the winner is not clear, read once more
+    without the edge; that only counts if it is clear then (otherwise it stays TWIJFEL)."""
     first = _disc_angle(path, words, px_mm)
     if _clear(first, words):
         return first
@@ -521,27 +516,29 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
     mask = np.zeros(label.shape[:2], np.uint8); cv2.circle(mask, (r, r), min(r, int(rim_mm * px_mm)) if rim_mm else r, 255, -1)
     label[mask == 0] = 255
     small = cv2.resize(label, (1240, 1240), interpolation=cv2.INTER_AREA) if label.shape[0] > 1300 else label
-    # Vision leest tekst in elke stand en geeft de leesrichting per regel: de tracklist
-    # (of anders artiest/titel) zegt dan meteen hoe het label gedraaid ligt.
+    # Vision reads text in any orientation and gives the reading direction per line: the tracklist (or else
+    # artist/title) tells at once how the label is turned.
     lines = label_lines(small, words)
     tracks = [l for l in lines if any(found(norm(w), norm(l['text'])) for w in words[2:])]
     heads = [l for l in lines if any(found(norm(w), norm(l['text'])) for w in words[:2])]
-    use = tracks if len(tracks) >= 2 else []          # alleen de tracklist geeft hier meteen de stand; anders rondgedraaid zoeken
+    use = tracks if len(tracks) >= 2 else []          # only the tracklist gives the orientation at once here; otherwise search by turning
     if not heads and words:
-        # de titel over twee regels ('TO GET HER' / 'TOGETHER'): een regel van minstens 6 tekens die in artiest of titel staat
+        # the title over two lines ('TO GET HER' / 'TOGETHER'): a line of at least 6 characters that is in artist or
+        # title
         heads = [l for l in lines if len(norm(l['text'])) >= 6 and any(norm(l['text']) in norm(w) for w in words[:2])]
-    # Sleeve Transparant: artiest/titel-regels en hun leesrichting (Vision leest ze in elke stand, maar de leesrichting zegt
-    # hoe ze liggen). Controle op het rondgedraaid zoeken hieronder (To Get Her Together 2022: alleen 'TO GET HER TOGETHER').
+    # Artist/title lines and their reading direction (Vision reads them in any orientation, but the reading direction
+    # tells how they lie). Check on the search by turning below (To Get Her Together 2022: only 'TO GET HER
+    # TOGETHER').
     head_dir = None
     sides_ = [l for l in lines if re.fullmatch(r'(side|kant)[abcd1-4]|(side|kant)(one|two|three|four)', norm(l['text']))]
     if sides_:
-        # Sleeve Transparant: 'SIDE A' staat altijd recht; een titel kan schuin ontworpen zijn (To Get Her Together:
-        # titel 18 graden schuin, 'SIDE A' recht). Dan 'SIDE A' als leesrichting.
+        # 'SIDE A' is always straight; a title can be designed at an angle (To Get Her Together: title 18 degrees
+        # slanted, 'SIDE A' straight). Then use 'SIDE A' as the reading direction.
         heads = sides_
     if not heads:
-        # Sleeve Transparant: geen artiest/titel herkend: lange rechte regels (breed t.o.v. hoog: tracklist op één regel,
-        # 'SIDE A', copyright) hebben samen één leesrichting; de randtekst loopt rond en spreidt alle kanten op
-        # (Sad Singalong Songs 2023: '1. THE RULES 2. PRETENDING AS ALWAYS')
+        # No artist/title recognised: long straight lines (wide compared to high: tracklist on one line, 'SIDE A',
+        # copyright) share one reading direction; the edge text runs around and spreads in all directions (Sad
+        # Singalong Songs 2023: '1. THE RULES 2. PRETENDING AS ALWAYS')
         longs = [l for l in lines if l['width'] >= 6 * max(l['height'], 1) and len(norm(l['text'])) >= 8]
         if len(longs) >= 2:
             dd = np.array([l['direction'] for l in longs])
@@ -557,27 +554,28 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
         dirs = np.array([l['direction'] for l in use])
         ref = dirs[0]; spread = np.abs(((dirs - ref + 180) % 360) - 180)
         if np.median(spread) < 10:
-            est = (float(np.median(((dirs - ref + 180) % 360) - 180)) + ref) % 360   # zoveel met de klok mee draaien
+            est = (float(np.median(((dirs - ref + 180) % 360) - 180)) + ref) % 360   # turn this much clockwise
             fine, how = level_label(small, est, words)
             if not how.startswith('tracklist') and len(use) >= 3 and spread.max() <= 1.0:
                 # Three or more actual track rows agree on their read direction.
                 # A later OCR miss must not replace that fact with a logo/title.
                 fine, how = est, 'track direction (%d lines)' % len(use)
             got = [w for w in words if any(found(norm(w), norm(l['text'])) for l in lines)]
-            # Alleen artiest/titel gelezen, geen tracklist: een titel kan schuin ontworpen zijn
-            # (Set This Thing On Fire, kant B). Dan niet vertrouwen maar twijfelen.
+            # Only artist/title read, no tracklist: a title can be designed at an angle (Set This Thing On Fire, side
+            # B). Then doubt instead of trust.
             note = [] if use is tracks and how.startswith(('tracklist', 'track direction')) else ['title only']
             if use is tracks and how.startswith('none'):
-                # Sleeve Transparant: twee of meer tracklistregels met dezelfde leesrichting zijn het feit, ook als het
-                # fijne rechtzetten niets vond (Sad Singalong Songs 2023: tracks op één lange regel): die richting
+                # Two or more tracklist lines with the same reading direction are the fact, even if fine straightening
+                # found nothing (Sad Singalong Songs 2023: tracks on one long line): that direction
                 fine, note = est, []
             return fine, {round(est, 1): len(use)}, got + ['direction from %d lines' % len(use), 'level: ' + how] + note
     tried = {}
     def score_at(base):
-        n_ = small.shape[0]                                       # op ±300 dpi zoeken: snel, en Vision leest daar goed
-        R = cv2.getRotationMatrix2D((n_ / 2, n_ / 2), -base, 1.0)    # met de klok mee draaien
+        n_ = small.shape[0]                                       # search at about 300 dpi: fast, and Vision reads well there
+        R = cv2.getRotationMatrix2D((n_ / 2, n_ / 2), -base, 1.0)    # turn clockwise
         view = cv2.warpAffine(small, R, (n_, n_), flags=cv2.INTER_CUBIC, borderValue=(255, 255, 255))
-        # Geen bekende tekst (geen Discogs-link): dan telt hoeveel echte woorden Vision leest. Feit: tekst leest alleen rechtop.
+        # No known text (no Discogs link): then the number of real words Vision reads counts. Fact: text only reads
+        # upright.
         sc, hits = (known_text_score(read_image(view), words) if words else readable_text_score(read_image(view)))
         for q, v in sc.items():
             tried[(base + q) % 360] = (v, hits[q])
@@ -588,14 +586,15 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
         score_at(float(base) % 90)
     best = max(tried, key=lambda k: (tried[k][0], -abs(((k - coarse + 180) % 360) - 180)))
     if head_dir is not None and abs(((best - head_dir + 180) % 360) - 180) > 30:
-        # het zoeken wijst de andere kant op dan de leesrichting van artiest/titel: de leesrichting is het feit
+        # the search points the other way than the reading direction of artist/title: the reading direction is the
+        # fact
         fine, how = level_label(small, head_dir, words)
         if how.startswith('none'):
             fine = head_dir
         return fine, {round(head_dir, 1): len(heads)}, ['direction from the title (%d lines)' % len(heads), 'level: ' + how, 'title only']
-    # Sleeve Transparant: controle na het rondzoeken: in de gevonden stand nog eens lezen. Lezen 'SIDE x' of artiest/titel
-    # daar ondersteboven (leesrichting ±180), dan een halve slag erbij (To Get Her Together 2022 kant B: 'Music On Vinyl'
-    # wees de verkeerde kant op; het label lag eerst 60 graden scheef en 'SIDE B' was toen niet te lezen)
+    # Check after the search by turning: read once more in the orientation that was found. If 'SIDE x' or artist/title
+    # reads upside down there (reading direction about 180), add a half turn (To Get Her Together 2022 side B: 'Music
+    # On Vinyl' pointed the wrong way; the label was 60 degrees skewed at first and 'SIDE B' could not be read then)
     side_seen = False
     try:
         n0 = small.shape[0]
@@ -610,10 +609,11 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
         side_seen = max(here, flipped) > 0
     except Exception:
         pass
-    fine, how = level_label(small, best, words)          # fijne hoek op ±300 dpi: Vision leest de regels daar het best
+    fine, how = level_label(small, best, words)          # fine angle at about 300 dpi: Vision reads the lines best there
     print('label level:', how, f'({fine:.1f} degrees)', file=sys.stderr)
     if how.startswith('none') and side_seen:
-        # stand bevestigd door 'SIDE x' of artiest/titel, alleen niet fijn uitgelijnd: deze stand tonen (met twijfel)
+        # orientation confirmed by 'SIDE x' or artist/title, only not finely aligned: show this orientation (with
+        # doubt)
         return best, {round(k, 1): v[0] for k, v in sorted(tried.items())}, tried[best][1] + ['level: ' + how, 'title only']
     return fine, {round(k, 1): v[0] for k, v in sorted(tried.items())}, tried[best][1] + ['level: ' + how]
 
@@ -625,18 +625,18 @@ def main():
     p.add_argument('--words', required=True, help='JSON list with the known text of the release (Discogs)')
     p.add_argument('--disc', action='store_true', help='record side: read the label, any angle')
     p.add_argument('--dpi', type=float, default=300.0)
-    p.add_argument('--lanczos', action='store_true', help='Sleeve Transparant: plaat draaien met Lanczos (scherper dan kubisch)')
+    p.add_argument('--lanczos', action='store_true', help='rotate the record with Lanczos (sharper than cubic)')
     a = p.parse_args()
     words = json.load(open(a.words))
     if a.disc:
         best, per_angle, got = disc_angle(a.image, words, a.dpi / 25.4)
         top = sorted(per_angle.values(), reverse=True)
-        # tweede kandidaat: de beste score minstens 30 graden verderop
+        # second candidate: the best score at least 30 degrees further
         far = [v for k, v in per_angle.items() if abs(((k - best + 180) % 360) - 180) >= 30]
-        enough = 1 if words else READABLE_MIN                  # zonder bekende tekst moet er genoeg echte tekst gelezen zijn
+        enough = 1 if words else READABLE_MIN                  # without known text enough real text must have been read
         verdict = 'GOED' if top[0] >= enough and top[0] >= CLEAR * max(max(far, default=0), 1) else 'TWIJFEL'
         if 'title only' in got or 'level: none' in got:
-            verdict = 'TWIJFEL'                        # label alleen op de titel rechtgezet: jij kijkt
+            verdict = 'TWIJFEL'                        # label straightened on the title only: you check
         result = {'rotate_clockwise': round(best, 1), 'known_text_best': top[0], 'next_best_elsewhere': max(far, default=0), 'read_upright': got, 'verdict': verdict}
         print(json.dumps(result, ensure_ascii=False))
         if a.out:
@@ -644,9 +644,8 @@ def main():
             R = cv2.getRotationMatrix2D((ww / 2, hh / 2), -best, 1.0)
             cv2.imwrite(a.out, cv2.warpAffine(im, R, (ww, hh), flags=cv2.INTER_LANCZOS4 if a.lanczos else cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0)))
         return
-    # Hoes: Vision leest tekst in elke stand en geeft de leesrichting per regel. Bekende
-    # tekst van de release (feit) in een duidelijke richting = zo moet de hoes draaien
-    # (een hoes staat altijd op een kwartslag).
+    # Sleeve: Vision reads text in any orientation and gives the reading direction per line. Known text of the release
+    # (fact) in one clear direction = how the sleeve must turn (a sleeve is always on a quarter turn).
     im0 = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)[:, :, :3]
     k0 = 1600 / max(im0.shape[:2])
     view0 = cv2.resize(im0, None, fx=k0, fy=k0, interpolation=cv2.INTER_AREA) if k0 < 1 else im0
@@ -655,7 +654,7 @@ def main():
         known = faint_known_lines(im0, words)
     votes = {}
     for l in known:
-        q = int(round(l['direction'] / 90.0)) % 4 * 90               # leesrichting op een kwartslag
+        q = int(round(l['direction'] / 90.0)) % 4 * 90               # reading direction to a quarter turn
         votes[q] = votes.get(q, 0) + len(norm(l['text']))
     if votes:
         ranked = sorted(votes, key=votes.get, reverse=True)
@@ -670,7 +669,7 @@ def main():
         verdict = 'GOED' if score[best] > 0 and score[best] >= CLEAR * max(score[second], 1) else 'TWIJFEL'
         result = {'rotate_clockwise': best, 'known_text_per_rotation': score, 'read_upright': hits[best], 'verdict': verdict}
         if score[best] == 0:
-            # geen tekst van de release: dan de stand waarin Vision andere tekst duidelijk leest
+            # no text of the release: then the orientation in which Vision clearly reads other text
             rs, rh = readable_text_score(rot)
             ranked = sorted(rs, key=rs.get, reverse=True)
             best, second = ranked[0], ranked[1]

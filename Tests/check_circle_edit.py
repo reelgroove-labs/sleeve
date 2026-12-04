@@ -25,10 +25,10 @@ with Image.open(result) as im:assert im.info['icc_profile']==icc and abs(im.info
 assert source.read_bytes()==original
 assert next(e['audits'][0] for e in events if e['event']=='audit')['round']
 checks['pixels_alpha_metadata_and_source_preserved']=True
-job(dict(req,cropX=0),'outside',False);job(dict(req,sourceSignature='verouderd'),'stale',False)
+job(dict(req,cropX=0),'outside',False);job(dict(req,sourceSignature='outdated'),'stale',False)
 checks['outside_and_changed_source_rejected']=True
 # EXIF rotation must match the orientation used by the native preview.
-jpg=work/'gedraaid.jpg';im=Image.fromarray(arr[:,:,:3]);exif=Image.Exif();exif[274]=6;im.save(jpg,exif=exif)
+jpg=work/'rotated.jpg';im=Image.fromarray(arr[:,:,:3]);exif=Image.Exif();exif[274]=6;im.save(jpg,exif=exif)
 rotated=np.array(ImageOps.exif_transpose(Image.open(jpg)).convert('RGBA'))
 r=dict(req,inputs=[{'path':str(jpg),'part':'cd'}],sourceSignature=signature(jpg),cropDiameter=.5)
 events=job(r,'exif');p=Path(next(e['files'][0]['path'] for e in events if e['event']=='outputs'));actual=np.array(Image.open(p));H,W=rotated.shape[:2];d=round(.5*min(W,H));left=round(.5*W-d/2);top=round(.5*H-d/2)
@@ -39,4 +39,4 @@ events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'reru
 outputs=[f for e in events if e['event']=='outputs' for f in e['files']];paths={f['path'] for f in outputs}
 assert len(paths)==1 and all(f.get('part')=='sideb' for f in outputs)
 checks['real_single_part_retry_keeps_explicit_side']=True
-(work/'RESULTAAT.json').write_text(json.dumps(checks,indent=2));print(checks)
+(work/'RESULT.json').write_text(json.dumps(checks,indent=2));print(checks)

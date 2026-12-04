@@ -1,32 +1,33 @@
 #!/usr/bin/env python3
-"""Optie: de helderheid van effen vinyl gelijktrekken (André 14 nov, 'optie 1').
+"""Option: even out the brightness of plain vinyl (owner's choice, 14 Nov, 'option 1').
 
-Wit vinyl toont na het scannen soms lichte grijze vlekken (licht van de scanner, de rand van het glas): Queen 2021
-kant A, helderheid 95 tegen 99. Gemeten, niet verzonnen: per plek de helderheid van het vinyl over een paar mm
-(gemiddelde over de omgeving), vergeleken met hoe licht het vinyl op dezelfde afstand van het midden rondom is
-(90e percentiel); zo blijft wat rondom gelijk is (de afgeronde rand, de uitloop) zoals het is.
-Waar het donkerder is, gaat alleen de helderheid omhoog (alle drie de kleuren met dezelfde factor); groeven, stof en
-krasjes blijven zoals ze gescand zijn. Alleen voor effen vinyl (een kleur), alleen ophelderen, hooguit 8 L.
-Label en gaatje blijven onaangeroerd. Standaard uit; als het gebeurt, staat het bij het resultaat.
+White vinyl sometimes shows light grey patches after scanning (light of the scanner, the edge of the glass): Queen
+2021 side A, brightness 95 against 99. Measured, not invented: per spot the brightness of the vinyl over a few mm
+(mean of the surroundings), compared with how light the vinyl is all around at the same distance from the centre
+(90th percentile). So what is the same all around (the rounded edge, the run-out) stays as it is. Where it is
+darker, only the brightness goes up (all three colours by the same factor); grooves, dust and scratches stay as
+scanned.
 
-Gebruik als programma: scan_vlak.py <in.png> <uit.png>  (drukt een json-regel af)
-"""
+Only for plain vinyl (one colour), only brightening, at most 8 L. Label and hole stay untouched. Off by default;
+when it happens, the result says so.
+
+Usage as a program: scan_vlak.py <in.png> <out.png>  (prints one json line)"""
 import json, sys
 
 import cv2
 import numpy as np
 
-MAX_L = 8.0          # hooguit zoveel L-eenheden lichter
-PLAIN = 0.90         # zoveel van het vinyl moet binnen ΔE 12 van de mediaankleur liggen (effen)
-INNER = 0.30         # binnen 30% van de straal niet (gaatje); het label valt af op kleur (lp-label 100 mm: 33%)
+MAX_L = 8.0          # at most this many L units lighter
+PLAIN = 0.90         # plain: this much of the vinyl must lie within ΔE 12 of the median colour
+INNER = 0.30         # nothing within 30% of the radius (hole); the label is excluded by colour (LP label 100 mm: 33%)
 
 
 def level(img, dpi):
-    """img: BGR of BGRA, de uitgesneden plaat (rond, midden = midden van het beeld). Geeft (img, info)."""
+    """img: BGR or BGRA, the cut-out record (round, centre = centre of the image). Returns (img, info)."""
     h, w = img.shape[:2]
     alpha = img[..., 3] if img.ndim == 3 and img.shape[2] == 4 else np.full((h, w), 255, np.uint8)
     bgr = img[..., :3]
-    k = max(1, int(round(dpi / 150)))                      # rekenen op ±150 dpi (0,17 mm): ook een smalle strook langs de rand
+    k = max(1, int(round(dpi / 150)))                      # work at about 150 dpi (0.17 mm): includes a narrow strip along the edge
     sw, sh = max(8, w // k), max(8, h // k)
     lab = cv2.cvtColor(cv2.resize(bgr, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB).astype(np.float32)
     am = cv2.resize(alpha, (sw, sh), interpolation=cv2.INTER_AREA) > 250
@@ -42,13 +43,14 @@ def level(img, dpi):
         return img, {'levelled': False, 'plain': round(plain, 3),
                      'why': f'the vinyl is not one plain colour ({100 * plain:.0f}% near its main colour); tone not levelled'}
     if med[0] * 100 / 255 < 60:
-        # donker vinyl: daar zijn de vlekken glans (lichter), geen schaduw; ophelderen zou de glans overal leggen
+        # dark vinyl: there the patches are gloss (lighter), not shadow; brightening would spread the gloss everywhere
         return img, {'levelled': False, 'plain': round(plain, 3), 'why': 'only light vinyl is levelled (dark vinyl shows gloss, not shade)'}
     vin = am & (r > INNER) & (dE < 12)
-    # Rondom meten: per afstand tot het midden is de plaat van zichzelf gelijk (ook de afgeronde rand en de uitloop
-    # zijn rondom even licht). Een plek die donkerder is dan de rest op dezelfde afstand is licht van de scan, geen
-    # plaat. In poolcoördinaten: 0,5 mm in de straal en 1 graad rond, zodat ook een strook van een paar mm langs de
-    # rand meetelt (Queen 2021 kant A rechtsboven: 96,5 -> 98,5 bij 99,2 rondom; breder meten liet de buren doorschieten).
+    # Measure all around: at each distance from the centre the record is even by itself (the rounded edge and the run-
+    # out are also equally light all around). A spot darker than the rest at the same distance is scan light, not
+    # record. In polar coordinates: 0.5 mm in radius and 1 degree around, so a strip of a few mm along the edge counts
+    # too (Queen 2021 side A top right: 96.5 -> 98.5 with 99.2 all around; measuring broader made the neighbours
+    # overshoot).
     L = lab[..., 0] * 100 / 255
     c = (sw / 2, sh / 2); Rp = min(sw, sh) / 2; NA = 1440
     pol = lambda a_: cv2.warpPolar(a_, (int(Rp), NA), c, Rp, cv2.WARP_POLAR_LINEAR)
@@ -68,8 +70,8 @@ def level(img, dpi):
     d = np.clip(target[None, :] - lp, 0, MAX_L)
     d[:, np.isnan(target)] = 0; d[~ok] = 0
     d = cv2.GaussianBlur(d.astype(np.float32), (0, 0), 1.0)
-    # terug naar het platte beeld met een eigen omrekening (cv2.warpPolar met WARP_INVERSE_MAP vulde soms willekeurige
-    # waarden in, 15 nov: 98 L op een cd); buiten de cirkel 0, rond doorlopend
+    # back to the flat image with an own conversion (cv2.warpPolar with WARP_INVERSE_MAP sometimes filled in random
+    # values, 15 Nov: 98 L on a CD); outside the circle 0, wrapping around
     ang = (np.arctan2(yy - c[1], xx - c[0]) % (2 * np.pi)) / (2 * np.pi) * NA
     rad = np.hypot(xx - c[0], yy - c[1]) / Rp * PL.shape[1]
     wrap = lambda a_: np.vstack([a_[-1:], a_, a_[:1]]).astype(np.float32)
@@ -79,10 +81,10 @@ def level(img, dpi):
     lpc = back(np.nan_to_num(lp, nan=99))
     if float(D[vin].max()) < .5:
         return img, {'levelled': False, 'plain': round(plain, 3), 'why': 'the vinyl tone is already even'}
-    gain = 1 + D / np.maximum(lpc, 20)                     # zelfde factor voor B, G en R: alleen lichter, zelfde kleur
+    gain = 1 + D / np.maximum(lpc, 20)                     # same factor for B, G and R: only lighter, same colour
     G = cv2.resize(gain, (w, h), interpolation=cv2.INTER_CUBIC)[..., None]
     out = np.clip(bgr.astype(np.float32) * G, 0, 255)
-    out = np.where(G > 1.0005, out.round(), bgr).astype(np.uint8)   # waar niets verandert: exact het origineel
+    out = np.where(G > 1.0005, out.round(), bgr).astype(np.uint8)   # where nothing changes: exactly the original
     res = np.dstack([out, alpha]) if img.ndim == 3 and img.shape[2] == 4 else out
     return res, {'levelled': True, 'plain': round(plain, 3), 'max_L': round(float(D[vin].max()), 1),
                  'mean_L': round(float(D[vin].mean()), 2)}
@@ -99,7 +101,7 @@ def main():
     except Exception:
         pass
     if not dpi:
-        dpi = img.shape[1] / (300 / 25.4)                  # lp-maat als terugval
+        dpi = img.shape[1] / (300 / 25.4)                  # LP size as fallback
     out, info = level(img, dpi)
     cv2.imwrite(dst, out)
     print(json.dumps(info))

@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Indelingsscherm: sleep de scans van één uitgave in vakken (Front, Back, Side A …).
-/// Sleeve volgt die indeling precies en raadt niets meer (geen 'Suggest': de oude regels zijn weg)
-/// alvast met Sleeve's eigen voorstel, dat je daarna corrigeert.
+/// Arrange screen: drag the scans of one release into slots (Front, Back, Side A …).
+/// Sleeve follows that arrangement exactly and guesses nothing (no 'Suggest': the old rules are gone)
+/// filled in advance with Sleeve's own proposal, which you then correct.
 struct StudioArrangeView: View {
     @ObservedObject var model: StudioModel
     private let columns=[GridItem(.adaptive(minimum:250),spacing:14)]
@@ -73,9 +73,9 @@ private struct SlotCard: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                // Menu met knoppen i.p.v. een Picker: een Picker in een lijst die van volgorde verandert
-                // (vak gevuld -> leeg vak verdwijnt) kon zelf een waarde terugschrijven naar een ander vak
-                // (cd werd 'inlay', twee vakken 'Side A'). Een knop doet alleen iets als jij klikt.
+                // Menu with buttons instead of a Picker: a Picker in a list that changes order
+                // (slot filled -> empty slot disappears) could write a value back to another slot by itself
+                // (cd became 'inlay', two slots 'Side A'). A button only acts when you click.
                 Menu(partLabel(slot.part)) {
                     ForEach(slotParts,id:\.self){part in Button(partLabel(part)){model.setSlotPart(slot.id,part)}}
                 }.frame(width:150)

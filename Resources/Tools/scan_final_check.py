@@ -36,7 +36,7 @@ def recheck(image, folder, raw_to_final, why, detail=None):
             sources = data['source_'+key];valid = data['valid_'+key]
             evidence = [patch if ok else None for patch, ok in zip(sources, valid)]
             if 'other_'+key in data.files:
-                # Sleeve Transparant: ook de andere scan van het paar telt als bewijs
+                # The other scan of the pair also counts as evidence.
                 evidence = [(patch, other if ok2 else None) for patch, other, ok2
                             in zip(evidence, data['other_'+key], data['othervalid_'+key])]
             centers = np.c_[points[:, :2], np.ones(len(points))] @ mapping.T

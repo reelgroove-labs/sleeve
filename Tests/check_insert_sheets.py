@@ -1,7 +1,6 @@
-"""Twee vellen met dezelfde opmaak zijn geen tweede scanronde (0.5.53). Queen For A Day 2021: tekstvel kant A en kant B
-hebben dezelfde foto en hetzelfde logo, maar andere teksten; het tweede vel werd 'een tweede scanronde van hetzelfde vel'
-en bleef open. Een echte tweede scanronde brengt elk stuk met drukwerk op dezelfde plek terug; twee vellen met dezelfde
-opmaak delen hun tekstdeel niet. Synthetisch op 2 px/mm."""
+"""Two sheets with the same layout are not a second scan round (0.5.53). Lyric sheets A and B had the same photo and
+logo but different text; the second was taken for a rescan of the first. A real second round returns every printed
+piece in the same place. Synthetic at 2 px/mm."""
 import os, sys, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
 import scan_vakken as V
@@ -13,10 +12,10 @@ def textured(h, w, seed):
         cv2.circle(img, (int(r.integers(0, w)), int(r.integers(0, h))), int(r.integers(2, 9)), int(r.integers(20, 200)), -1)
     return img
 
-H, W = int(440 * P), int(310 * P); gh, gw = int(297 * P), int(216 * P)      # een vel in vier scans: boven en onder
+H, W = int(440 * P), int(310 * P); gh, gw = int(297 * P), int(216 * P)      # one sheet in four scans: top and bottom
 def sheet(text_seed):
-    s = textured(H, W, text_seed)                       # tekst: per vel anders
-    s[:, :int(80 * P)] = textured(H, int(80 * P), 1)    # foto en logo links: op beide vellen gelijk
+    s = textured(H, W, text_seed)                       # text: different per sheet
+    s[:, :int(80 * P)] = textured(H, int(80 * P), 1)    # photo and logo on the left: equal on both sheets
     return s
 def glass(s, y, x, noise=0):
     g = np.full((gh, gw), 250, np.uint8); part = s[y:y + gh, x:x + gw]; g[:part.shape[0], :part.shape[1]] = part
@@ -35,6 +34,6 @@ def note_for(first_sheet, second_sheet, noise):
     return notes.get('b1', '')
 
 A, B = sheet(10), sheet(20)
-assert 'same position' in note_for(A, A, 5), 'echte tweede scanronde niet herkend'
-assert 'same position' not in note_for(A, B, 5), 'ander vel met dezelfde opmaak als tweede scanronde gezien'
-print('tweede scanronde van hetzelfde vel herkend; ander vel met dezelfde opmaak blijft een eigen vel')
+assert 'same position' in note_for(A, A, 5), 'real second scan round not recognised'
+assert 'same position' not in note_for(A, B, 5), 'another sheet with the same layout seen as a second scan round'
+print('second scan round of the same sheet recognised; another sheet with the same layout stays its own sheet')

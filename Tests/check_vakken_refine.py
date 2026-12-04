@@ -1,12 +1,8 @@
-"""Vakken indelen (0.5.51), twee feiten met synthetische scans op 2 px/mm:
-
-1. Een vel waarvan één stuk bijna leeg is (Urban Solitude 2025 crystal clear, achterkant 0007) begon een nieuwe stapel;
-   de scans daarna passen duidelijk op de eerste stukken. Twee opeenvolgende stapels die elk nog geen hele hoes zijn en
-   samen precies één vel bedekken, met echte overlap ertussen, horen bij elkaar. Twee losse vellen zonder gedeeld
-   drukwerk blijven apart.
-2. Een vorm met afgeronde hoeken die ook op een andere scan van de stapel staat, is drukwerk (een tegel op de foto,
-   Together Alone 2016 zwart 0002); een sticker op de krimpfolie staat alleen op zijn eigen scan (0001).
-"""
+"""Arranging (0.5.51), two facts with synthetic scans at 2 px/mm. 1. A sheet with one nearly empty piece started a new
+stack, although later scans clearly fit the first pieces. Two successive stacks that are each not a whole sleeve,
+together cover exactly one sheet and really overlap, belong together. Two loose sheets without shared print stay
+apart. 2. A shape with rounded corners that is also on another scan of the stack is print; a sticker on the shrink
+wrap is only on its own scan."""
 import os, sys, tempfile, numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
 import scan_vakken as V
@@ -24,12 +20,12 @@ def textured(h, w, seed):
     return img
 
 
-# 1. Eén vel van 310 x 440 mm in vier scans van het glas (216 x 297 mm), boven en onder. In de strook waar boven en
-# onder overlappen staat links geen drukwerk; daardoor heeft de scan linksonder bijna geen overlap met de scans erboven,
-# de scan rechtsonder wel (zoals 0007 en 0008 op de achterkant van Urban Solitude 2025 crystal clear).
+# 1. One sheet of 310 x 440 mm in four scans of the glass (216 x 297 mm), top and bottom. Where top and bottom overlap
+# there is no print on the left, so the bottom left scan hardly overlaps the scans above it, while the bottom right
+# scan does.
 H, W = int(440 * P), int(310 * P)
 sheet = textured(H, W, 1)
-sheet[int(143 * P):int(297 * P), :int(222 * P)] = 235        # lege strook links in de overlap
+sheet[int(143 * P):int(297 * P), :int(222 * P)] = 235        # empty strip on the left in the overlap
 gh, gw = int(297 * P), int(216 * P)
 def glass(y, x):
     g = np.full((gh, gw), 250, np.uint8)
@@ -42,7 +38,7 @@ feats = {k: V.features(v) for k, v in scans.items()}
 groups = V.stacks(order, feats, {k: None for k in order})
 assert groups == [order], groups
 
-# Twee losse vellen zonder gedeeld drukwerk: blijven twee stapels.
+# Two loose sheets without shared print: stay two stacks.
 other = textured(H, W, 7)
 def glass2(img, y, x):
     g = np.full((gh, gw), 250, np.uint8); part = img[y:y + gh, x:x + gw]; g[:part.shape[0], :part.shape[1]] = part
@@ -54,7 +50,7 @@ feats2 = {k: V.features(v) for k, v in two.items()}
 groups2 = V.stacks(order2, feats2, {k: None for k in order2})
 assert groups2 == [['a1', 'a2'], ['b1', 'b2']], groups2
 
-# 2. Drukwerk of sticker: scans op 300 dpi.
+# 2. Print or sticker: scans at 300 dpi.
 pm = 300 / 25.4
 cover = cv2.cvtColor(textured(int(150 * pm / 2), int(150 * pm / 2), 3), cv2.COLOR_GRAY2BGR)
 cover = cv2.resize(cover, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
@@ -69,12 +65,12 @@ work = tempfile.mkdtemp()
 from PIL import Image
 def save(img, name):
     p = os.path.join(work, name); Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)).save(p, dpi=(300, 300)); return p
-printed = tile(cover.copy(), int(40 * pm), int(40 * pm), int(40 * pm), int(35 * pm), (60, 140, 210))   # tegel in het drukwerk
+printed = tile(cover.copy(), int(40 * pm), int(40 * pm), int(40 * pm), int(35 * pm), (60, 140, 210))   # tile in the print
 a = save(printed, 'a.png'); b = save(printed[int(10 * pm):, int(5 * pm):].copy(), 'b.png')
-stick = tile(cover.copy(), int(60 * pm), int(30 * pm), int(33 * pm), int(80 * pm), (25, 25, 25))         # sticker op de folie
+stick = tile(cover.copy(), int(60 * pm), int(30 * pm), int(33 * pm), int(80 * pm), (25, 25, 25))         # sticker on the shrink wrap
 cv2.putText(stick, 'MUSIC ON VINYL', (int(64 * pm), int(70 * pm)), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (200, 200, 200), 3)
 c = save(stick, 'c.png'); d = save(cover.copy(), 'd.png')
-assert V.shape_in_print(a, [b], work), 'tegel in het drukwerk niet herkend'
-assert not V.shape_in_print(c, [d], work), 'sticker op de folie als drukwerk gezien'
-print('vakken: bijna leeg stuk van een vel blijft bij zijn vel, losse vellen blijven apart; '
-      'vorm in het drukwerk is geen sticker, sticker op de folie wel')
+assert V.shape_in_print(a, [b], work), 'tile in the print not recognised'
+assert not V.shape_in_print(c, [d], work), 'sticker on the wrap seen as print'
+print('slots: an almost empty piece of a sheet stays with its sheet, separate sheets stay apart; '
+      'a shape in the print is not a sticker, a sticker on the wrap is')

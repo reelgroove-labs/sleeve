@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as folder:
  with patch.object(R,'label_lines',return_value=tracks),patch.object(R,'level_label',return_value=(0,'largest text: Album')):
   angle,scores,hits=R._disc_angle(p,words,10)
   assert 'title only' in hits,hits
-print('Standcontroles geslaagd: woordrollen, behouden trackmeting, overeenstemmende richtingen en conflict.')
+print('Orientation checks passed: word roles, kept track measurement, agreeing directions and conflict.')
 
 with tempfile.TemporaryDirectory() as folder:
  p=str(Path(folder)/'label.png');cv2.imwrite(p,np.full((300,300,3),240,np.uint8))
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as folder:
   assert R.disc_angle(p,['Artist','Album','Track one'],2)==ambiguous
  with patch.object(R,'_disc_angle',return_value=tracks) as probe:
   assert R.disc_angle(p,['Artist','Album','Track one'],2)==tracks and probe.call_count==1
-print('Halve OCR-draai: alleen betrouwbare trackregels, correcte hoekterugrekening; titel blijft twijfel.')
+print('Half OCR turn: only reliable track lines, correct conversion of the angle; a title stays a doubt.')
 
 faint=np.full((300,300,3),254,np.uint8);faint[100:150,60:250]=235
 line={'text':'ArtistLong AlbumTitle','direction':90}
@@ -47,4 +47,4 @@ with patch.object(R,'ocr_lines',side_effect=[[line],[dict(line,direction=270)]])
  assert R.faint_known_lines(faint,['ArtistLong','AlbumTitle'])==[]
 with patch.object(R,'ocr_lines',return_value=[]) as reader:
  assert R.faint_known_lines(np.full_like(faint,254),['ArtistLong'])==[] and not reader.called
-print('Lichte tekst: alleen herhaalde bekende tekst met dezelfde stand op twee leesformaten; blanco en conflict afgewezen.')
+print('Light text: only repeated known text with the same orientation at two reading sizes; blank and conflict refused.')

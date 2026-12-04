@@ -12,7 +12,7 @@ printed=padding.astype(np.uint8);cv2.putText(printed,'TEXT',(35,75),cv2.FONT_HER
 assert masked_detail_energy(printed,mask,6)[30:90,40:140].max()>100
 padding[~mask]=255
 assert not masked_detail_energy(padding,mask,6).any()
-print('Papierdetail: padding verandert geen scherpte; echte inkt blijft meetbaar.')
+print('Paper detail: padding does not change sharpness; real ink stays measurable.')
 
 from scan_feiten import white_margin_shadow
 px_mm=20
@@ -26,7 +26,7 @@ assert white_margin_shadow(ink,px_mm)==0
 # A continuous blank shadow is still measurable; colored artwork is retained.
 colored=blank.copy();colored[:,:,1]=160
 assert white_margin_shadow(colored,px_mm)==0
-print('Marge: blanco schaduw meetbaar; lichte inkt en gekleurd drukwerk beschermd.')
+print('Margin: blank shadow measurable; light ink and coloured print protected.')
 
 from scan_feiten import trim_white_insert_sides
 paper=np.full((1200,600,3),250,np.uint8);paper[:,-10:]=225
@@ -36,4 +36,4 @@ _,protected=trim_white_insert_sides(paper,20,[(300,500,595,600)])
 assert protected[1]==0
 _,unaffected=trim_white_insert_sides(paper,20,[(300,500,500,600)])
 assert unaffected==cut
-print('Herhaald gemeten tekstvak: snede door letters gestopt; veilige afstand verandert de snede niet.')
+print('Repeatedly measured text box: a cut through letters is stopped; a safe distance does not change the cut.')

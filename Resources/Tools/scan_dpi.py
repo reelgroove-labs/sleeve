@@ -1,13 +1,11 @@
-"""Resolutie van een scan, op feiten.
+"""Resolution of a scan, based on facts.
 
-Feiten:
-  - Een jpeg kan twee resoluties bevatten: in het JFIF-deel en in het EXIF-deel. Scanners
-    schrijven de echte resolutie in EXIF; een JFIF-waarde zonder eenheid is alleen een
-    verhouding, geen resolutie.
-  - EXIF zonder eenheid betekent volgens de EXIF-norm: per inch.
-  - Een flatbedscanner is hooguit A3 (±300 x 430 mm). Een scan die bij zijn opgeslagen
-    resolutie groter zou zijn, heeft een verkeerde resolutie in het bestand.
-"""
+Facts:
+- A jpeg can hold two resolutions: in the JFIF part and in the EXIF part. Scanners write the real one in EXIF; a
+JFIF value without a unit is only a ratio, not a resolution.
+- EXIF without a unit means per inch, according to the EXIF standard.
+- A flatbed scanner is at most A3 (about 300 x 430 mm). A scan that would be larger at its stored resolution has a
+wrong resolution in the file."""
 from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
@@ -15,7 +13,7 @@ SCANNER_MAX_MM = 450.0
 
 
 def read(path):
-    """Resolutie in dpi uit het bestand, of 0.0 als die er niet (betrouwbaar) in staat."""
+    """Resolution in dpi from the file, or 0.0 if it holds no (reliable) one."""
     try:
         with Image.open(path) as im:
             w, h = im.size
@@ -41,25 +39,25 @@ def read(path):
         return 0.0
     for v in candidates:
         if 50 < v < 5000 and max(w, h) / v * 25.4 <= SCANNER_MAX_MM:
-            # Sleeve Transparant: is de scan op de helft van de opgeslagen resolutie precies de glasplaat (A4, ±216 x 297
-            # mm) en op de opgeslagen resolutie niet, dan staat er een verdubbelde resolutie in het bestand (Wen D'r Maar
-            # Aan 2023: 5096 x 7016 px 'op 1200 dpi', een kwart plaat; de echte scan is 600 dpi).
+            # If a scan is exactly the glass plate (A4, about 216 x 297 mm) at half the stored resolution and not at
+            # the stored one, the file holds a doubled resolution (Wen D'r Maar Aan 2023: 5096 x 7016 px 'at 1200
+            # dpi', a quarter plate; the real scan is 600 dpi).
             if v >= 600 and is_glass(w, h, v / 2) and not is_glass(w, h, v):
                 return v / 2
             return v
     return 0.0
 
 
-# Sleeve 0.5.52 - feit: een programma dat scans samenvoegt of merkt, schrijft zijn naam in het EXIF-veld Software (For Bitter
-# Or Worse 2009, 2022_scans: 'Scan 8 Panorama.jpg' = PTGui Pro 12.15, met watermerk 'www.ptgui.com'; 'Scan 10_stitch.jpg'
-# = Microsoft ICE v2.0.3.0). Zo'n bestand is geen scan maar al samengesteld uit scans. Een scanner schrijft zijn eigen
-# programma (Apple Image Capture, Epson Scan) of niets.
+# Sleeve 0.5.52, fact: a program that stitches or marks scans writes its name in the EXIF field Software (For Bitter
+# Or Worse 2009, 2022_scans: 'Scan 8 Panorama.jpg' = PTGui Pro 12.15, with watermark 'www.ptgui.com'; 'Scan
+# 10_stitch.jpg' = Microsoft ICE v2.0.3.0). Such a file is not a scan but already made from scans. A scanner writes
+# its own program (Apple Image Capture, Epson Scan) or nothing.
 DERIVED_WORDS = ('ptgui', 'microsoft ice', 'image composite editor', 'panorama', 'stitch', 'hugin', 'autopano',
                  'photomerge', 'watermark')
 
 
 def derived_by(path):
-    """De naam van het samenvoeg- of merkprogramma uit EXIF Software, of None als het bestand een gewone scan is."""
+    """The name of the stitching or marking program from EXIF Software, or None if the file is a normal scan."""
     try:
         with Image.open(path) as im:
             software = str(im.getexif().get(305) or '').strip()
@@ -69,7 +67,7 @@ def derived_by(path):
 
 
 def is_glass(w, h, dpi):
-    """Is een scan van w x h pixels op deze resolutie precies de A4-glasplaat (±216 x 297 mm)?"""
+    """Is a scan of w x h pixels at this resolution exactly the A4 glass plate (about 216 x 297 mm)?"""
     a, b = sorted((w / dpi * 25.4, h / dpi * 25.4))
     return abs(a - 215.8) <= 1.5 and abs(b - 297.0) <= 1.5
 

@@ -14,7 +14,7 @@ assert rows['rond_sidea.png']['round'] and rows['rond_sidea.png']['missingInteri
 assert not rows['ovaal_sideb.png']['round']
 assert rows['gat_sidec.png']['missingInteriorPercent']>.2
 assert all(not row['colourKnown'] for row in rows.values())
-(root/'kapot_sidea.png').write_bytes(b'geen PNG')
-f.write_text(json.dumps({'action':'audit','inputs':[{'path':str(root/'kapot_sidea.png'),'part':'sidea'}]}));r=subprocess.run([sys.executable,str(bridge),str(f)],capture_output=True,text=True);assert r.returncode!=0
+(root/'broken_sidea.png').write_bytes(b'not a PNG')
+f.write_text(json.dumps({'action':'audit','inputs':[{'path':str(root/'broken_sidea.png'),'part':'sidea'}]}));r=subprocess.run([sys.executable,str(bridge),str(f)],capture_output=True,text=True);assert r.returncode!=0
 row=next(e['audits'][0] for e in map(json.loads,r.stdout.splitlines()) if e['event']=='audit');assert not row['readable'] and row['signature']
-(root/'RESULTAAT.json').write_text(json.dumps({'round_disc_detected':True,'ellipse_rejected':True,'missing_inside_detected':True,'corrupt_png_rejected':True,'unknown_colour_not_presented_as_original':True},indent=2));print('Eindcontroles slagen voor ronde, ovale, onvolledige en beschadigde beelden.')
+(root/'RESULT.json').write_text(json.dumps({'round_disc_detected':True,'ellipse_rejected':True,'missing_inside_detected':True,'corrupt_png_rejected':True,'unknown_colour_not_presented_as_original':True},indent=2));print('Final checks pass for round, oval, incomplete and damaged images.')

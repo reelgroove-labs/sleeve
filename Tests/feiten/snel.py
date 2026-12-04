@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""Voortoets voor een wijziging in het samenvoegen: welke onderdelen van de vaste toets veranderen echt?
+"""Pre-test for a change in merging: which parts of the fixed test really change? For every part with more than one
+scan only the choice 'which scan where' is computed at working scale, without a final image, two at a time. This is
+done with the present code and with an earlier version (default the last commit), and the two maps are compared.
+Maps are kept per version of the merge code.
 
-Per onderdeel met meer dan één scan wordt alleen de keuze 'welke deelscan waar' berekend, op rekenschaal
-(scan_stitch.py --klein met STITCH_CHOICE_ONLY), zonder eindbeeld, twee tegelijk. Dat gebeurt met de code van nu en met
-de code van een eerdere versie (standaard de laatste commit), en de twee kaarten worden vergeleken.
-Kaarten worden bewaard per versie van de samenvoeg-code, dus de oude kant wordt maar één keer berekend.
+snel.py [name ...] [--tegen REF] [--jobs N]
 
-  snel.py [naam ...] [--tegen REF] [--jobs N]
-
-Eindigt met de releases die door de volledige toets moeten (reference.py run ...). Dat is alleen de
-keuzekaart: een wijziging buiten het samenvoegen (uitsnijden, rechtop) ziet deze voortoets niet; daarvoor
-de gewone toets, die het samengevoegde beeld uit de cache haalt zolang het samenvoegen niet veranderd is.
-"""
+Ends with the releases that need the full test (reference.py run ...). A change outside merging (cutting, turning
+upright) is not seen here; use the normal test for that."""
 import argparse, concurrent.futures as CF, hashlib, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -40,12 +36,12 @@ def code_hash(tools):
 
 
 def old_tools(ref, dest):
-    """De samenvoeg-code van een eerdere versie, met de voortoets-haak erin als die er nog niet in zat."""
+    """The merge code of an earlier version, with the pre-test hook added when it was not there yet."""
     for f in STITCH_FILES:
         r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{ref}:Resources/Tools/{f}'], capture_output=True)
         if r.returncode == 0:
             (dest / f).write_bytes(r.stdout)
-    for f in (ROOT / 'Resources/Tools').glob('*.py'):          # overige modules zoals ze nu zijn
+    for f in (ROOT / 'Resources/Tools').glob('*.py'):          # other modules as they are now
         if not (dest / f.name).exists():
             shutil.copy2(f, dest / f.name)
     st = (dest / 'scan_stitch.py').read_text()
@@ -83,7 +79,7 @@ def choice_map(tools, chash, name, tag, part, files):
 def main():
     import cv2, numpy as np
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('names', nargs='*'); p.add_argument('--tegen', default='HEAD'); p.add_argument('--jobs', type=int, default=2)   # 8 GB geheugen: twee tegelijk
+    p.add_argument('names', nargs='*'); p.add_argument('--tegen', default='HEAD'); p.add_argument('--jobs', type=int, default=2)   # 8 GB of memory: two at a time
     a = p.parse_args()
     t0 = time.time()
     new_tools = ROOT / 'Resources/Tools'; new_hash = code_hash(new_tools)

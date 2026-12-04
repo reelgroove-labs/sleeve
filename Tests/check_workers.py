@@ -58,4 +58,4 @@ limit=time.monotonic()+5
 while any(alive(pid) for pid in pids) and time.monotonic()<limit:time.sleep(.1)
 assert not any(alive(pid) for pid in pids),pids
 report={'components_complete':True,'initial_memory_admission_keeps_priority':True,'memory_slots_never_exceeded':True,'failure_stops_peers':True,'cancellation_stops_workers_and_grandchildren':True}
-(work/'RESULTAAT.json').write_text(json.dumps(report,indent=2));print(report)
+(work/'RESULT.json').write_text(json.dumps(report,indent=2));print(report)

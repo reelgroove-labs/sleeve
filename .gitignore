@@ -14,3 +14,6 @@ LEES-MIJ.txt
 Documentation/SCANNEN.md
 Documentation/CD-VERPAKKINGEN.md
 docs/
+# Local test data (paths on one Mac)
+scripts/cd_antwoorden.py
+Tests/fixtures/cd_antwoordblad.json

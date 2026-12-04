@@ -1,4 +1,4 @@
-"""Smalle donkere lijn op de snede van een hoes: hooguit 0,5 mm weg; drukwerk tot de rand en een brede gedrukte rand blijven."""
+"""Thin dark line on the cut of a sleeve: remove at most 0.5 mm; print up to the edge and a wide printed border stay."""
 import os, sys
 import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'Resources', 'Tools'))
@@ -14,7 +14,7 @@ def sheet():
     return np.clip(img.astype(int) + rng.integers(-3, 4, img.shape), 0, 255).astype(np.uint8)
 
 
-# 1. golvende donkere lijn van 6-10 px langs de hele rechterzijde (HNY rood back): weg, alleen rechts, hooguit 0,5 mm
+# 1. wavy dark line of 6-10 px along the whole right side: removed, only on the right, at most 0.5 mm
 img = sheet()
 for y in range(img.shape[0]):
     wdt = 6 + int(2 + 2 * np.sin(y / 90))
@@ -22,26 +22,26 @@ for y in range(img.shape[0]):
 out, cut = SF.trim_dark_edge_lines(img, px_mm)
 assert cut[0] == cut[2] == cut[3] == 0, cut
 assert 9 <= cut[1] <= cap, cut
-assert out[:, -3:].min() > 150, 'lijn niet weg'
+assert out[:, -3:].min() > 150, 'line not removed'
 
-# 2. lijn van 15 px (breder dan 0,5 mm): niet meer dan 0,5 mm snijden, wel hoogstens cap
+# 2. line of 15 px (wider than 0.5 mm): do not cut more than 0.5 mm, at most cap
 img = sheet(); img[:, -15:] = 25
 _, cut = SF.trim_dark_edge_lines(img, px_mm)
-assert cut[1] == 0, cut                                  # mediaan breder dan cap: gedrukte rand, blijft
+assert cut[1] == 0, cut                                  # median wider than cap: printed border, stays
 
-# 3. zwart drukwerk tot de rand over 8% van de zijde (HNY front, balk bij ANOUK): blijft heel
+# 3. black print up to the edge over 8% of the side: stays whole
 img = sheet(); img[100:300, -400:] = 20
 _, cut = SF.trim_dark_edge_lines(img, px_mm)
 assert cut == (0, 0, 0, 0), cut
 
-# 4. brede gedrukte zwarte kaderrand van 3 mm rondom: blijft heel
+# 4. wide printed black frame of 3 mm all around: stays whole
 img = sheet(); k = round(3 * px_mm)
 img[:k] = img[-k:] = 20; img[:, :k] = img[:, -k:] = 20
 _, cut = SF.trim_dark_edge_lines(img, px_mm)
 assert cut == (0, 0, 0, 0), cut
 
-# 5. schone hoes: niets
+# 5. clean sleeve: nothing
 _, cut = SF.trim_dark_edge_lines(sheet(), px_mm)
 assert cut == (0, 0, 0, 0), cut
 
-print('randlijn: 5 gevallen goed')
+print('edge line: 5 cases right')

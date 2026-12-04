@@ -26,4 +26,4 @@ try:
 except RuntimeError:pass
 assert not failed.maps and not failed.arrays
 report={'lighting_fields_and_corrected_bands_exact':True,'streamed_RGB_RGBA_gray_and_ICC_exact':True,'sources_unchanged':True,'failed_stream_closes_maps':True}
-(work/'RESULTAAT.json').write_text(json.dumps(report,indent=2));print(report)
+(work/'RESULT.json').write_text(json.dumps(report,indent=2));print(report)

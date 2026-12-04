@@ -55,7 +55,7 @@ for kind in ['paper','orange','clear','black']:
  report={'kind':kind,'alpha_identical':bool(np.array_equal(a[:,:,3],b[:,:,3])),'max_visible_rgb_difference':maximum,'changed_channel_fraction':fraction,'reference_seconds':times[0],'optimized_seconds':times[1]}
  reports.append(report);print(report,flush=True)
  assert report['alpha_identical'] and maximum<=1 and fraction<.005,report
-(root/'RESULTAAT.json').write_text(json.dumps(reports,indent=2))
+(root/'RESULT.json').write_text(json.dumps(reports,indent=2))
 
 # A line that disappears at a source switch deserves a warning.
 paper = np.full((256, 384), 242, np.float32)

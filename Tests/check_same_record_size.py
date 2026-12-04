@@ -1,9 +1,6 @@
-"""Eén plaat, één maat (0.5.58), feit: kant A en B van één plaat zijn even groot.
-
-Hotel New York 2022 magenta (transparant): de buitenrand werd per richting niet overal even scherp gezien en A werd 294,6,
-B 295,3 mm. Scheelt het meer dan 0,3 mm, dan krijgt de grootste kant de maat van de kleinste (zelfde midden, zelfde zachte
-rand, dpi en profiel blijven). Synthetisch: twee schijven op 100 dpi, 294,6 en 295,3 mm; daarna allebei 294,6 mm.
-"""
+"""One record, one size (0.5.58). Side A and B of one record are equally large, but a transparent record got 294.6 and
+295.3 mm. When they differ by more than 0.3 mm, the larger side gets the size of the smaller one (same centre, same
+soft edge, dpi and profile stay). Synthetic: two discs at 100 dpi, 294.6 and 295.3 mm; afterwards both 294.6 mm."""
 import os, sys, tempfile, numpy as np
 from PIL import Image
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Resources')
@@ -23,5 +20,5 @@ assert nb == na, (nb, na)
 assert abs(db[0] - dpi) < .5, db
 assert 'cut to the size of side A' in changed[0]['applied'], changed[0]['applied']
 by_part2 = {'sidea': [{'part': 'sidea', 'path': pa, 'size_mm': [ma, ma], 'dpi': dpi}], 'sideb': [{'part': 'sideb', 'path': pb, 'size_mm': [ma + .2, ma + .2], 'dpi': dpi}]}
-assert B.same_record_size(by_part2) == []                       # binnen 0,3 mm: niets doen
-print(f'één plaat, één maat: B {mb} -> {changed[0]["size_mm"][0]} mm (gelijk aan A {ma} mm)')
+assert B.same_record_size(by_part2) == []                       # within 0.3 mm: do nothing
+print(f'one record, one size: B {mb} -> {changed[0]["size_mm"][0]} mm (equal to A {ma} mm)')

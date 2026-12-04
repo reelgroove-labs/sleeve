@@ -94,17 +94,17 @@ def outer_material_boundary(image, cx, cy, radius, px_mm):
         passing.append((score, float(distances[i])))
         if score > best[0]:
             best = score, float(distances[i])
-    # Sleeve Transparant: een 12"-label is ±100 mm (gemeten 99,2-99,8). Een gedrukte band binnen het label (GF magenta A:
-    # randtekst op een andere tint, 93,5 mm) kan sterker zijn dan de echte rand (100,2 mm). Ligt de gekozen rand onder
-    # 97 mm en is er tussen 97 en 103 mm ook een bevestigde materiaalrand, dan is dat de rand van het label.
+    # A 12" label is about 100 mm (measured 99.2-99.8). A printed band inside the label (GF magenta A: edge text on
+    # another hue, 93.5 mm) can be stronger than the real edge (100.2 mm). If the chosen edge is below 97 mm and there
+    # is also a confirmed material edge between 97 and 103 mm, that is the edge of the label.
     if 2 * best[1] / px_mm < 97:
         outer = [c for c in passing if 97 <= 2 * c[1] / px_mm <= 103]
         if outer:
             best = max(outer)
         elif loose:
-            # Helder vinyl (TA clear A: 93 -> 100 mm): achter de echte rand is het vinyl onrustig, de rand haalt de strenge
-            # dekking niet. Telt alleen als de band tot die rand duidelijk ander materiaal is dan wat erbuiten ligt (dus
-            # nog label, geen strook vinyl voor een ring in het vinyl).
+            # Clear vinyl (TA clear A: 93 -> 100 mm): beyond the real edge the vinyl is busy, so the edge does not
+            # reach the strict coverage. Counts only if the band up to that edge is clearly other material than what
+            # lies outside it (so still label, not a strip of vinyl before a ring in the vinyl).
             score, dist, i = max(loose)
             first = int(np.searchsorted(distances, radius + .6*px_mm)); last = i - span
             band = np.median(samples[:, first:last].reshape(-1, 3), axis=0) if last > first else None
@@ -112,11 +112,11 @@ def outer_material_boundary(image, cx, cy, radius, px_mm):
             if band is not None and beyond_ is not None and np.linalg.norm(band - beyond_) >= 60:
                 best = score, dist
     if 2 * best[1] / px_mm < 97:
-        # Sleeve Transparant: wit label op wit/licht vinyl (Trails of Fails 2022, Deena & Jim wit: label L* 216, vinyl 239):
-        # de materiaalrand is zwak (verschil < 18) en de gekozen rand is een gedrukte ring (92 mm). Feit: tussen 97 en 103 mm
-        # een rondom doorlopende, blijvende overgang (zelfde eisen, drempel 8) en de band tot daar is nog label (lijkt op
-        # wat binnen de ring ligt, niet op wat erbuiten ligt).
-        # (de scan kan net na de labelrand ophouden: Trails of Fails Scan 13 reikt 50,7 mm; daar de rand van de scan herhalen)
+        # White label on white/light vinyl (Trails of Fails 2022, Deena & Jim white: label L* 216, vinyl 239): the
+        # material edge is weak (difference < 18) and the chosen edge is a printed ring (92 mm). Fact: between 97 and
+        # 103 mm there is a lasting transition all around (same requirements, threshold 8) and the band up to there is
+        # still label (looks like what is inside the ring, not like what is outside). (The scan can end just after the
+        # label edge: Trails of Fails Scan 13 reaches 50.7 mm; repeat the edge of the scan there.)
         distances = np.arange(radius - .5*px_mm, 53.5 * px_mm, max(.5, .12*px_mm))
         x = (cx + np.cos(angles)*distances).astype(np.float32); y = (cy + np.sin(angles)*distances).astype(np.float32)
         samples = cv2.remap(image, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
@@ -131,7 +131,7 @@ def outer_material_boundary(image, cx, cy, radius, px_mm):
                 weak.append((float(np.median(change[confirmed]) * confirmed.mean()), float(distances[i]), i))
         if weak:
             score, dist, i = max(weak)
-            ring_in = np.median(samples[:, :max(1, span)].reshape(-1, 3), axis=0)          # net binnen de gedrukte ring
+            ring_in = np.median(samples[:, :max(1, span)].reshape(-1, 3), axis=0)          # just inside the printed ring
             first = int(np.searchsorted(distances, radius + 1.0*px_mm))
             band = np.median(samples[:, first:max(first + 1, i - span)].reshape(-1, 3), axis=0)
             out_ = np.median(samples[:, i + span:i + 2*span].reshape(-1, 3), axis=0)
@@ -141,15 +141,16 @@ def outer_material_boundary(image, cx, cy, radius, px_mm):
 
 
 def median_edge(image, cx, cy, px_mm, lo=45., hi=53.):
-    """Sleeve Transparant: labelrand als de mediaankleur per straal (720 richtingen) tussen lo en hi mm het sterkst
-    verspringt. De mediaan negeert opdruk die over de rand loopt (Trails of Fails 2022 kant B: een foto over plaat en label,
-    het label is alleen een iets andere tint). Geeft de straal in px, of None als de sprong te klein is."""
+    """Label edge as the place between lo and hi mm where the median colour per radius (720 directions) jumps most.
+    The median ignores print that runs across the edge (Trails of Fails 2022 side B: one photo across record and
+    label, the label only has a slightly different hue). Returns the radius in px, or None if the jump is too
+    small."""
     ang = np.linspace(0, 2*np.pi, 720, endpoint=False)[:, None]
     rr = np.arange(lo, hi, .25)[None, :] * px_mm
     x = (cx + np.cos(ang) * rr).astype(np.float32); y = (cy + np.sin(ang) * rr).astype(np.float32)
     lab = cv2.cvtColor(cv2.GaussianBlur(image, (0, 0), max(1., .3 * px_mm)), cv2.COLOR_BGR2LAB).astype(np.float32)
     smp = cv2.remap(lab, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    med = np.median(smp, axis=0)                                   # per straal
+    med = np.median(smp, axis=0)                                   # per radius
     k = 4                                                           # 1 mm
     step = np.array([np.linalg.norm(med[i + k] - med[i - k]) for i in range(k, len(med) - k)])
     if not len(step):
@@ -161,8 +162,8 @@ def median_edge(image, cx, cy, px_mm, lo=45., hi=53.):
 
 
 def hole_in_scan(image, px_mm):
-    """Sleeve Transparant: het middengat (6,5-8,5 mm rond) op een scan, waar ook: kandidaten met Hough, de sterkste
-    volgens find_hole. Geeft (x, y) in px of None."""
+    """The centre hole (6.5-8.5 mm round) anywhere on a scan: candidates with Hough, the strongest according to
+    find_hole. Returns (x, y) in px or None."""
     f = 4.0 / px_mm
     g = cv2.medianBlur(cv2.cvtColor(cv2.resize(image, None, fx=f, fy=f, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY), 5)
     c = cv2.HoughCircles(g, cv2.HOUGH_GRADIENT, dp=1, minDist=40, param1=80, param2=15, minRadius=12, maxRadius=17)
@@ -256,10 +257,11 @@ def _persistent_material_boundary(image, cx, cy, radius, px_mm, refine=False):
     supported = ok.any(1)
     if supported.mean() < .8:
         return None
-    # Sleeve 0.5.50: in de verfijnde poging mag een tweede, onafhankelijk feit (de structuurrand) een richting bevestigen
-    # waar de kleur dat niet kon: label en vinyl bijna dezelfde kleur (Paradise And Back Again 2022 oranje, losse labelscans:
-    # kleur 78% van de omtrek). Alleen als die structuurrand binnen 0,35 mm van de kleurellips ligt; de ellips zelf komt
-    # alleen uit kleurpunten. Geslaagde metingen veranderen niet: dit opent alleen poorten die eerst sloten.
+    # Sleeve 0.5.50: in the refined attempt a second, independent fact (the structure edge) may confirm a direction
+    # where colour could not: label and vinyl of almost the same colour (Paradise And Back Again 2022 orange, separate
+    # label scans: colour 78% of the circumference). Only if that structure edge is within 0.35 mm of the colour
+    # ellipse; the ellipse itself comes from colour points only. Successful measurements do not change: this only
+    # opens gates that closed before.
     texture = _texture_edge(image, cx, cy, radius, p) if refine else None
     def texture_near(limit):
         tx, ty = cx+np.cos(angles[:, 0])*texture, cy+np.sin(angles[:, 0])*texture
@@ -274,9 +276,10 @@ def _persistent_material_boundary(image, cx, cy, radius, px_mm, refine=False):
         theta = np.deg2rad(deg); d = points-[ex,ey]
         error = np.abs(np.hypot((d[:,0]*np.cos(theta)+d[:,1]*np.sin(theta))/(da/2),
                                (-d[:,0]*np.sin(theta)+d[:,1]*np.cos(theta))/(db/2))-1)*min(da,db)/2
-        # Verfijnde poging: de rand wordt hierna opnieuw gemeten binnen 0,7 mm van deze consensus; dezelfde 80%-eis op
-        # 0,35 mm liet hem nooit beginnen (Queen For A Day 2021, losse labelscans: 77-78% door lichte papiervezel en
-        # schaduwlijn langs de rand). Alle eisen van de herhaalde meting blijven gelden.
+        # Refined attempt: the edge is measured again after this, within 0.7 mm of this consensus; the same 80%
+        # requirement at 0.35 mm never let it start (Queen For A Day 2021, separate label scans: 77-78% because of
+        # light paper fibre and a shadow line along the edge). All requirements of the repeated measurement still
+        # apply.
         new = supported & (error < (2*.35*p if refine else .35*p))
         if (new | texture_near(.35*p) if refine else new).mean() < .8:
             return None
@@ -291,12 +294,11 @@ def _persistent_material_boundary(image, cx, cy, radius, px_mm, refine=False):
         jump = max(1, round(.10*p/step))
         gradient = np.zeros(samples.shape[:2], np.float32)
         gradient[:, jump:-jump] = np.linalg.norm(samples[:, 2*jump:]-samples[:, :-2*jump], axis=2)
-        # A real boundary moves towards the observed outside material. An ink
-        # stroke ending inside paper can remain unlike the inner printed colour,
-        # but moves away from that outside material and must not seed the mask.
-        # De buitenkleur alleen uit meetpunten binnen de scan: buiten het beeld vult remap met zwart. Bij een strak
-        # gesneden losse labelscan (Queen 2021: 29-43% van de richtingen) wees 'richting buitenkleur' dan de verkeerde
-        # kant op (zwart label -> wit vinyl gaat van zwart af) en werd een echte rand geweigerd.
+        # A real boundary moves towards the observed outside material. An ink stroke ending inside paper can remain
+        # unlike the inner printed colour, but moves away from that outside material and must not seed the mask. Take
+        # the outside colour only from points inside the scan: beyond the image remap fills with black. With a tightly
+        # cropped label scan (Queen 2021: 29-43% of the directions) 'towards the outside colour' then pointed the
+        # wrong way (black label -> white vinyl moves away from black) and a real edge was refused.
         far = valid & (distances[None, :] >= radius + 1.5*p)
         outside = np.array([np.median(samples[k, far[k]][-span:], axis=0) if far[k].sum() >= 3
                             else np.median(samples[k, -span:], axis=0) for k in range(len(samples))], np.float32)
@@ -315,7 +317,7 @@ def _persistent_material_boundary(image, cx, cy, radius, px_mm, refine=False):
             candidates = persistent & (residual <= 2*.35*p) & (gradient >= 14) & (approach >= 8)
             index = np.where(candidates, gradient, -1).argmax(1)
             available = candidates.any(1)
-            if (available | texture_near(2*.35*p)).mean() < .8:     # zelfde poort als de kleurzoektocht: 0,7 mm
+            if (available | texture_near(2*.35*p)).mean() < .8:     # same gate as the colour search: 0.7 mm
                 return None
             points = np.c_[x[ids,index], y[ids,index]].astype(np.float32)
             (ex,ey),(da,db),deg = cv2.fitEllipse(points[available])
@@ -334,12 +336,12 @@ def _persistent_material_boundary(image, cx, cy, radius, px_mm, refine=False):
 
 
 def midpoint_edge_check(image, lx, ly, da, db, q, px_mm):
-    """Sleeve Transparant: tweede, onafhankelijke meting van de papierrand. De rand per richting als het midden van de
-    overgang (eerste punt van binnen dat dichter bij het vinyl ligt dan bij het label), niet als de sterkste gradient.
-    Feit (Together Alone goud B 0010, Graduated Fool zilver B 0015): op ondoorzichtig metallic vinyl toont de rand per
-    richting een ander kenmerk (lichte papiervezel, onscherpe rand, dunne schaduwlijn); de sterkste gradient springt
-    daartussen tot 0,3 mm en de ellips haalde maar 74-79% van de richtingen, terwijl de rand rondom zichtbaar is.
-    Geeft (dekking, (x, y, da, db)) of None."""
+    """Second, independent measurement of the paper edge. The edge per direction as the middle of the transition
+    (first point from inside that is closer to the vinyl than to the label), not as the strongest gradient. Fact
+    (Together Alone gold B 0010, Graduated Fool silver B 0015): on opaque metallic vinyl the edge shows another
+    feature per direction (light paper fibre, blurred edge, thin shadow line); the strongest gradient jumps between
+    them by up to 0.3 mm and the ellipse reached only 74-79% of the directions, while the edge is visible all
+    around. Returns (coverage, (x, y, da, db)) or None."""
     r = (da + db) / 4
     angles = np.linspace(0, 2*np.pi, 720, endpoint=False)[:, None]
     off = np.arange(-1.25*px_mm, 1.25*px_mm, .5)
@@ -373,17 +375,17 @@ def extract(path, dpi, material_only=False):
     preview = cv2.resize(im, None, fx=preview_scale, fy=preview_scale, interpolation=cv2.INTER_AREA)
     result = label_boundary(preview, px_mm*preview_scale)
     if result is None:
-        result = closeup_label(preview, px_mm*preview_scale)   # Sleeve Transparant: losse labelscan (Fake It 2021, Scan 9)
+        result = closeup_label(preview, px_mm*preview_scale)   # separate label scan (Fake It 2021, Scan 9)
     if result is None:
-        # Sleeve Transparant: label in het midden van een samengevoegde kant (STTOF 2025 kant B, zwart label op rood vinyl):
-        # de labelcirkel (80-106 mm) met Hough, het middelpunt binnen 15 mm van het midden van het beeld
+        # Label in the centre of a stitched side (STTOF 2025 side B, black label on red vinyl): the label circle
+        # (80-106 mm) with Hough, its centre within 15 mm of the centre of the image
         alt = closeup_label(preview, px_mm*preview_scale, any_size=True)
         ph, pw = preview.shape[:2]
         if alt is not None and np.hypot(alt[1] - pw/2, alt[2] - ph/2) <= 15*px_mm*preview_scale:
             result = alt
     elif 2*result[3]/(px_mm*preview_scale) < 85:
-        # Sleeve Transparant: een lp-label is 80-106 mm; een kleinere cirkel is een ring in de opdruk (Fake It 2021, Scan 11:
-        # 71 mm, het label onderaan afgesneden). Dan de labelcirkel zelf (80-106 mm) als die er is.
+        # An LP label is 80-106 mm; a smaller circle is a ring in the print (Fake It 2021, Scan 11: 71 mm, the label
+        # cut off at the bottom). Then take the label circle itself (80-106 mm) if there is one.
         alt = closeup_label(preview, px_mm*preview_scale, any_size=True)
         if alt is not None:
             result = alt
@@ -391,14 +393,14 @@ def extract(path, dpi, material_only=False):
         return None, {'verdict': 'TWIJFEL', 'why': ['the printed label edge could not be measured around the scan']}
     _, cx, cy, r, coverage = result
     cx, cy, r = (v/preview_scale for v in (cx, cy, r))
-    # Sleeve Transparant: het label ligt rond het middengat. Is er geen gat in het midden van de gevonden cirkel, maar wel
-    # elders op de scan, dan was de cirkel iets anders (een rond stuk opdruk: Trails of Fails 2022 kant B, 94 mm tussen
-    # takken). Dan het label rond het gat meten.
+    # The label lies around the centre hole. If there is no hole in the centre of the circle that was found, but there
+    # is one elsewhere on the scan, the circle was something else (a round piece of print: Trails of Fails 2022 side
+    # B, 94 mm between branches). Then measure the label around the hole.
     k_ = int(6 * px_mm)
     sub_ = im[int(max(0, cy - k_)):int(cy + k_), int(max(0, cx - k_)):int(cx + k_)]
     st_ = find_hole(sub_, 3.6*px_mm, 1.7*px_mm)[2] if sub_.size else 0
     hole_moved = False
-    if st_ < .3 or 2 * r / px_mm < 97:                     # geen gat in het midden, of geen lp-labelmaat
+    if st_ < .3 or 2 * r / px_mm < 97:                     # no hole in the centre, or no LP label size
         hole_ = hole_in_scan(im, px_mm)
         if hole_ is not None and np.hypot(hole_[0] - cx, hole_[1] - cy) > 3 * px_mm:
             e_ = median_edge(im, hole_[0], hole_[1], px_mm)
@@ -409,7 +411,7 @@ def extract(path, dpi, material_only=False):
     if not hole_moved:
         r = outer_material_boundary(im, cx, cy, r, px_mm)
     if 2 * r / px_mm < 97:
-        e_ = median_edge(im, cx, cy, px_mm)                  # laatste kans: de mediaantint per straal
+        e_ = median_edge(im, cx, cy, px_mm)                  # last chance: the median hue per radius
         if e_ is not None and 97 <= 2 * e_ / px_mm <= 103:
             r = e_
     if material_only:
@@ -428,14 +430,14 @@ def extract(path, dpi, material_only=False):
     hole_note = None
     given = transparent_hole(path, left, top, crop.shape, px_mm)
     if given is not None:
-        # Sleeve Transparant: het gat is in de bron al uitgesneden (los label uit de samengevoegde kant, Hotel New York
-        # 2022): dat gat, niet opnieuw zoeken (de zoeker kwam er een paar mm naast)
+        # The hole is already cut out in the source (label taken from the stitched side, Hotel New York 2022): use
+        # that hole, do not search again (the finder ended up a few mm off)
         hx, hy, given_r = given; strength = 1.0
-        centre_radius = max(centre_radius, given_r + .5)          # het hele uitgesneden gat (geen wit randje)
+        centre_radius = max(centre_radius, given_r + .5)          # the whole cut-out hole (no white rim)
         points = np.zeros((0, 2))
     elif strength < .3:
-        # Sleeve Transparant: gat niet te meten (doorzichtig vinyl achter het gat, Fake It 2021 Scan 9-10): het
-        # standaardgat (7,2 mm) in het midden van het label, met twijfel - zoals bij de kanten
+        # Hole cannot be measured (transparent vinyl behind the hole, Fake It 2021 Scan 9-10): the standard hole (7.2
+        # mm) in the centre of the label, with doubt, as for the sides
         hx, hy = crop.shape[1] / 2, crop.shape[0] / 2
         hole_note = 'centre hole: edge not clearly measured; cut at the standard size in the centre of the label'
         points = np.zeros((0, 2))
@@ -480,13 +482,14 @@ def extract(path, dpi, material_only=False):
     else:
         (lx, ly), (da, db), q = (cx, cy), (2*r, 2*r), 0.
     if r > detected_radius and keep.sum() >= 360:
-        # Sleeve Transparant: de rand ligt buiten de eerste (gedrukte) ring; hoe goed de rand rondom te zien is, meet de
-        # echte rand (deel van de 720 richtingen dat op de gefitte ellips ligt), niet die eerste ring.
+        # The edge lies outside the first (printed) ring; how well the edge can be seen all around is measured on the
+        # real edge (part of the 720 directions on the fitted ellipse), not on that first ring.
         coverage = float(keep.mean())
     confirmed_by = None
     if material_only and coverage < .8 and keep.sum() >= 360:
-        # rand niet rondom op de sterkste gradient: een tweede meting (midden van de overgang) moet hem rondom zien
-        # én dezelfde ellips geven (diameter op 0,2 mm, middelpunt op 0,15 mm). De vorm blijft die van de eerste meting.
+        # edge not all around at the strongest gradient: a second measurement (middle of the transition) must see it
+        # all around and give the same ellipse (diameter to 0.2 mm, centre to 0.15 mm). The shape stays that of the
+        # first measurement.
         second = midpoint_edge_check(im, lx, ly, da, db, q, px_mm)
         if second is not None:
             cov2, (mx, my, ma, mb) = second
@@ -536,9 +539,9 @@ def main():
 
 
 def closeup_label(image, px_mm, any_size=False):
-    """Sleeve Transparant: label op een losse labelscan (het beeld zelf hooguit 140 mm). Terugval als label_boundary
-    niets vindt (FBOW 2023 rood, Scan 18: zwart label op rood vinyl): een cirkel van 80-106 mm (Hough, op 4 px/mm, in
-    grijs en in verzadiging), het middelpunt in het beeld. Geeft (score, x, y, r, dekking) in pixels van image, of None."""
+    """Label on a separate label scan (the image itself at most 140 mm). Fallback if label_boundary finds nothing
+    (FBOW 2023 red, Scan 18: black label on red vinyl): a circle of 80-106 mm (Hough, at 4 px/mm, in grey and in
+    saturation), its centre inside the image. Returns (score, x, y, r, coverage) in pixels of image, or None."""
     h, w = image.shape[:2]
     if not px_mm or (max(h, w) / px_mm > 140 and not any_size):
         return None
@@ -556,8 +559,8 @@ def closeup_label(image, px_mm, any_size=False):
 
 
 def transparent_hole(path, left, top, shape, px_mm):
-    """Sleeve Transparant: een al uitgesneden gat in de bron (alfa 0, ±5-9 mm rond, binnen 15 mm van het midden van de
-    uitsnede). Geeft het middelpunt in uitsnede-pixels, of None."""
+    """A hole already cut out in the source (alpha 0, about 5-9 mm round, within 15 mm of the centre of the crop).
+    Returns the centre in crop pixels, or None."""
     try:
         with Image.open(path) as im:
             if im.mode not in ('RGBA', 'LA'):
@@ -593,13 +596,14 @@ def complete_label_scan(path):
         preview = cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
     result = label_boundary(preview, dpi / 25.4 * scale)
     if result is None:
-        result = closeup_label(preview, dpi / 25.4 * scale)      # losse labelscan (hooguit 140 mm)
+        result = closeup_label(preview, dpi / 25.4 * scale)      # separate label scan (at most 140 mm)
     if result is None:
         return False
     _, x, y, radius, coverage = result
     margin = min(x, y, preview.shape[1]-x, preview.shape[0]-y) - radius
-    # Sleeve Transparant: een losse labelscan (de scan zelf hooguit 140 mm) is bijgesneden tot het label; daar is 1,5 mm
-    # vinyl rondom genoeg (FBOW 2009: 3-9 mm; FBOW 2023 rood: 2 mm). Een plaatscan met toevallig het hele label erop houdt de eis van 12 mm.
+    # A separate label scan (the scan itself at most 140 mm) is cropped to the label; there 1.5 mm of vinyl all around
+    # is enough (FBOW 2009: 3-9 mm; FBOW 2023 red: 2 mm). A record scan that happens to show the whole label keeps the
+    # 12 mm requirement.
     need = 1.5 if max(preview.shape[:2]) / (dpi / 25.4 * scale) <= 140 else 12
     return (coverage >= .85 and margin >= need * dpi / 25.4 * scale
             and .25 < x/preview.shape[1] < .75 and .25 < y/preview.shape[0] < .75)

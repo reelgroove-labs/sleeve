@@ -24,7 +24,7 @@ assert copy.read_bytes()==sample.read_bytes() and copy.stat().st_ino!=sample.sta
 job({'action':'namesApply','inputs':[row],'proposals':[dict(proposal,newName='../bad.png')]},'unsafe',False)
 job({'action':'namesPreview','inputs':[row],'discogs':'https://example.com/release/1'},'url',False)
 checks={'label_and_alpha_exact':True,'colour_changes_record':True,'name_copy_independent_and_identical':True,'unsafe_name_and_url_rejected':True}
-(work/'RESULTAAT.json').write_text(json.dumps(checks,indent=2));print(checks)
+(work/'RESULT.json').write_text(json.dumps(checks,indent=2));print(checks)
 
 # Mixed cover + vinyl requests must fail before creating any colour proposals.
 cover_source=work/'cover_front.png';cover_source.write_bytes(sample.read_bytes())
@@ -42,7 +42,7 @@ assert sample.read_bytes()==(root/'Resources/Samples/Voorbeeld_sidea.png').read_
 assert any(Path(path).name=='record_sidea_kleur_2.png' for path in files)
 for path in files:
  result=np.array(Image.open(path));assert np.array_equal(a[:,:,3],result[:,:,3]) and np.array_equal(a[label],result[label])
-print('Beide vinylkanten tegelijk getest; hoes met vinylreferentie vooraf afgewezen.')
+print('Both vinyl sides tested at once; sleeve with a vinyl reference refused in advance.')
 
 # Existing projects may point at an old Kleurvoorstellen output.
 legacy=work/'Kleurvoorstellen legacy';legacy.mkdir()
@@ -52,4 +52,4 @@ events=job({'action':'colour','inputs':[dict(row,path=str(old))],'reference':str
 new=[f for e in events if e['event']=='outputs' for f in e.get('files',[])]
 assert len(new)==1 and Path(new[0]['path']).parent==work
 assert old.exists() and metadata.read_text()=='original scan metadata'
-print('Legacy kleurproject slaat nieuwe kopie naast de oorspronkelijke scans op.')
+print('A legacy colour project saves the new copy next to the original scans.')

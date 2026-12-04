@@ -11,7 +11,7 @@ except ImportError:
 sys.path.insert(0,str(TOOLS))
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
 EXTS={'.png','.jpg','.jpeg','.tif','.tiff','.bmp','.webp'}
-# cd-namen (plan 2026-11-29-cd-indeling, Documentation/CD-VERPAKKINGEN.md); vinyl gebruikt ze niet
+# CD names; vinyl does not use them
 CD_PARTS={'tray','outside','spine','obi','innersleeve','poster','slipcasefront','slipcaseback'}|{f'{p}_{n:02d}' for p in ('booklet','extra','inside') for n in range(1,41)}
 PARTS|=CD_PARTS
 EVENT_STREAM=sys.stdout
@@ -22,40 +22,40 @@ JOB_WARNINGS=[]
 child=None
 OCR_CHILDREN=set()
 EMIT_LOCK=threading.Lock()
-STOPPED=threading.Event()   # door jou gestopt: onderdelen die nog wachten, beginnen niet meer
+STOPPED=threading.Event()   # stopped by you: parts that are still waiting do not start any more
 try:os.setpgid(0,0)
 except OSError:pass
 
-# Feit: dezelfde hoes twee keer scannen gaf tot ~2 mm verschil (Fire-back, twee rondes: 312,1 en
-# 310,4 mm; karton ligt niet elke keer even plat). Kleinere verschillen zijn meetruis, geen snijfout.
+# Fact: scanning the same sleeve twice gave up to about 2 mm difference (Fire back, two rounds: 312.1 and 310.4 mm;
+# cardboard is not equally flat every time). Smaller differences are measuring noise, not a cutting error.
 SAME_PRINT_MM=2.5
-# Feit: inserts van één release zijn soms verschillende vellen (boekje 291 mm, los vel 300 mm: 9 mm verschil).
-# Scheelt het minder dan dit, dan is het eerder hetzelfde vel dat anders gesneden is.
+# Fact: inserts of one release are sometimes different sheets (booklet 291 mm, loose sheet 300 mm: 9 mm difference).
+# If the difference is smaller than this, it is more likely the same sheet cut differently.
 SAME_SHEET_MM=6.0
 
-TAG_SRGB=False   # alleen bij nieuwe beelden (scan, colour); een hernoemde kopie blijft byte voor byte gelijk
+TAG_SRGB=False   # only for new images (scan, colour); a renamed copy stays byte for byte the same
 def emit(event,**kwargs):
  global PENDING_COMPLETION
  if event=='outputs':
   for file in kwargs.get('files',[]):
    try:
-    if TAG_SRGB:import scan_icc;scan_icc.tag_srgb(file['path'])   # sRGB-profiel in elk nieuw gemaakt PNG (archief)
+    if TAG_SRGB:import scan_icc;scan_icc.tag_srgb(file['path'])   # sRGB profile in every newly made PNG (archive)
    except Exception as error:JOB_WARNINGS.append(f"no color profile added to {os.path.basename(file.get('path',''))}: {error}")
    JOB_OUTPUTS[file['path']]=file
  if event=='warning':JOB_WARNINGS.append(kwargs.get('message',''))
  if event=='complete' and CHECKING_AFTER_PROCESS:
   PENDING_COMPLETION=kwargs;return
- # één schrijfactie per bericht, onder een slot: onderdelen lopen parallel en mogen hun regels
- # niet door elkaar schrijven (dan kan de app het bericht niet lezen en mist er een onderdeel)
+ # one write per message, under a lock: parts run in parallel and must not mix their lines (then the app cannot read
+ # the message and a part is missing)
  line=json.dumps({'event':event,**kwargs},ensure_ascii=False)+'\n'
  with EMIT_LOCK:
   EVENT_STREAM.write(line);EVENT_STREAM.flush()
 
 def cancel(signum,frame):
  signal.signal(signal.SIGTERM,signal.SIG_IGN)
- # Feit (4 dec 2026): SystemExit wacht op alle onderdelen in de rij; zonder dit begonnen die gewoon nog na 'Stop'.
+ # Fact (4 Dec 2026): SystemExit waits for all parts in the queue; without this they simply started after 'Stop'.
  STOPPED.set()
- last=threading.Timer(10,os._exit,(130,));last.daemon=True;last.start()   # blijft er toch iets hangen: na 10 s echt klaar
+ last=threading.Timer(10,os._exit,(130,));last.daemon=True;last.start()   # if something still hangs: really done after 10 s
  for process in [child,*list(OCR_CHILDREN)]:
   if process is not None and process.poll() is None:
    try:os.killpg(process.pid,signal.SIGTERM)
@@ -63,7 +63,7 @@ def cancel(signum,frame):
  if os.getpgrp()==os.getpid():
   try:os.killpg(os.getpgrp(),signal.SIGTERM)
   except ProcessLookupError:pass
- # het stopsignaal kan midden in emit() vallen: dan niet op het slot blijven wachten
+ # the stop signal can arrive in the middle of emit(): then do not wait for the lock
  if EMIT_LOCK.acquire(timeout=1):
   EMIT_LOCK.release();emit('error',message='Processing stopped by you. Files already made are kept.')
  raise SystemExit(130)
@@ -75,8 +75,8 @@ def release_url(value):
   raise ValueError('Enter the Discogs link of the right release.')
  return value.strip()
 
-# Cd apart (plan 2026-11-29-cd-indeling, besluit André): bij formaat cd gaan indeling en uitsnijden naar eigen
-# cd-bestanden en wordt onleesbare invoer omgezet; vinyl loopt hier niet langs.
+# CD separately (owner's decision): with format cd, sorting and cutting go to own CD files and unreadable input is
+# converted; vinyl does not pass here.
 CD_TOOLS={'scan_vakken.py':'scan_cd.py','scan_feitenroute.py':'scan_cd_route.py'}
 def release_is_cd(url):
  try:
@@ -86,7 +86,7 @@ def is_cd(req):
  f=str(req.get('format') or '')
  if f=='cd' or f.startswith('cd-'):return True
  if f not in ('','auto'):return False
- # 'auto' (de app): cd bij een cd-vak, of als de Discogs-release een cd is
+ # 'auto' (the app): CD if there is a CD slot, or if the Discogs release is a CD
  if any(str(r.get('part') or '') in ('cd','cd1','cd2') for r in req.get('inputs') or []):return True
  return bool(req.get('discogs')) and release_is_cd(req['discogs'])
 def tool(name,req):
@@ -98,7 +98,7 @@ def cd_readable(paths):
  out={}
  for p in paths:
   use=scan_cd_input.readable(p,str(cache))[0]
-  if Path(use).suffix.lower() not in EXTS:use=scan_cd_input.png_copy(p,str(cache))   # psd e.d.: alleen bij cd
+  if Path(use).suffix.lower() not in EXTS:use=scan_cd_input.png_copy(p,str(cache))   # psd and the like: CD only
   out[p]=use
  return out
 
@@ -171,9 +171,8 @@ def run(args):
  if rc:raise RuntimeError('Processing stopped on a check error. See the log; nothing is marked complete unless it is.')
 
 def layout_from_groups(rows):
- """Vakken uit de app: scans die je samen in één vak sleepte, vormen één onderdeel.
- Het onderdeel van het vak (Front, Side A …) staat vast; zonder onderdeel bepaalt
- Sleeve de soort zelf. Referenties doen niet mee."""
+ """Slots from the app: scans you dragged into one slot form one part. The part of the slot (Front, Side A …) is
+ fixed; without a part Sleeve determines the kind itself. References do not count."""
  groups={}
  for row in rows:
   key=str(row.get('group') or '').strip()
@@ -185,8 +184,8 @@ def layout_from_groups(rows):
  return layout
 
 def remember_layout(rows,layout):
- """Indeling per bronmap onthouden (.anouk-referenties.json), zodat de vakken de
- volgende keer meteen gevuld zijn. Lukt schrijven niet (alleen-lezen), dan niet."""
+ """Remember the arrangement per source folder (.anouk-referenties.json), so the slots are filled right away next
+ time. If writing fails (read-only), skip it."""
  parent=Path(rows[0]['path']).parent;p=parent/'.anouk-referenties.json'
  try:
   data=json.loads(p.read_text()) if p.exists() else {}
@@ -217,13 +216,13 @@ def reference_photos(req,work):
  refs=[]
  folder=work/'references';folder.mkdir(exist_ok=True)
  for i,img in enumerate(images):
-  p=folder/f'Foto {i+1}.png';cv2.imwrite(str(p),img);refs.append({'path':str(p),'title':f'Foto {i+1}'})
+  p=folder/f'Photo {i+1}.png';cv2.imwrite(str(p),img);refs.append({'path':str(p),'title':f'Photo {i+1}'})
  emit('references',files=refs,message=title)
 
 def part_time_limit(files):
- """Feit: een onderdeel is in minuten klaar; hoe lang hangt af van de hoeveelheid beeld. Duurt het
- veel langer (15 minuten plus 1,5 s per megapixel aan scans), dan hangt er iets en komt het niet
- meer goed: stoppen en melden, zodat de andere onderdelen en de app doorgaan."""
+ """Fact: a part is ready within minutes; how long depends on the amount of image. If it takes much longer (15 minutes
+ plus 1.5 s per megapixel of scans), something hangs and will not recover: stop and report, so the other parts and
+ the app go on."""
  if os.environ.get('SLEEVE_PART_TIMEOUT'):return float(os.environ['SLEEVE_PART_TIMEOUT'])
  mpx=0.0
  try:
@@ -234,20 +233,20 @@ def part_time_limit(files):
  return 900+1.5*mpx
 
 def release_format(req,parts):
- """Feit: alle onderdelen van één release hebben hetzelfde formaat (een cd-vak = een cd), en de
- verpakking (Discogs of jouw keuze) bepaalt de maten bij een cd."""
+ """Fact: all parts of one release have the same format (one CD slot = a CD), and the packaging (Discogs or your
+ choice) determines the sizes for a CD."""
  fmt=req.get('format') if req.get('format') in ('cd','vinyl') else ('cd' if any(part.startswith('cd') for part in parts) else '')
  pk=req.get('packaging') or ''
  if pk in ('','auto') and req.get('discogs'):
   try:
-   if is_cd(req):import scan_cd;pk=scan_cd.release_packaging(release_url(req['discogs']))   # cd: eigen verpakkingsfeiten
+   if is_cd(req):import scan_cd;pk=scan_cd.release_packaging(release_url(req['discogs']))   # CD: own packaging facts
    else:import scan_release as RI;pk=RI.info(release_url(req['discogs'])).get('packaging','')
   except Exception as e:emit('log',message=f'Packaging not read from Discogs: {e}')
  if pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
  return fmt
 
 def run_facts(output):
- """Formaat en resolutie waarmee deze map gemaakt is (voor een beslissing achteraf: zelfde feiten)."""
+ """Format and resolution this folder was made with (for a later decision: same facts)."""
  try:
   data=json.loads((Path(output)/'Studio-verwerking.json').read_text())
   if data.get('route')=='feiten' and 'format' in data:return data['format'],float(data.get('release_dpi') or 0.0)
@@ -255,22 +254,23 @@ def run_facts(output):
  return None
 
 def label_grown(side_result):
- """Mm waarmee het label op deze kant rondom vergroot is (retouche van de kant), 0 als niet. Een los label uit die kant
- krijgt zijn eigen maat terug (scan_feitenroute --label-enlarged-mm)."""
+ """How many mm the label on this side was enlarged all around (retouch of the side), 0 if not. A separate label from
+ that side gets its own size back (scan_feitenroute --label-enlarged-mm)."""
  return 1.0 if 'paper label and printing enlarged 1 mm' in ((side_result or {}).get('applied') or '') else 0.0
 
 def side_result_for(output,path):
- """De uitkomst van het onderdeel dat dit bestand maakte (Studio-verwerking.json in die map), of None."""
+ """The result of the part that made this file (Studio-verwerking.json in that folder), or None."""
  try:
   data=json.loads((Path(output)/'Studio-verwerking.json').read_text())
   return next((r for r in data.get('results',[]) if r.get('path') and Path(r['path'])==Path(path)),None)
  except (OSError,ValueError,TypeError):return None
 
 def same_record_size(by_part):
- """Sleeve 0.5.58 - feit: kant A en B van één plaat zijn even groot. De buitenrand van transparant vinyl wordt per richting
- niet overal even scherp gezien (Hotel New York 2022 magenta: in dezelfde sectoren tot 1 mm naar binnen, per kant net andere
- richtingen op de cirkel: A 294,6 / B 295,3 mm). Scheelt het meer dan 0,3 mm, dan krijgt de grootste kant de maat van de
- kleinste (die blijft zeker binnen de afgeronde rand), met de reden erbij. Geeft de aangepaste uitkomsten."""
+ """Sleeve 0.5.58, fact: side A and B of one record are the same size. The outer edge of transparent vinyl is not seen
+ equally sharp in every direction (Hotel New York 2022 magenta: up to 1 mm inwards in the same sectors, slightly
+ different directions on the circle per side: A 294.6 / B 295.3 mm). If the difference is more than 0.3 mm, the
+ larger side gets the size of the smaller one (which certainly stays inside the rounded edge), with the reason.
+ Returns the adjusted results."""
  sys.path.insert(0,str(TOOLS));import scan_feitenroute as FR_
  out=[]
  for pa,pb in (('sidea','sideb'),('sidec','sided')):
@@ -288,7 +288,7 @@ def same_record_size(by_part):
  return out
 
 def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
- """Eén onderdeel door de feitenroute (scan_feitenroute.py); geeft de uitkomst."""
+ """One part through the facts route (scan_feitenroute.py); returns the result."""
  cmd=[sys.executable,str(tool('scan_feitenroute.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
  if req.get('variant'):cmd+=['--variant',req['variant']]
@@ -315,11 +315,11 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
  if fmt=='vinyl':env.setdefault('SLEEVE_SEAM_DIAGNOSTICS_DIR',str((output/'Seam checks').resolve()))
  process=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,env=env)
  OCR_CHILDREN.add(process)
- if STOPPED.is_set():                                       # gestopt terwijl dit onderdeel net begon
+ if STOPPED.is_set():                                       # stopped while this part was just starting
   with contextlib.suppress(ProcessLookupError,PermissionError):os.killpg(process.pid,signal.SIGTERM)
  err_lines=[]
  def read_err():
-  # stap voor stap laten zien wat er gebeurt (SLEEVE_STEP-regels van de route)
+  # show step by step what happens (SLEEVE_STEP lines of the route)
   for line in process.stderr:
    if line.startswith('SLEEVE_STEP '):
     emit('status',message=f'{part}: {line[12:].strip()}…')
@@ -328,7 +328,7 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
  limit=part_time_limit(files);timed_out=threading.Event()
  def stop():
   timed_out.set()
-  try:os.killpg(process.pid,signal.SIGKILL)               # het onderdeel en alles wat het gestart heeft
+  try:os.killpg(process.pid,signal.SIGKILL)               # the part and everything it started
   except (ProcessLookupError,PermissionError):pass
  timer=threading.Timer(limit,stop);timer.daemon=True;timer.start()
  try:out=process.stdout.read();process.wait();reader.join(10)
@@ -340,8 +340,8 @@ def feiten_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,
  for line in (err or '').splitlines()[-5:]:emit('log',message=line)
  try:result=json.loads(out.strip().splitlines()[-1])
  except (ValueError,IndexError):return {'part':part,'scans':files,'verdict':'FOUT','why':[(err or 'no result').strip().splitlines()[-1] if (err or '').strip() else 'no result']}
- # Sleeve 0.5.52: een samengevoegd of gemerkt bestand (EXIF Software: PTGui, Microsoft ICE, ...) is geen scan; een deel
- # waarin het zit, is nooit zomaar GOED (For Bitter Or Worse 2009 kant A: watermerk 'www.ptgui.com' kreeg GOED).
+ # Sleeve 0.5.52: a stitched or marked file (EXIF Software: PTGui, Microsoft ICE, ...) is not a scan; a part that
+ # contains one is never simply GOOD (For Bitter Or Worse 2009 side A: watermark 'www.ptgui.com' got GOOD).
  sys.path.insert(0,str(TOOLS));import scan_dpi
  made=[(f,scan_dpi.derived_by(f)) for f in files];made=[(f,d) for f,d in made if d]
  if made and isinstance(result,dict):
@@ -358,8 +358,8 @@ def feiten_file(result):
          'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails')}
 
 def warm_up_text_recognition(work):
- """Het nauwkeurige tekstmodel van macOS op de achtergrond laten voorbereiden (de eerste keer
- ±1 minuut) terwijl het samenvoegen en uitsnijden lopen. Lukt het, dan mag de route het weer gebruiken."""
+ """Let macOS prepare its accurate text model in the background (about 1 minute the first time) while stitching and
+ cutting run. If that works, the route may use it again."""
  def run():
   try:
    import numpy as np,cv2,tempfile
@@ -377,7 +377,7 @@ def warm_up_text_recognition(work):
 
 
 def feiten_scan(req,rows,layout,work):
- """Feitenroute: elk vak is één onderdeel; uitsnijden en rechtop op feiten, goed of twijfel."""
+ """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
  by_name={Path(r['path']).name:r['path'] for r in rows}
  jobs=[]
@@ -385,8 +385,8 @@ def feiten_scan(req,rows,layout,work):
   if group.get('part') not in PARTS:raise ValueError('Give every slot its part (Front, Back, Side A …) before processing.')
   jobs.append((group['part'],[by_name[name] for name in group['files']]))
  warm_up_text_recognition(work)
- # Feit (Discogs): welke plaatkanten de release heeft (tracklist A1, B1 …). Ontbreekt er
- # een kant in je vakken, dan melden; niets raden.
+ # Fact (Discogs): which record sides the release has (tracklist A1, B1 …). If a side is missing in your slots, report
+ # it; guess nothing.
  missing=[]
  if req.get('discogs'):
   try:
@@ -400,35 +400,36 @@ def feiten_scan(req,rows,layout,work):
     missing=sorted(sides-have)
     if missing:emit('warning',message='Discogs lists side '+', '.join(x.upper() for x in sorted(sides))+'; no slot for side '+', '.join(x.upper() for x in missing)+'.')
   except Exception as e:emit('log',message=f'Sides not checked against Discogs: {e}')
- # hoezen en vellen eerst: daarop meet Sleeve het lichtpatroon van het glas, dat de platen daarna gebruiken
+ # sleeves and sheets first: on those Sleeve measures the light pattern of the glass, which the records use afterwards
  jobs.sort(key=lambda j:j[0].startswith(('side','cd')))
  output=job_folder(req,'Scans');emit('destination',path=str(output))
  done=0;results=[]
  emit('progress',fraction=0,index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=0,activeParts=min(2,len(jobs)))
- # 1200 dpi: één onderdeel tegelijk (geheugen en tijdelijke schijfruimte); anders twee
+ # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
  import scan_dpi as SD
  dpis=[SD.read(f) for _,files in jobs for f in files]
  good=sorted(d for d in dpis if d)
- release_dpi=good[len(good)//2] if good else 0.0     # feit: zelfde release, zelfde scanner
+ release_dpi=good[len(good)//2] if good else 0.0     # fact: same release, same scanner
  if any(not d for d in dpis) and release_dpi:emit('log',message=f'Some scans have no reliable resolution stored; using {release_dpi:.0f} dpi from the other scans of this release.')
  workers=1 if (release_dpi or 300)>=900 else 2
  with CF.ThreadPoolExecutor(max_workers=workers) as pool:
   fmt=release_format(req,[part for part,_ in jobs])
   run_format=fmt
-  # Sleeve 0.5.53: het hoeveelste deel met deze naam, in de volgorde van de vakken (= scanvolgorde): vaste nummering
+  # Sleeve 0.5.53: the rank of this part among those with this name, in the order of the slots (= scan order): fixed
+  # numbering
   occ={};seen={}
   for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
   futures={pool.submit(feiten_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):part for i,(part,files) in enumerate(jobs)}
   for future in CF.as_completed(futures):
    result=future.result();done+=1;results.append(result)
    emit('status',message=f'{futures[future]}: {verdict_word(result)} ({done} of {len(jobs)})')
-   if result.get('applied'):emit('log',message=f'{futures[future]}: {result["applied"]}')   # Sleeve Transparant: wat er toegepast is (o.a. lichtcorrectie) in het logboek
+   if result.get('applied'):emit('log',message=f'{futures[future]}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
    if result.get('panels'):emit('outputs',files=[dict(feiten_file(result),path=q['path'],part=q['part']) for q in result['panels']])
    elif result.get('path'):emit('outputs',files=[feiten_file(result)])
    for why in result.get('why',[]):emit('warning',message=f'{futures[future]}: {why}')
- # Sleeve Transparant: een onderdeel dat tijdens het parallel verwerken te weinig geheugen had (Deena & Jim wit, binnenkant:
- # 'needs more memory than was available beforehand'), nu alleen nog eens verwerken
+ # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
+ # was available beforehand'), now processed once more on its own
  for i_,r_ in enumerate(list(results)):
   if any('needs more memory than was available beforehand' in str(w) for w in (r_.get('why') or [])):
    part_=r_.get('part');files_=next((f for p,f in jobs if p==part_),None)
@@ -439,9 +440,9 @@ def feiten_scan(req,rows,layout,work):
    results[results.index(r_)]=again
    if again.get('path'):emit('outputs',files=[feiten_file(again)])
    for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
- # Sleeve Transparant: de kanten zijn op scanvolgorde ingedeeld, maar na het verwerken leest elk label een andere kant
- # en samen precies de vakken (Hotel New York 2022: vak A leest 'B', vak B leest 'A'; kant B was eerst gescand).
- # Feit: de kant op het label. Dan de kanten omwisselen (bestanden, onderdelen, de scans voor het losse label).
+ # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
+ # slots (Hotel New York 2022: slot A reads 'B', slot B reads 'A'; side B was scanned first). Fact: the side on the
+ # label. Then swap the sides (files, parts, the scans for the separate label).
  if fmt=='vinyl':
   side_res={r.get('part'):r for r in results if re.fullmatch(r'side[abcd]',r.get('part') or '')}
   said={p:r.get('side_on_label') for p,r in side_res.items()}
@@ -473,8 +474,8 @@ def feiten_scan(req,rows,layout,work):
     import scan_label
     explicit=[f for f in files_ if scan_label.complete_label_scan(f)]
    if len(explicit)>1 and label not in existing:
-    # Sleeve Transparant: ook een nieuwe kantscan kan het hele label tonen (niet-gedraaid scannen, TA clear A: 0009 en de
-    # losse labelscan 0013). Dan de scan met het scherpste label, gemeten zoals het label in de kant (sharpest_label).
+    # A new side scan can also show the whole label (scanned without turning, TA clear A: 0009 and the separate label
+    # scan 0013). Then take the scan with the sharpest label, measured like the label in the side (sharpest_label).
     try:
      import scan_feitenroute as FR
      pick=FR.sharpest_label(explicit,release_dpi)
@@ -487,9 +488,9 @@ def feiten_scan(req,rows,layout,work):
    existing.add(label)
    if result.get('path'):emit('outputs',files=[feiten_file(result)])
    for note in result.get('why',[]):emit('warning',message=f'{label}: {note}')
-  # Sleeve Transparant: geen scan toont het hele label (STTOF 2025: de labelscans zijn 102 mm, het label 100 mm), maar de
-  # kant is gemaakt en het label staat erop: het losse label uit het samengevoegde beeld van die kant (zelfde labelroute:
-  # rand en gat gemeten, rechtop op de tekst). Lukt dat niet, dan geen los label (zoals eerst).
+  # No scan shows the whole label (STTOF 2025: the label scans are 102 mm, the label 100 mm), but the side was made
+  # and the label is on it: take the separate label from the stitched image of that side (same label route: edge and
+  # hole measured, upright on the text). If that fails, no separate label (as before).
   for part,files_ in jobs:
    if part not in ('sidea','sideb','sidec','sided'):continue
    label='label'+part[-1]
@@ -501,12 +502,12 @@ def feiten_scan(req,rows,layout,work):
    if not result.get('path'):
     emit('log',message=f'{label}: no separate label from the merged side ({"; ".join(result.get("why") or [])})');continue
    result['applied']=(result.get('applied','')+' cut from the merged side (no scan shows the whole label)').strip()
-   results=[r for r in results if r.get('part')!=label]          # een mislukt los label (zonder bestand) vervangen
+   results=[r for r in results if r.get('part')!=label]          # replace a failed separate label (without a file)
    results.append(result);existing.add(label)
    emit('outputs',files=[feiten_file(result)])
    for note in result.get('why',[]):emit('warning',message=f'{label}: {note}')
- # Feit: voor- en achterkant zijn dezelfde hoes, dus even groot; de inserts van één release
- # zijn hetzelfde drukwerk, dus even groot. Wijkt er één af, dan twijfel (met de maten).
+ # Fact: front and back are the same sleeve, so the same size; the inserts of one release are the same print, so the
+ # same size. If one deviates, then doubt (with the sizes).
  def dims(r):return sorted(r.get('size_mm') or [0,0])
  changed=[]
  def doubt(r,msg):
@@ -519,24 +520,24 @@ def feiten_scan(req,rows,layout,work):
  fr,bk=(by_part.get('front') or [None])[0],(by_part.get('back') or [None])[0]
  is_cd=str(fmt).startswith('cd') or any(str(p).startswith('cd') for p in by_part)
  if not is_cd:changed+=same_record_size(by_part)
- if fr and bk and fr.get('size_mm') and bk.get('size_mm') and not is_cd:   # cd: boekje en achterkant zijn niet even groot
+ if fr and bk and fr.get('size_mm') and bk.get('size_mm') and not is_cd:   # CD: booklet and back are not the same size
   a,b=dims(fr),dims(bk)
   if max(abs(a[0]-b[0]),abs(a[1]-b[1]))>SAME_PRINT_MM:
    m=f'front {a[1]} x {a[0]} mm and back {b[1]} x {b[0]} mm differ; they are the same sleeve, so one side is cut at a print edge'
    doubt(fr,m);doubt(bk,m)
- # Feit: twee kanten van hetzelfde vel zijn even groot; verschillende vellen (een boekje van 29 cm en
- # een los vel van 30 cm) hoeven dat niet te zijn. Twijfel alleen als twee inserts bíjna even groot
- # zijn (verschil tussen de meetruis en SAME_SHEET_MM): dan is het hetzelfde vel, anders gesneden.
+ # Fact: two sides of the same sheet are the same size; different sheets (a booklet of 29 cm and a loose sheet of 30
+ # cm) need not be. Doubt only if two inserts are almost the same size (difference between the measuring noise and
+ # SAME_SHEET_MM): then it is the same sheet, cut differently.
  ins=by_part.get('insert') or []
  for i,r in enumerate(ins):
   d=dims(r)
-  if any(max(abs(d[0]-o[0]),abs(d[1]-o[1]))<=SAME_PRINT_MM for o in (dims(x) for j,x in enumerate(ins) if j!=i)):continue   # er is een insert van dezelfde maat
+  if any(max(abs(d[0]-o[0]),abs(d[1]-o[1]))<=SAME_PRINT_MM for o in (dims(x) for j,x in enumerate(ins) if j!=i)):continue   # there is an insert of the same size
   near=[x for j,x in enumerate(ins) if j!=i and max(abs(d[0]-dims(x)[0]),abs(d[1]-dims(x)[1]))<=SAME_SHEET_MM]
   if near:
    o=dims(near[0])
    doubt(r,f'this insert is {d[1]} x {d[0]} mm, another is {o[1]} x {o[0]} mm: almost the same, so probably the same sheet cut differently')
  if changed:emit('outputs',files=[feiten_file(r) for r in {id(r):r for r in changed}.values()])
- # Feit: kant A en B (C en D) zijn dezelfde plaat: kleurverschil van de scanner gelijktrekken
+ # Fact: side A and B (C and D) are the same record: even out the colour difference of the scanner
  made={r['part']:r['path'] for r in results if r.get('path') and r.get('part','').startswith('side')}
  for x,y in (('sidea','sideb'),('sidec','sided')):
   if x in made and y in made:
@@ -554,8 +555,8 @@ def feiten_scan(req,rows,layout,work):
  if fast:emit('warning',message=f"Text was read in fast mode only for {', '.join(p for p in fast if p)}: the accurate macOS text recognition was unavailable. Check which way up the labels and stickers are, and the sides. Restarting the Mac usually brings it back.")
  (output/'Studio-verwerking.json').write_text(json.dumps({'action':'scan','route':'feiten','format':run_format,'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':results,'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
  if not files:raise ValueError('No processed images were made: '+' '.join(f"{r.get('part')}: {'; '.join(r.get('why') or ['no reason'])}." for r in results))
- # Een onderdeel dat niet gemaakt kon worden, heeft geen bestand en staat dus niet in de eindcontrole:
- # daarom hier hardop melden, met de reden (nooit stil laten verdwijnen).
+ # A part that could not be made has no file and so is not in the final check: report it here clearly, with the reason
+ # (never let it vanish silently).
  failed=[r for r in results if not r.get('path') and not r.get('panels')]
  good=sum(r.get('verdict')=='GOED' for r in results);doubt=len(results)-good-len(failed)
  note=(' Missing according to Discogs: side '+', '.join(x.upper() for x in missing)+'.') if missing else ''
@@ -564,7 +565,7 @@ def feiten_scan(req,rows,layout,work):
  emit('complete',message=f'{len(results)} parts processed: {good} good'+(f', {doubt} in doubt' if doubt else '')+(f', {len(failed)} not made' if failed else '')+('. Decide in the Final Check.' if doubt else '.')+fail_note+note,path=str(output))
 
 def feiten_decide(req,work):
- """Beslissing van de gebruiker voor één onderdeel: onthouden en dat onderdeel opnieuw maken."""
+ """Decision of the user for one part: remember it and make that part again."""
  part=req.get('part');files=req.get('scans') or []
  if part not in PARTS or not files:raise ValueError('Choose a part to decide on.')
  choice=req.get('choice','');decision={}
@@ -573,22 +574,22 @@ def feiten_decide(req,work):
  else:raise ValueError('Unknown choice.')
  old=Path(req.get('path','')) if req.get('path') else None
  if choice=='keep' and old and old.exists():
-  # "Zo laten" = klaar: het bestaande bestand blijft precies zoals het is, niets opnieuw maken.
+  # "Leave as is" = done: the existing file stays exactly as it is, make nothing again.
   sys.path.insert(0,str(TOOLS));import scan_feitenroute as FR
   FR.save_decision(os.path.dirname(files[0]),files,part,decision)
   result={'path':str(old),'part':part,'scans':files,'verdict':'GOED','why':[],'choices':[],'applied':'kept as it is (your decision)'}
   emit('outputs',files=[dict(feiten_file(result),replace=True)])
   emit('complete',message=f'{part}: kept as it is. Nothing changed.');return
  output=old.parent if old else Path(req['output'])
- # Feit: een beslissing verandert alleen wat jij kiest. Het onderdeel wordt opnieuw gemaakt met
- # hetzelfde formaat, dezelfde verpakking en dezelfde resolutie als de eerste keer.
+ # Fact: a decision only changes what you choose. The part is made again with the same format, packaging and
+ # resolution as the first time.
  fmt,release_dpi=run_facts(output) or (release_format(req,[part]),0.0)
- grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label uit de kant
+ grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label from the side
  result=feiten_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)
  if old and result.get('path') and Path(result['path'])!=old and old.exists():
   shutil.move(result['path'],old);result['path']=str(old)
- # Feit: kant A en B (C en D) zijn dezelfde plaat. Een opnieuw gemaakte kant krijgt weer de kleur van
- # zijn andere kant (die al gelijkgetrokken is en zo blijft); zonder dit liepen ze na een beslissing uiteen.
+ # Fact: side A and B (C and D) are the same record. A side that is made again gets the colour of its other side again
+ # (which is already evened out and stays so); without this they drifted apart after a decision.
  if result.get('path') and part in ('sidea','sideb','sidec','sided'):
   other={'sidea':'sideb','sideb':'sidea','sidec':'sided','sided':'sidec'}[part]
   me=Path(result['path']);mate=me.with_name(re.sub(r'_'+part+r'(?=(_\d+)?$)','_'+other,me.stem)+me.suffix)
@@ -602,8 +603,8 @@ def feiten_decide(req,work):
 
 
 def scan(req,rows,work):
- """Alleen de feitenroute: jij zet de scans in vakken (één vak = één onderdeel), Sleeve
- snijdt uit en zet rechtop op feiten. Geen oude regels, geen gegokte indeling."""
+ """Facts route only: you put the scans in slots (one slot = one part), Sleeve cuts out and sets upright by facts. No
+ old rules, no guessed arrangement."""
  selected=[row for row in rows if not row.get('reference')]
  if not selected:raise ValueError('Only reference images are selected. Add the original scans too.')
  if req.get('rerunPart'):
@@ -618,8 +619,8 @@ def scan(req,rows,work):
   (output/'Studio-verwerking.json').write_text(json.dumps({'action':'scan','route':'feiten','format':release_format(req,[part]),'release_dpi':0.0,'inputs':rows,'outputs':files,'results':[result],'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
   emit('complete',message=f'{part}: {verdict_word(result)}',path=str(output));return
  layout=layout_from_groups(rows)
- # Sleeve Transparant: twee vakken 'front' waarvan één een losse scan met een volledig rechthoekig venster is: dat is de
- # detailscan van het venster (US white EYES), geen tweede voorkant. Die gaat als windowDetail naar de voorkant.
+ # Two 'front' slots, one of which is a single scan with a complete rectangular window: that is the detail scan of the
+ # window (US white EYES), not a second front. It goes to the front as windowDetail.
  fronts=[g for g in layout if g['part']=='front']
  if len(fronts)==2 and not req.get('windowDetail'):
   import scan_window_detail as WD
@@ -628,24 +629,24 @@ def scan(req,rows,work):
   if len(single)==1:
    req['windowDetail']=by_name_[single[0]['files'][0]];layout=[g for g in layout if g is not single[0]]
    emit('log',message=f"front: {single[0]['files'][0]} is a detail scan of the window; used for the window")
- # Feit: elk onderdeel bestaat één keer (twee vakken 'Side A' of twee keer 'CD' kan niet; inserts wel)
+ # Fact: every part exists once (two slots 'Side A' or twice 'CD' is not possible; inserts are)
  seen={}
  for g in layout:
   if g['part'] and g['part'] not in ('insert','unknown') and g['part'] in seen:
    hint=' Inside is one opened gatefold sleeve; for loose sheets or booklet pages use Insert slots (as many as you need).' if g['part']=='inside' else ''
    raise ValueError(f"Two slots are both '{g['part']}' ({', '.join(seen[g['part']])} and {', '.join(g['files'])}). Check the slots in Arrange Scans."+hint)
   seen.setdefault(g['part'],g['files'])
- # Feit: heet een scan naar een onderdeel (…_cd.png) en ligt hij in een vak van een ander onderdeel, melden
+ # Fact: if a scan is named after a part (…_cd.png) and lies in a slot of another part, report it
  for g in layout:
   for f in g['files']:
    last=re.split(r'[_\- ]',Path(f).stem.lower())[-1]
    if last in PARTS and g['part'] and last!=g['part'] and not (last.startswith('insert') and g['part'].startswith('insert')):
     emit('warning',message=f"{f} is named '{last}' but lies in the slot '{g['part']}'. Check the slots.")
  if not layout:
-  # Feit: heet elk bestand naar zijn onderdeel (front, back, cd, inlay …), dan is elke scan
-  # zijn eigen vak (bijvoorbeeld een cd: elk onderdeel past in één scan).
+  # Fact: if every file is named after its part (front, back, cd, inlay …), every scan is its own slot (for example a
+  # CD: each part fits in one scan).
   named=[r for r in rows if not r.get('reference')]
-  # laatste woord van de naam: 'front', '2015_hold_me_front', 'Deena cd' …
+  # last word of the name: 'front', '2015_hold_me_front', 'Deena cd' …
   stems=[re.split(r'[_\- ]',Path(r['path']).stem.lower())[-1] for r in named]
   if named and all(stem in PARTS for stem in stems) and len(set(stems))==len(stems):
    layout=[{'part':stem,'files':[Path(r['path']).name]} for stem,r in zip(stems,named)]
@@ -675,8 +676,9 @@ def colour_destination(source):
  return current.parent
 
 def readable_reference(ref,work):
- """Sleeve 0.5.59: een iPhone-foto (HEIC/HEIF) kan de kleurstap niet openen (Hotel New York 2022 magenta: 'cannot identify image
- file IMG_4532.HEIC'). Dan met sips naar een JPEG in de werkmap: zelfde beeld, zelfde kleurprofiel. Andere foto's blijven zo."""
+ """Sleeve 0.5.59: the colour step cannot open an iPhone photo (HEIC/HEIF) (Hotel New York 2022 magenta: 'cannot
+ identify image file IMG_4532.HEIC'). Then sips makes a JPEG in the working folder: same image, same colour
+ profile. Other photos stay as they are."""
  if ref.suffix.lower() not in ('.heic','.heif'):return ref
  out=Path(work)/(ref.stem+'_referentie.jpg')
  r=subprocess.run(['/usr/bin/sips','-s','format','jpeg','-s','formatOptions','100',str(ref),'--out',str(out)],capture_output=True,text=True)
@@ -762,7 +764,7 @@ def names_preview(req,rows):
   if row.get('reference'):continue
   p=Path(row['path']);part=row['part']
   if part not in PARTS:raise ValueError('First choose the part for each image before asking for file names.')
-  # een los label heet bij het verwerken '…_sidea_label'; hernoemen geeft dezelfde naam
+  # a separate label is called '…_sidea_label' during processing; renaming gives the same name
   kant=re.fullmatch(r'label([abcd])',part)
   name=(N.naam(url,'side'+kant[1],req.get('variant',''))+'_label' if kant else N.naam(url,part,req.get('variant','')))+p.suffix.lower()
   base=Path(name);i=2
@@ -797,9 +799,8 @@ def names_apply(req,rows):
  emit('complete',message=f'{len(files)} copies saved with new names.',path=str(output))
 
 def component_quality(path):
- """Meldingen uit het samenvoegen (naad door verschoven tekst, labelstand
- niet met Discogs gecontroleerd) die bij dit resultaat horen. Een _kleur-kopie
- krijgt de meldingen van het origineel."""
+ """Messages from stitching (seam through shifted text, label orientation not checked with Discogs) that belong to
+ this result. A _kleur copy gets the messages of the original."""
  path=Path(path);base=re.sub(r'_kleur(?:_\d+)?$','',path.stem)+path.suffix
  for folder in (path.parent,colour_destination(path)):
   try:records=json.loads((folder/'Studio-onderdelen.json').read_text()).get('files',[])
@@ -908,8 +909,8 @@ def main():
  if action=='releaseAdvice':
   import scan_release_advice as A
   def recognize_command(command):
-   # Wordt vanuit twee threads tegelijk aangeroepen: elk een eigen proces,
-   # niet de gedeelde 'child' (die werd door de andere thread overschreven).
+   # Called from two threads at the same time: an own process each, not the shared 'child' (which the other thread
+   # overwrote).
    process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
    OCR_CHILDREN.add(process)
    try:
@@ -922,7 +923,7 @@ def main():
   emit('releaseAdvice',advice=A.advice(req,inputs(req),recognize_command));emit('complete',message='Release suggestions fetched.');return
  if action=='decide':feiten_decide(req,work);return
  if action=='suggestGroups':
-  # vakken vooraf invullen op feiten (barcode, Discogs-hoesfoto, cd van 120 mm); de rest blijft leeg
+  # fill slots in advance by facts (barcode, Discogs sleeve photo, CD of 120 mm); the rest stays empty
   files=[r['path'] for r in req.get('inputs',[]) if not r.get('reference')]
   if not files:emit('complete',message='Drag the scans into the slots.');return
   emit('status',message='Sorting the scans into stacks: overlap, barcode, Discogs cover photo, record rim…')

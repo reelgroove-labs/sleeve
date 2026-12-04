@@ -34,8 +34,8 @@ with patch.object(A,'recognize',return_value=dict(h,artist='bad OCR',title='wron
  assert recognized['hints']['artist']=='Anouk'
  assert recognized['hints']['title']=='Set This Thing On Fire'
  assert not any('bad+OCR' in u or 'wrong+song' in u for u in calls)
-# Promo (New Day): copyright langs de cd-rand is groter dan de titel; de titel staat op
-# meerdere delen, met speelduur. ISRC bevestigt een uitgave, ook zonder landcode.
+# Promo: copyright text along the CD rim is larger than the title; the title is on several parts, with its duration.
+# ISRC confirms a release, also without a country code.
 line=lambda text,height:{'text':text,'confidence':.9,'height':height,'rotation':0}
 docs=[{'lines':[line('ANOUK',.07),line('NEW DAY',.02)]},
       {'lines':[line('ANOUK',.05),line('New Day 3.37',.03),line('ISRC: NL-XA9-15-00002',.01),line('For promotional use only - NOT FOR SALE',.02)]},
@@ -78,14 +78,14 @@ assert sent('https://api.discogs.com/database/search?q=x','abc')=='Discogs token
 assert sent('https://api.discogs.com/database/search?q=x','') is None
 assert sent('https://example.com/search','abc') is None
 assert sent('http://api.discogs.com/database/search','abc') is None
-# Feitenroute: zonder vakken gokt Sleeve de indeling niet, maar vraagt erom.
+# Facts route: without slots Sleeve does not guess the arrangement, but asks for it.
 sys.path.insert(0,str(root/'Resources'));import studio_bridge as B
 with tempfile.TemporaryDirectory(dir=work) as folder:
  folder=Path(folder);output=folder/'output';output.mkdir();staging=folder/'work';staging.mkdir()
- # naam zonder onderdeel (Voorbeeld_sidea.png zou als 'sidea' herkend worden: dat is een feit)
+ # name without a part (Voorbeeld_sidea.png would be recognised as 'sidea': that is a fact)
  sample=folder/'Voorbeeld.png';shutil.copy(root/'Resources/Samples/Voorbeeld_sidea.png',sample)
  try:
   B.scan({'output':str(output),'discogs':'https://www.discogs.com/release/33664818','useColour':True},[{'path':str(sample),'part':'sidea'}],staging);raise AssertionError('scan without slots must refuse')
  except ValueError as e:assert 'slots' in str(e)
 checks={'barcode_checksum_and_upc_ean_equivalence':True,'distinct_pressings_need_user_choice':True,'orange_variant_shown':True,'no_upload_of_images_or_raw_text':True,'offline_and_no_text_handled':True,'format_filter_and_bounded_sampling':True,'legacy_scan_colour_disabled':True,'promo_title_isrc':True,'split_title_and_credit_artist':True}
-(work/'RESULTAAT.json').write_text(json.dumps(checks,indent=2));print(checks)
+(work/'RESULT.json').write_text(json.dumps(checks,indent=2));print(checks)

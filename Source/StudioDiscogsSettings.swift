@@ -1,8 +1,8 @@
 import SwiftUI
 
-// Discogs-token (André 2 dec 2026): in een eigen bestand, alleen leesbaar voor de gebruiker (600), niet in de sleutelhanger.
-// De app is ad-hoc ondertekend; de sleutelhanger vroeg daardoor na elke build en bij elke verwerkingsstap opnieuw om het
-// wachtwoord. Het token is alleen om Discogs te lezen.
+// Discogs token (owner, 2 Dec 2026): in its own file, readable by the user only (600), not in the keychain.
+// The app is signed ad hoc, so the keychain asked for the password again after every build and at every processing
+// step. The token is only for reading Discogs.
 enum StudioDiscogsCredential {
     static var file: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

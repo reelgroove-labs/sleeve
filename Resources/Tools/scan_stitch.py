@@ -1,28 +1,21 @@
 #!/usr/bin/env python3
-"""Meerdere flatbed-deelscans van één hoes of plaat samenvoegen tot één beeld.
+"""Stitches several flatbed part scans of one sleeve or record into one image.
 
-Gemaakt voor lp-hoezen en platen die niet in één keer op de scanner passen.
-Anders dan een gewone panorama-merge:
-  - alleen verschuiving + draaiing (een flatbed vervormt niet), dus geen
-    "uitgerekte" of kromme stukken
-  - het witte scannerdeksel rond de hoes telt niet mee en wordt nooit over de
-    hoes heen geplakt
-  - kleur/grijs gelijktrekken: elk stuk krijgt per kleurkanaal een zacht
-    verlopende correctie (vaste zweem + lichtverloop van de lamp), gemeten in
-    de overlap; ook voor de lastige grijstinten
-  - naden zacht laten overlopen
+Made for LP sleeves and records that do not fit on the scanner at once. Unlike a normal panorama merge:
+- shift + rotation only (a flatbed does not distort), so no "stretched" or bent pieces
+- the white scanner lid around the sleeve does not count and is never pasted over the sleeve
+- evens out colour/grey: every piece gets a smooth correction per channel (fixed cast + light falloff of the lamp),
+measured in the overlap; also for the difficult greys
+- seams blend softly
 
-Gebruik:
-  python3 scan_stitch.py uit.png deel1.jpg deel2.jpg deel3.jpg ...
-      [--geen-kleur]   kleuren niet gelijktrekken
-      [--vorm hoes|plaat] standaard bepaalt hij dat zelf
-      [--referentie N] stuk N (1 = eerste) is de kleurreferentie (standaard:
-                       het stuk met de meeste overlap)
-  De oriëntatie van het resultaat is die van het eerste deel.
+Usage:
+  python3 scan_stitch.py out.png part1.jpg part2.jpg part3.jpg ...
+    [--geen-kleur]         do not even out colours
+    [--vorm hoes|plaat]    sleeve or record; by default it finds out itself
+    [--referentie N]       piece N (1 = first) is the colour reference (default: the piece with most overlap)
 
-Uitvoer: png met transparantie waar geen scan was. Daarna eventueel
-scan_cutout.py (cover/vinyl) en de watermerkstap.
-"""
+The orientation of the result is that of the first part. Output: png with transparency where there was no scan.
+Then scan_cutout.py (cover/vinyl) if needed, and the watermark step."""
 import argparse, os, sys, gc, contextlib, math
 from scan_progress import progress
 from scan_blend import detail_blur
@@ -31,37 +24,37 @@ from scan_memory import MappedScanStore,MappedArrayStore,render_tile_size,drop_a
 import numpy as np
 import cv2
 
-MAX_SIDE = 3600        # rekenschaal: langste zijde voor uitlijnen/kleur/vorm (uitvoer is volle resolutie)
-TILE = 2048           # blokgrootte voor het opbouwen op volle resolutie (geheugen)
-MATCH_SIZE = 3000      # langste zijde voor het zoeken naar overeenkomsten (hoog = nauwkeurig)
-DETAIL_SIGMA = 6       # px: fijner dan dit = detail (uit één scan), grover = kleur/licht (overvloeien)
-FEATHER = 700          # px: zo ver van de scanrand weegt een pixel pas volledig mee
-                       # (randen van de glasplaat zijn donkerder: lamp + schaduw)
-EDGE = 150             # px van de rand die niet meetelt bij het kleurmeten
-QUALITY_WINDOW = 48    # px (rekenschaal): vakjes waarin de eindcontrole naden en scherpte meet
-QUALITY_MIN_SPOTS = 3  # pas vanaf zoveel plekken een melding (één plek is vaak structuur, geen tekst)
-QUALITY_RESPONSE = 0.3 # minimale betrouwbaarheid van de verschuivingsmeting
-QUALITY_SHIFT = 4.0   # px (uitvoer): zoveel verschuiving op een naad door tekst wordt gemeld
-SEAM_CORRIDOR = 40    # px (rekenschaal): zo ver mag een naad van de scherpste-scan-grens afwijken
-REFINE_MAX_ERROR = 4.0 # px (rekenschaal): paren die volgens de boom verder afwijken, tellen niet mee bij het bijstellen
-INK_EDGE = 0.35       # deel van de sterkste randen dat als tekst/drukwerk telt (hoeskader)
-INK_OUTSIDE = 0.03    # zoveel drukwerk mag buiten het hoeskader vallen; meer = kader te klein
-INK_MARGIN = 0.01     # ruimer kader begint minstens zo ver (deel van de zijde) buiten de tekst
-INK_WINDOW = 15       # px (op 0,2): vak waarin drukwerk randen in beide richtingen heeft
-INK_BOTH = 0.15       # zoveel van dat vak met randen per richting
-HOLE_RADIUS = 0.022   # asgat (straal) als deel van de plaatstraal; iets kleiner dan 0,026 voor de marge
-SPREAD_ASPECT = 1.7   # samengevoegd vlak minstens zo langwerpig: uitgeklapte binnenkant (2:1)
-LP_MM = 304.8         # bekende maat 12": vangnet als de papierrand nergens te zien is
-INK_MIN_AREA = 0.002  # minder drukwerk dan dit deel van het canvas: geen controle (alleen lijnen)
-REFINE_SLACK = 0.5     # px: bijstellen mag geen enkel paar meer dan dit verslechteren
-SEAM_SIDE = 1200       # px: rekenschaal voor het kiezen van de naden
-WINNER_SMOOTH = 8     # px (rekenschaal): keuzekaart per deelscan samenhangend maken
-SHARP_SIGMA_MM = 0.7   # scherpte meten over ±0,7 mm
-DETAIL_RATIO = 1.8     # zoveel scherper moet een scan zijn om bij kleine tekst te winnen
-TONE_SIGMA = 30        # px (rekenschaal): alleen deze heel grove toon wordt tussen deelscans gemengd;
-                       # alles fijner (ook letters) komt uit de gekozen deelscan
-MAX_SLOPE = 0.06      # lichtverloop per deelscan: max ~6% over de hele breedte/hoogte
-MAX_CAST = 0.04        # vaste kleurzweem per kanaal: max ~4%
+MAX_SIDE = 3600        # working scale: longest side for aligning/colour/shape (output is full resolution)
+TILE = 2048           # block size for building at full resolution (memory)
+MATCH_SIZE = 3000      # longest side for finding matches (high = precise)
+DETAIL_SIGMA = 6       # px: finer than this = detail (from one scan), coarser = colour/light (blend)
+FEATHER = 700          # px: only this far from the scan edge does a pixel count in full
+                       # (edges of the glass plate are darker: lamp + shadow)
+EDGE = 150             # px of the edge that do not count in measuring colour
+QUALITY_WINDOW = 48    # px (working scale): boxes in which the final check measures seams and sharpness
+QUALITY_MIN_SPOTS = 3  # only report from this many spots (one spot is often structure, not text)
+QUALITY_RESPONSE = 0.3 # minimum reliability of the shift measurement
+QUALITY_SHIFT = 4.0   # px (output): this much shift on a seam through text is reported
+SEAM_CORRIDOR = 40    # px (working scale): how far a seam may deviate from the sharpest-scan border
+REFINE_MAX_ERROR = 4.0 # px (working scale): pairs that deviate more according to the tree do not count in adjusting
+INK_EDGE = 0.35       # part of the strongest edges that counts as text/print (sleeve box)
+INK_OUTSIDE = 0.03    # how much print may fall outside the sleeve box; more = box too small
+INK_MARGIN = 0.01     # a wider box starts at least this far (part of the side) outside the text
+INK_WINDOW = 15       # px (at 0.2): box in which print has edges in both directions
+INK_BOTH = 0.15       # this much of that box with edges per direction
+HOLE_RADIUS = 0.022   # spindle hole (radius) as part of the record radius; slightly smaller than 0.026 for the margin
+SPREAD_ASPECT = 1.7   # stitched area at least this elongated: opened inside (2:1)
+LP_MM = 304.8         # known size 12": safety net if the paper edge cannot be seen anywhere
+INK_MIN_AREA = 0.002  # less print than this part of the canvas: no check (only lines)
+REFINE_SLACK = 0.5     # px: adjusting may make no pair worse than this
+SEAM_SIDE = 1200       # px: working scale for choosing the seams
+WINNER_SMOOTH = 8     # px (working scale): make the choice map per part scan coherent
+SHARP_SIGMA_MM = 0.7   # measure sharpness over about 0.7 mm
+DETAIL_RATIO = 1.8     # how much sharper a scan must be to win at small text
+TONE_SIGMA = 30        # px (working scale): only this very coarse tone is mixed between part scans;
+                       # everything finer (also letters) comes from the chosen part scan
+MAX_SLOPE = 0.06      # light falloff per part scan: at most ~6% over the full width/height
+MAX_CAST = 0.04        # fixed colour cast per channel: at most ~4%
 
 
 def open_srgb(path, factor=1.0):
@@ -82,7 +75,7 @@ def open_srgb(path, factor=1.0):
     return image
 
 
-LICHTKOLOM = None   # alleen met --lichtkolom (transparant vinyl): lichtcorrectie per scannerkolom, zie scan_lichtkolom.py
+LICHTKOLOM = None   # only with --lichtkolom (transparent vinyl): light correction per scanner column, see scan_lichtkolom.py
 
 
 def load_into(path,target):
@@ -107,7 +100,7 @@ def load(path,f=1.0,consume_cache=False):
             with open_srgb(path,f) as image:
                 bgr=cv2.cvtColor(np.asarray(image),cv2.COLOR_RGB2BGR)
             if not scan_lichtkolom.apply(bgr,LICHTKOLOM):
-                print(f'lichtkolom: {os.path.basename(path)} hoort niet bij dit glas; niet gecorrigeerd',flush=True)
+                print(f'light columns: {os.path.basename(path)} does not belong to this glass; not corrected',flush=True)
             return bgr
         from scan_previews import get
         cached=get(path,f,consume=consume_cache)
@@ -142,13 +135,10 @@ def load_previews(path, factors, inspector=None):
 
 
 def lid_colour(edge):
-    """Kleur van het deksel uit de randpixels + hoeveel donkerder het mag zijn.
-
-    De rand is vaak grotendeels hoes, dus niet de mediaan: groepeer de
-    randkleuren en neem de meest neutrale groep (deksel is wit/grijs); is een
-    grijze hoes even neutraal, dan de lichtste. Ligt er zo'n even neutrale
-    grijze hoes naast, dan mag 'deksel' maar half zo donker worden als het
-    verschil, anders loopt het de hoes in."""
+    """Colour of the lid from the edge pixels, and how much darker it may be. The edge is often mostly sleeve, so not
+    the median: group the edge colours and take the most neutral group (a lid is white/grey); if a grey sleeve is
+    equally neutral, the lightest. If such an equally neutral grey sleeve lies next to it, 'lid' may only get half
+    as dark as the difference, otherwise it runs into the sleeve."""
     px = edge.reshape(-1, 3).astype(np.float32)
     groups = []
     for k in (2, 3):
@@ -167,18 +157,17 @@ def lid_colour(edge):
 
 
 def background_mask(im):
-    """True = scannerachtergrond: vlakken in de kleur van het deksel, egaal, die
-    aan de rand vastzitten. Kleur (Lab) en niet helderheid, want een lichte hoes
-    is even licht als het deksel; randen (schaduwlijn langs de hoes) houden het
-    tegen zodat het niet de hoes in loopt."""
+    """True = scanner background: areas in the colour of the lid, plain, attached to the edge. Colour (Lab) and not
+    brightness, because a light sleeve is as light as the lid; edges (shadow line along the sleeve) stop it from
+    running into the sleeve."""
     small = cv2.resize(im, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
     g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
     edge = np.concatenate([lab[2], lab[-3], lab[:, 2], lab[:, -3]])
-    lid, down = lid_colour(edge)                           # kleur van het deksel
-    dC = np.sqrt(((lab[..., 1:] - lid[1:]) ** 2).sum(axis=2))    # kleurzweem
-    dL = np.where(lab[..., 0] < lid[0], (lid[0] - lab[..., 0]) * 45.0 / down,   # donkerder: beperkt
-                  lab[..., 0] - lid[0])                                     # lichter mag
+    lid, down = lid_colour(edge)                           # colour of the lid
+    dC = np.sqrt(((lab[..., 1:] - lid[1:]) ** 2).sum(axis=2))    # colour cast
+    dL = np.where(lab[..., 0] < lid[0], (lid[0] - lab[..., 0]) * 45.0 / down,   # darker: limited
+                  lab[..., 0] - lid[0])                                     # lighter is allowed
     gf = g.astype(np.float32)
     var = cv2.blur(gf * gf, (9, 9)) - cv2.blur(gf, (9, 9)) ** 2
     barrier = cv2.dilate(cv2.Canny(cv2.GaussianBlur(g, (5, 5), 0), 15, 40), np.ones((3, 3), np.uint8)) > 0
@@ -187,12 +176,12 @@ def background_mask(im):
     border = set(np.unique(np.concatenate([lab_[0], lab_[-1], lab_[:, 0], lab_[:, -1]]))) - {0}
     bg = np.isin(lab_, list(border))
     bg = cv2.dilate(bg.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    # alleen grote vlakken zijn hoes/plaat (stofjes op het deksel niet)
+    # only large areas are sleeve/record (not specks on the lid)
     n, lv, st, _ = cv2.connectedComponentsWithStats((~bg).astype(np.uint8))
     keep = np.zeros(n, bool); keep[1:] = st[1:, cv2.CC_STAT_AREA] > 0.03 * bg.size
     bg = ~keep[lv]
     bg = cv2.resize(bg.astype(np.uint8), (im.shape[1], im.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
-    m = 6                                                # scannerrand zelf ook weg
+    m = 6                                                # remove the scanner edge itself too
     bg[:m] = bg[-m:] = True; bg[:, :m] = bg[:, -m:] = True
     return bg
 
@@ -208,14 +197,14 @@ def features(im, valid):
 
 
 def faint_print(im):
-    """Feit: ook flauw drukwerk is drukwerk (lichte letters op wit papier). Het plaatselijke contrast
-    oprekken maakt het zichtbaar voor het zoeken naar overeenkomsten; het beeld zelf verandert niet."""
+    """Fact: faint print is print too (light letters on white paper). Stretching the local contrast makes it visible
+    for finding matches; the image itself does not change."""
     L = cv2.cvtColor(im[:, :, :3], cv2.COLOR_BGR2LAB)[:, :, 0]
     return cv2.cvtColor(cv2.createCLAHE(clipLimit=8.0, tileGridSize=(8, 8)).apply(L), cv2.COLOR_GRAY2BGR)
 
 
 def pair_matches(fa, fb):
-    """Overeenkomende punten (src in b, dst in a) of None."""
+    """Matching points (src in b, dst in a) or None."""
     pa, da = fa; pb, db = fb
     if da is None or db is None or len(da) < 10 or len(db) < 10:
         return None
@@ -227,12 +216,12 @@ def pair_matches(fa, fb):
 
 
 def rigid_fit(src, dst):
-    """Rigide transformatie (draaiing + verschuiving) die src op dst legt: (M, inliers, rms)."""
+    """Rigid transform (rotation + shift) that places src on dst: (M, inliers, rms)."""
     M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=2.0, maxIters=5000, confidence=0.999)
     if M is None:
         return None, 0, 1e9
     sc = np.hypot(M[0, 0], M[1, 0])
-    if not 0.97 < sc < 1.03:          # flatbed: schaal hoort 1 te zijn
+    if not 0.97 < sc < 1.03:          # flatbed: the scale should be 1
         return None, 0, 1e9
     # Uniform scaling supports scans exported at slightly different sizes.
     # No shear or perspective: a circle remains a circle.
@@ -242,15 +231,14 @@ def rigid_fit(src, dst):
     return np.vstack([M, [0, 0, 1]]), int(k.sum()), r
 
 
-STRETCH_GAIN = 0.8    # rekcorrectie alleen bij minstens 20% betere passing
+STRETCH_GAIN = 0.8    # stretch correction only if it fits at least 20% better
 
 def scanner_stretch(pairs):
-    """Een flatbed rekt de ene richting net iets anders dan de andere (~0,1-0,5%).
-    Liggen stukken 90 graden gedraaid, dan past alleen schuiven/draaien niet meer
-    precies (letters verspringen). Zoek de verhouding y/x die alle paren het
-    best laat passen; dezelfde scanner, dus één waarde voor alle scans."""
-    # (12 nov geprobeerd: alle punten met afgekapte afwijking. Dat zette de rek ook aan waar het ruis was en
-    # maakte TA, Fake, HNY 1-2 mm kleiner in de vaste toets; teruggezet, 13 nov.)
+    """A flatbed stretches one direction slightly differently from the other (~0.1-0.5%). If pieces are rotated 90
+    degrees, shift/rotate alone does not fit exactly (letters jump). Find the ratio y/x that makes all pairs fit
+    best; same scanner, so one value for all scans."""
+    # (Tried 12 Nov: all points with a capped deviation. That also switched the stretch on where it was noise and made
+    # TA, Fake and HNY 1-2 mm smaller in the fixed test; reverted 13 Nov.)
     def score(sy):
         D = np.array([1.0, sy], np.float32); tot = []
         for src, dst in pairs.values():
@@ -266,7 +254,7 @@ def scanner_stretch(pairs):
 
 
 def pair_errors(H, links):
-    """Gemiddelde passingsfout (px) per paar onder de plaatsing H."""
+    """Mean fitting error (px) per pair under placement H."""
     out = {}
     for (i, j), (src, dst) in links.items():
         a = np.c_[dst, np.ones(len(dst))] @ H[i][:2].T
@@ -276,12 +264,10 @@ def pair_errors(H, links):
 
 
 def refine_placement(H, ref, pairs, D):
-    """De boom plaatst elk deel via één ander deel; bij vier kwartslag-delen
-    stapelen kleine fouten zich op tot een naad waar letters ~6 px verspringen
-    (Deena & Jim tekstvel: buren 0,6-1,2 px, het niet-gekoppelde paar 2,1 px).
-    Daarom alle overlappende paren tegelijk: per deel draaiing, schaal en
-    verschuiving (lineair, kleinste kwadraten), het referentiedeel staat vast.
-    Alleen overnemen als geen enkel paar slechter wordt dan het slechtste was."""
+    """The tree places every part through one other part; with four quarter parts small errors add up to a seam where
+    letters jump ~6 px (Deena & Jim lyric sheet: neighbours 0.6-1.2 px, the unlinked pair 2.1 px). So solve all
+    overlapping pairs at once: rotation, scale and shift per part (linear, least squares), the reference part is
+    fixed. Only accept it if no pair becomes worse than the worst was."""
     keys = sorted(k for k in H if k != ref)
     if not keys:
         return H
@@ -293,12 +279,12 @@ def refine_placement(H, ref, pairs, D):
             if M is not None and inl.sum() >= 15:
                 k = inl.ravel() > 0
                 links[(i, j)] = (q_src[k], q_dst[k])
-    # Een paar dat volgens de boom ver afwijkt, is eerder een valse koppeling
-    # (herhaald patroon) dan een echte overlap: niet laten meetrekken.
+    # A pair that deviates far according to the tree is more likely a false link (repeated pattern) than a real
+    # overlap: do not let it pull.
     first = pair_errors(H, links)
     links = {key: value for key, value in links.items() if first[key] <= REFINE_MAX_ERROR}
     if len(links) < len(keys) + 1:
-        return H                       # geen lus: de boom is al de enige oplossing
+        return H                       # no loop: the tree already is the only solution
     col = {k: 4 * n for n, k in enumerate(keys)}
     rows, rhs = [], []
     def terms(k, p, sign, row_x, row_y, fixed):
@@ -328,18 +314,17 @@ def refine_placement(H, ref, pairs, D):
 
 
 def place(n, feats):
-    """Paarsgewijs uitlijnen en via een opspannende boom (meeste inliers) plaatsen."""
+    """Align pairwise and place through a spanning tree (most inliers)."""
     pairs = {}
     for i in range(n):
         for j in range(n):
             if i != j:
-                pm = pair_matches(feats[i], feats[j])  # j op i
+                pm = pair_matches(feats[i], feats[j])  # j on i
                 if pm is not None:
                     pairs[(i, j)] = pm
     sy, r0, r1 = scanner_stretch(pairs)
-    # Feit, geen schatting: alleen corrigeren als de scans er aantoonbaar beter door passen.
-    # Zonder winst is de gevonden rek ruis (Fire-back: +0,40% en -0,23% op dezelfde scanner)
-    # en zou hij de hoes 1-2 mm hoger of lager maken.
+    # Fact, no estimate: only correct if the scans demonstrably fit better. Without a gain the stretch that was found
+    # is noise (Fire back: +0.40% and -0.23% on the same scanner) and would make the sleeve 1-2 mm higher or lower.
     if not (r1 <= STRETCH_GAIN * r0 and r0 - r1 >= 0.15):
         sy, r1 = 1.0, r0
     D = np.array([1.0, sy], np.float32)
@@ -361,7 +346,7 @@ def place(n, feats):
         i, j, _ = best
         H[j] = H[i] @ T[(i, j)]; frontier.append(j)
     H = refine_placement(H, ref, pairs, D)
-    Ds = np.diag([1.0, sy, 1.0])                       # eerst de scannerrek eruit
+    Ds = np.diag([1.0, sy, 1.0])                       # take out the scanner stretch first
     H = {k: v @ Ds for k, v in H.items()}
     if abs(sy - 1) >= 0.0005:
         print(f'scanner stretch corrected: y/x = {sy:.4f} (fit {r0:.2f} -> {r1:.2f} px)')
@@ -480,8 +465,8 @@ def seam_line_conflicts(grays, masks, ks, best, support, px_mm, locations=None, 
                              for col, row, direction in zip(x, y, horizontal_line)]
                     locations[k, other] = np.column_stack((x, y, horizontal_line, flat, broad))
                     if evidence is not None:
-                        # Sleeve Transparant: ook het stukje uit de andere scan bewaren. De lijn staat maar in één
-                        # scan (anders belicht of wazig, TA yellow 0004); volgt het resultaat de andere scan, dan klopt het.
+                        # Also keep the piece from the other scan. The line is in one scan only (other exposure or
+                        # blurred, TA yellow 0004); if the result follows the other scan, it is right.
                         other_source = np.where(only_left[y - box[0].start, x - box[1].start], b, a)
                         for store, chosen in (((k, other), reporting_source), (('other', k, other), other_source)):
                             patches = []
@@ -518,8 +503,8 @@ def faithful_source_patch(rendered, source, tolerance):
         contrast = float(observed.std())/max(float(template.std()), 1)
         correlation = float(np.mean((observed-observed.mean())*(template-template.mean())))
         correlation /= max(float(observed.std()*template.std()), 1e-6)
-        # Sleeve Transparant: de toegestane afwijking schaalt met het contrast van het drukwerk (TA yellow, met
-        # lichtcorrectie: overeenkomst .98, contrast .97-1.03, maar 6-8 niveaus korrel); minimaal de oude 4 niveaus.
+        # The allowed deviation scales with the contrast of the print (TA yellow, with light correction: match .98,
+        # contrast .97-1.03, but 6-8 levels of grain); at least the old 4 levels.
         return bool(correlation >= .97 and .9 <= contrast <= 1.1
                     and np.quantile(np.abs(residual), .9) <= max(4, .3 * float(template.std())))
     if agrees(sample):
@@ -571,9 +556,9 @@ def unresolved_seam_points(output, locations, transform, px_mm, diagnostics=None
         strength = line_crossings(gray, thickness, length, horizontal, tolerance)
         if strength.max() >= 13 or (flat and flat_patch(gray)):
             continue
-        # Sleeve Transparant: rasterdruk. Feit: met het raster weggepoetst (vervaging over 0,35 mm, groter dan een rasterpunt)
-        # is er op deze plek niets te zien: geen lijn, geen rand, alleen vlak drukwerk. Dan kan een naad daar niets breken.
-        # Alleen als ook de bronscans daar niets tonen: een vlakke plek in het resultaat kan ook een verloren lijn zijn.
+        # Halftone print. Fact: with the halftone smoothed away (blur over 0.35 mm, larger than a dot) nothing can be
+        # seen at this spot: no line, no edge, only flat print. Then a seam cannot break anything there. Only if the
+        # source scans show nothing there either: a flat spot in the result can also be a lost line.
         def plain(img_):
             sm_ = cv2.GaussianBlur(np.asarray(img_, np.float32), (0, 0), max(1., .35 * px_mm))
             c_ = sm_[thickness:-thickness, thickness:-thickness] if min(sm_.shape) > 2 * thickness + 4 else sm_
@@ -583,8 +568,9 @@ def unresolved_seam_points(output, locations, transform, px_mm, diagnostics=None
             src_ = [q for q in (src_ if isinstance(src_, (list, tuple)) else [src_]) if q is not None]
             if plain(gray) and src_ and all(plain(q) for q in src_):
                 continue
-            # Feit: met het raster weggepoetst (0,35 mm) toont het resultaat hetzelfde als een bronscan (foto, verloop):
-            # wat je ziet is wat er gescand is; alleen het rasterpatroon wisselt bij de naad (TGHT 2022: hoes, inserts)
+            # Fact: with the halftone smoothed away (0.35 mm) the result shows the same as a source scan (photo,
+            # gradient): what you see is what was scanned; only the dot pattern changes at the seam (TGHT 2022:
+            # sleeve, inserts)
             def soft(img_):
                 return cv2.GaussianBlur(np.asarray(img_, np.float32), (0, 0), max(1., .35 * px_mm))
             g_ = soft(gray)
@@ -633,11 +619,9 @@ def sample_analysis_patch(output, sx, sy, transform):
 
 
 def stitch_quality(img, masks, ks, best, height, width, scale, support=None, px_mm=None, locations=None, evidence=None):
-    """Eindcontrole van het samenvoegen, op rekenschaal. Telt plekken waar
-    (1) een naad door tekst loopt en de twee deelscans daar zichtbaar
-    verschoven liggen (hoes lag niet plat), en (2) de gebruikte deelscan in
-    tekst veel minder scherp is dan een andere deelscan van die plek.
-    scale: uitvoerpixels per rekenpixel, voor de gemelde verschuiving."""
+    """Final check of the stitching, at working scale. Counts spots where (1) a seam runs through text and the two
+    part scans are visibly shifted there (sleeve was not flat), and (2) the part scan used is much less sharp in
+    text than another part scan of that spot. scale: output pixels per working pixel, for the reported shift."""
     grays, sharp = [], []
     for k in ks:
         g = cv2.cvtColor(np.clip(img[k][0:height], 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -676,7 +660,7 @@ def stitch_quality(img, masks, ks, best, height, width, scale, support=None, px_
             (dx, dy), response = cv2.phaseCorrelate(grays[pair[0]][sl].copy(),
                                                    grays[pair[1]][sl].copy(), window)
             if response < QUALITY_RESPONSE or max(abs(dx), abs(dy)) > QUALITY_WINDOW / 6:
-                continue            # geen duidelijke match (weinig contrast) of uitslag tegen de vakrand: ruis
+                continue            # no clear match (little contrast) or a peak at the edge of the box: noise
             shift = float(np.hypot(dx, dy)) * scale
             if shift >= QUALITY_SHIFT:
                 report['seam_text_shift'] += 1
@@ -687,9 +671,9 @@ def stitch_quality(img, masks, ks, best, height, width, scale, support=None, px_
 
 
 def quality_messages(report):
-    """Meldingen voor de eindcontrole in de app (leeg = niets gevonden)."""
-    # Eén losse treffer is meestal structuur (goud vinyl, foto) en geen tekst.
-    # 'blurry_text' staat alleen in het logboek: die meting gaf nog vals alarm.
+    """Messages for the final check in the app (empty = nothing found)."""
+    # A single hit is usually structure (gold vinyl, photo) and not text. 'blurry_text' is only in the log: that
+    # measurement still gave false alarms.
     messages = []
     if report.get('seam_text_shift', 0) >= QUALITY_MIN_SPOTS:
         messages.append(f"At {report['seam_text_shift']} spots a seam runs through text with up to ~{report['seam_text_max_px']:.0f} px shift; "
@@ -698,9 +682,9 @@ def quality_messages(report):
 
 
 def seam_regions(img, masks, ks, height, width):
-    """Per plek één deelscan, met naden waar de scans het meest op elkaar lijken
-    (wit papier, tussen regels) in plaats van dwars door tekst. Graph cut op
-    ~SEAM_SIDE px. Geeft per pixel het scannummer (255 = geen keuze) of None."""
+    """One part scan per spot, with seams where the scans resemble each other most (white paper, between lines)
+    instead of right through text. Graph cut at ~SEAM_SIDE px. Returns the scan number per pixel (255 = no choice)
+    or None."""
     f = min(1.0, SEAM_SIDE / max(height, width))
     w, h = max(1, round(width * f)), max(1, round(height * f))
     try:
@@ -718,29 +702,29 @@ def seam_regions(img, masks, ks, height, width):
         choice[(m > 0) & (choice == 255)] = n
     choice = cv2.resize(choice, (width, height), interpolation=cv2.INTER_NEAREST)
     for n, k in enumerate(ks):
-        choice[(choice == n) & ~masks[k]] = 255              # nooit buiten de eigen scan
+        choice[(choice == n) & ~masks[k]] = 255              # never outside its own scan
     return choice
 
 
-TONE_FIELD_MM = 10.0   # zo glad is het toonveld per deelscan (mm); fijn genoeg voor het licht dat langs de glasrand afloopt
-TONE_FIELD_MAX = 0.12  # hooguit 12% lichter of donkerder
-TONE_EDGE_MM = 1.0     # zo ver van de rand van een deelscan telt hij niet mee (randschaduw van de scanner, ±0,5 mm)
+TONE_FIELD_MM = 10.0   # how smooth the tone field per part scan is (mm); fine enough for the light that falls off along the glass edge
+TONE_FIELD_MAX = 0.12  # at most 12% lighter or darker
+TONE_EDGE_MM = 1.0     # this far from the edge of a part scan it does not count (edge shadow of the scanner, about 0.5 mm)
 
 
-GLASS_NODES = (8, 11)  # vakken over het glas (breedte x hoogte, ±27 mm): fijn genoeg voor de afloop langs de rand
-GLASS_MAX = 0.15       # hooguit 15% correctie door het lichtpatroon
+GLASS_NODES = (8, 11)  # boxes over the glass (width x height, about 27 mm): fine enough for the falloff along the edge
+GLASS_MAX = 0.15       # at most 15% correction by the light pattern
 
 
-GLASS_FOR_RECORDS = os.environ.get('SLEEVE_GLASS_RECORDS') == '1'   # proef 14 nov: lichtpatroon ook op dekkend vinyl (doorschijnend: kleur schijnt door)
-SEAM_LEVEL = False   # uit: verschoof de toon langs de scanranden en daarmee de gevonden hoesrand (Queen-insert,
+GLASS_FOR_RECORDS = os.environ.get('SLEEVE_GLASS_RECORDS') == '1'   # trial 14 Nov: light pattern on opaque vinyl too (translucent: colour shines through)
+SEAM_LEVEL = False   # off: it shifted the tone along the scan edges and with it the sleeve edge that was found (Queen insert,
 if os.environ.get('SLEEVE_SEAM_LEVEL') == '1':
-    SEAM_LEVEL = True  # optie 'Level tone across the seams' (0.5.33): alleen voor de pixels, de randen komen uit een gewone run
-                     # Deena front 1-1,4 mm in de vaste toets, 13 nov); op de backs maakte het nauwelijks verschil
-GLASS_FILE = '.sleeve-glas.json'   # het gemeten lichtpatroon, bij de scans bewaard (zelfde scanner, zelfde sessie)
+    SEAM_LEVEL = True  # option 'Level tone across the seams' (0.5.33): only for the pixels, the edges come from a normal run
+                     # Deena front 1-1.4 mm in the fixed test, 13 Nov); on the backs it made hardly any difference
+GLASS_FILE = '.sleeve-glas.json'   # the measured light pattern, kept with the scans (same scanner, same session)
 
 
 def glass_apply(img, ks, H, Tsh, sizes, height, width, pattern, q=8):
-    """Het lichtpatroon van het glas (vakken over het glas, factor rond 1) uit elke deelscan halen."""
+    """Takes the light pattern of the glass (boxes over the glass, factor around 1) out of every part scan."""
     hs, ws = max(8, height // q), max(8, width // q)
     yy, xx = np.mgrid[0:hs, 0:ws].astype(np.float64)
     cx, cy = xx * q + q / 2, yy * q + q / 2
@@ -758,8 +742,8 @@ def glass_apply(img, ks, H, Tsh, sizes, height, width, pattern, q=8):
 
 
 def glass_load(path, sizes, ks):
-    """Een eerder (op een hoes) gemeten lichtpatroon, als het bij scans van dezelfde maat hoort (hetzelfde glas,
-    zelfde resolutie; de rekenschaal mag verschillen, die is een vaste factor)."""
+    """A light pattern measured before (on a sleeve), if it belongs to scans of the same size (the same glass, same
+    resolution; the working scale may differ, that is a fixed factor)."""
     import json
     try:
         data = json.load(open(path))
@@ -771,24 +755,23 @@ def glass_load(path, sizes, ks):
     for k in ks:
         w_, h_ = sizes[k]
         if abs(w_ / h_ - w0 / h0) > .01 * (w0 / h0):
-            return None                                    # andere verhouding: niet het hele glas, of een ander glas
+            return None                                    # other ratio: not the whole glass, or another glass
     return data
 
 
 def glass_fields(img, masks, ks, H, Tsh, sizes, height, width, px_mm, q=8, log=print, save=None):
-    """Feit: elke deelscan komt van hetzelfde glas met dezelfde lamp; het licht valt op elke plek van
-    het glas in elke scan even sterk (bij deze scanner is het rechterkwart ±3% donkerder, gemeten op
-    12 scans, 12 nov). En: een egaal stuk papier of achtergrond heeft overal dezelfde kleur. Dus: in
-    elke scan, per egale kleur, hoe licht is die op elke plek van het glas ten opzichte van zijn eigen
-    midden; het midden daarvan over alle scans is het lichtpatroon. Dat wordt uit elke scan gehaald, ook
-    waar maar één scan ligt (een hoek op de glasrand). Alleen als alle scans even groot zijn (het hele
-    glas) en er genoeg egaal vlak is; anders niets."""
+    """Fact: every part scan comes from the same glass with the same lamp; the light falls equally strong on each spot
+    of the glass in every scan (on this scanner the right quarter is about 3% darker, measured on 12 scans, 12
+    Nov). And: a plain piece of paper or background has the same colour everywhere. So: in every scan, per plain
+    colour, how light it is at each spot of the glass compared with its own centre; the middle of that over all
+    scans is the light pattern. It is taken out of every scan, also where only one scan lies (a corner at the glass
+    edge). Only if all scans are the same size (the whole glass) and there is enough plain area; otherwise nothing."""
     if len(ks) < 2 or not px_mm:
         return False
     dims = {sizes[k] for k in ks}
     ws0, hs0 = max(s_[0] for s_ in dims), max(s_[1] for s_ in dims)
     if any(abs(w_ - ws0) > .01 * ws0 or abs(h_ - hs0) > .01 * hs0 for w_, h_ in dims):
-        return False                                       # niet het hele glas gescand: plek op het glas onbekend
+        return False                                       # not the whole glass scanned: place on the glass unknown
     hs, ws = max(8, height // q), max(8, width // q)
     yy, xx = np.mgrid[0:hs, 0:ws].astype(np.float64)
     cx, cy = xx * q + q / 2, yy * q + q / 2
@@ -813,8 +796,8 @@ def glass_fields(img, masks, ks, H, Tsh, sizes, height, width, px_mm, q=8, log=p
         maps[k] = (u, v)
         if flat.sum() < 200:
             continue
-        # egale kleuren: de grootste groepen gelijke tint. Op tint (a, b) en grof op helderheid: het lichtverloop
-        # zelf (een paar procent) mag een kleur niet in tweeën splitsen, anders meet je het niet meer.
+        # plain colours: the largest groups of equal hue. On hue (a, b) and coarsely on brightness: the light falloff
+        # itself (a few percent) must not split a colour in two, otherwise it is no longer measured.
         key = np.round(lab[flat] / np.array([40.0, 6.0, 6.0], np.float32)).astype(np.int32)
         uniq, inv_, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
         fy, fx = np.nonzero(flat)
@@ -859,17 +842,16 @@ def glass_fields(img, masks, ks, H, Tsh, sizes, height, width, px_mm, q=8, log=p
                        'measured': datetime.datetime.now().isoformat(timespec='seconds')}, open(tmp, 'w'))
             os.replace(tmp, save)
         except OSError:
-            pass                                           # alleen-lezen map: dan niet bewaren
+            pass                                           # read-only folder: then do not keep it
     return True
 
 
 def tone_fields(img, masks, ks, height, width, px_mm, lighter, q=8):
-    """Feit: twee deelscans van hetzelfde stuk tonen dezelfde toon. Het lichtvlak per deelscan (gain_correct)
-    vangt een vaste zweem en een rechtlijnig verloop; wat overblijft (een hoes die niet overal even plat
-    ligt, het licht dat per stand anders valt) gaf een harde stap op de naad (Urban Solitude, backs).
-    Per deelscan een glad veld dat hem in de overlap gelijk maakt aan de andere, en dat buiten de overlap
-    geleidelijk uitdooft. Bij papier is de lichtste de maat (schaduw en een opgetilde hoes maken alleen
-    donkerder); bij een plaat het gemiddelde (glans maakt juist lichter)."""
+    """Fact: two part scans of the same piece show the same tone. The light field per part scan (gain_correct) catches
+    a fixed cast and a linear falloff; what remains (a sleeve that is not flat everywhere, light that falls
+    differently per orientation) gave a hard step at the seam (Urban Solitude, backs). Per part scan a smooth field
+    that makes it equal to the other in the overlap, and gradually fades out beyond it. For paper the lightest is
+    the measure (shadow and a lifted sleeve only make it darker); for a record the mean (gloss makes it lighter)."""
     if len(ks) < 2 or not px_mm:
         return
     hs, ws = max(8, height // q), max(8, width // q)
@@ -898,24 +880,24 @@ def tone_fields(img, masks, ks, height, width, px_mm, lighter, q=8):
         r = np.zeros((hs, ws), np.float32)
         r[w > 0] = np.clip(np.log(cons[w > 0] / np.maximum(L[k][w > 0], 1e-3)), -lim, lim)
         num = cv2.GaussianBlur(r * w, (0, 0), big); den = cv2.GaussianBlur(w, (0, 0), big)
-        field = num / np.maximum(den, .01 * float(den.max()))   # in en vlak bij de overlap de volle correctie; verder weg dooft hij uit
+        field = num / np.maximum(den, .01 * float(den.max()))   # full correction in and close to the overlap; it fades out further away
         full = cv2.resize(np.exp(np.clip(field, -lim, lim)).astype(np.float32), (width, height), interpolation=cv2.INTER_LINEAR)
-        if os.environ.get('STITCH_TONE'):np.save(os.environ['STITCH_TONE']+f'_{k}.npy',np.stack([L[k],np.where(M[k],1,0).astype(np.float32),cons.astype(np.float32),field.astype(np.float32),w]))   # hulpbestand
+        if os.environ.get('STITCH_TONE'):np.save(os.environ['STITCH_TONE']+f'_{k}.npy',np.stack([L[k],np.where(M[k],1,0).astype(np.float32),cons.astype(np.float32),field.astype(np.float32),w]))   # helper file
         old = img[k].gain
         base_field = old.field.astype(np.float32) if isinstance(old, FieldGain) else 1.0
         img[k].gain = FieldGain(old.plane if isinstance(old, FieldGain) else old, (full * base_field).astype(np.float16))
 
 
-LEVEL_MAX = 0.15       # seam leveling: hooguit 15% lichter of donkerder per plek
+LEVEL_MAX = 0.15       # seam leveling: at most 15% lighter or darker per spot
 
 
 def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
-    """Seam leveling (zoals 'naadloze tonen' in Photoshop). Feit: het beeld heeft op een naad geen sprong;
-    alleen de deelscans verschillen daar in licht. Per plek is er één deelscan gekozen (best). Gezocht:
-    één glad correctieveld C over het hele beeld, zodat (gekozen scan + C) op elke naad doorloopt zoals
-    de scans zelf daar verlopen, en binnen elk stuk zo vlak mogelijk is (het verloop binnen een scan blijft).
-    Daarna wordt elke deelscan op dat resultaat afgestemd, ook waar hij niet gekozen is (voor het mengen).
-    Alleen helderheid (één factor voor alle kanalen); kleur regelt het lichtvlak per scan al."""
+    """Seam leveling (like 'seamless tones' in Photoshop). Fact: the image has no jump at a seam; only the part scans
+    differ in light there. One part scan is chosen per spot (best). Wanted: one smooth correction field C over the
+    whole image, so that (chosen scan + C) continues over every seam as the scans themselves do there, and is as
+    flat as possible within each piece (the gradient within a scan stays). Then every part scan is matched to that
+    result, also where it was not chosen (for blending). Brightness only (one factor for all channels); the light
+    field per scan already takes care of colour."""
     if len(ks) < 2 or not px_mm:
         return False
     hs, ws = max(8, height // q), max(8, width // q)
@@ -935,7 +917,7 @@ def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
     Ls = np.stack(Ls); Ms = np.stack(Ms)
     R = cv2.resize(best.astype(np.uint8), (ws, hs), interpolation=cv2.INTER_NEAREST).astype(np.int64)
     R = np.clip(R, 0, len(ks) - 1)
-    V = np.take_along_axis(Ms, R[None], 0)[0]              # de gekozen scan is hier bruikbaar
+    V = np.take_along_axis(Ms, R[None], 0)[0]              # the chosen scan is usable here
     yy, xx = np.mgrid[0:hs, 0:ws]
     def edges(axis):
         if axis == 1:
@@ -945,8 +927,8 @@ def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
         i, j = R[p_], R[q_]
         both = V[p_] & V[q_]
         same = i == j
-        # naad: beide scans moeten op beide plekken bruikbaar zijn; het gewenste verschil in C is
-        # het verschil tussen de scans daar (gemiddeld over beide plekken)
+        # seam: both scans must be usable at both spots; the wanted difference in C is the difference between the
+        # scans there (averaged over both spots)
         ok_i = Ms[i, p_[0], p_[1]] & Ms[i, q_[0], q_[1]]; ok_j = Ms[j, p_[0], p_[1]] & Ms[j, q_[0], q_[1]]
         gq = .5 * ((Ls[i, q_[0], q_[1]] - Ls[j, q_[0], q_[1]]) + (Ls[i, p_[0], p_[1]] - Ls[j, p_[0], p_[1]]))
         w = np.where(same, 1.0, np.where(ok_i & ok_j, 1.0, 0.0)) * both
@@ -966,7 +948,7 @@ def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
     b = np.zeros((hs, ws))
     t = wh * gh; b[:, :-1] -= t; b[:, 1:] += t
     t = wv * gv; b[:-1, :] -= t; b[1:, :] += t
-    # geconjugeerde gradiënten (matrixvrij)
+    # conjugate gradients (matrix-free)
     C = np.zeros((hs, ws)); r_ = b - A(C); pv = r_.copy(); rs = float((r_ * r_).sum())
     for it in range(1500):
         Ap = A(pv); alpha = rs / max(float((pv * Ap).sum()), 1e-30)
@@ -974,9 +956,9 @@ def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
         if rs_new < 1e-10 * max(float((b * b).sum()), 1e-30):
             break
         pv = r_ + (rs_new / rs) * pv; rs = rs_new
-    C -= np.median(C[V])                                    # gemiddeld niets lichter of donkerder
+    C -= np.median(C[V])                                    # on average no lighter or darker
     lim = np.log1p(LEVEL_MAX)
-    T = np.take_along_axis(Ls, R[None], 0)[0] + C           # doel: gekozen scan + correctie
+    T = np.take_along_axis(Ls, R[None], 0)[0] + C           # target: chosen scan + correction
     log(f'seam leveling: {nseam} seam steps, {it + 1} iterations, correction {100 * (np.exp(np.percentile(C[V], 2)) - 1):+.1f}% to {100 * (np.exp(np.percentile(C[V], 98)) - 1):+.1f}%')
     big = max(1.0, 3.0 * px_mm / q)
     for n, k in enumerate(ks):
@@ -985,7 +967,7 @@ def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
         wgt = m.astype(np.float32)
         num = cv2.GaussianBlur(d * wgt, (0, 0), big); den = cv2.GaussianBlur(wgt, (0, 0), big)
         dk = np.where(den > 1e-3, num / np.maximum(den, 1e-6), 0.0)
-        # buiten wat deze scan met het doel deelt: de correctie van de dichtstbijzijnde gedeelde plek, uitdovend
+        # outside what this scan shares with the target: the correction of the nearest shared spot, fading out
         gain = np.exp(np.clip(dk, -lim, lim)).astype(np.float32)
         full = cv2.resize(gain, (width, height), interpolation=cv2.INTER_LINEAR)
         old = img[k].gain
@@ -995,28 +977,28 @@ def seam_level(img, masks, ks, best, height, width, px_mm, q=8, log=print):
 
 
 
-LOCAL_ALIGN = os.environ.get('SLEEVE_LOCAL_ALIGN', '1') == '1'   # 0.5.45: deelscans plaatselijk op elkaar laten vallen
-LOCAL_MIN_MM = 0.15     # kleinere verschillen laten we zoals ze zijn
-LOCAL_MAX_MM = 2.0      # meer is geen buiging van het papier maar een fout in de meting
+LOCAL_ALIGN = os.environ.get('SLEEVE_LOCAL_ALIGN', '1') == '1'   # 0.5.45: make part scans coincide locally
+LOCAL_MIN_MM = 0.15     # smaller differences stay as they are
+LOCAL_MAX_MM = 2.0      # more is not bending of the paper but an error in the measurement
 
 
-LOCAL_Q = 2             # velden op 1/2 schaal van het canvas
+LOCAL_Q = 2             # fields at 1/2 scale of the canvas
 
 
 def local_fields(warped, frames, order, px_mm, q=LOCAL_Q, log=print):
-    """Plaatselijke verschuiving per deelscan (canvas, 1/q schaal, in canvaspixels). De deelscans liggen als geheel op
-    elkaar (schuiven + draaien op de print in het midden). Een hoes ligt niet in elke scan even plat: aan de rand kan
-    dezelfde rand van het papier in twee scans tienden van millimeters verschillen (Queen 2021 back: 0,7 mm; waar de
-    scans wisselen, een trapje in de rand). Feit: in de overlap tonen beide scans hetzelfde papier; waar iets te zien
-    is (print, de rand) meet de optische stroom hoeveel de ene ten opzichte van de andere ligt. Elke scan schuift naar
-    het gemiddelde van de scans op die plek: bij twee scans de helft, bij drie of vier een derde of een kwart van elk
-    paarverschil (15 nov: altijd de helft schoof bij 3-4 scans 1,5-2 keer te ver; fake back: 0,07-0,34 mm over, nu
-    0,01-0,02 mm). Waar niets te meten is of het verschil klein is, blijft alles zoals het was."""
+    """Local shift per part scan (canvas, 1/q scale, in canvas pixels). The part scans lie on each other as a whole
+    (shift + rotate on the print in the middle). A sleeve is not equally flat in every scan: at the edge the same
+    paper edge can differ tenths of millimetres in two scans (Queen 2021 back: 0.7 mm; where the scans change, a
+    small step in the edge). Fact: in the overlap both scans show the same paper; where something can be seen
+    (print, the edge) optical flow measures how far one lies from the other. Every scan moves to the mean of the
+    scans at that spot: half with two scans, a third or a quarter of each pair difference with three or four (15
+    Nov: always half moved 1.5-2 times too far with 3-4 scans; fake back: 0.07-0.34 mm left, now 0.01-0.02 mm).
+    Where nothing can be measured or the difference is small, everything stays as it was."""
     if len(order) < 2 or not px_mm:
         return {}
     Hc, Wc = frames[order[0]].shape[:2]
     sw, sh = max(1, Wc // q), max(1, Hc // q)
-    pm = px_mm / q                                          # pixels per mm op deze schaal
+    pm = px_mm / q                                          # pixels per mm at this scale
     er = np.ones((max(3, int(1.0 * pm)) | 1,) * 2, np.uint8)
     g, m = {}, {}
     for k in order:
@@ -1042,10 +1024,10 @@ def local_fields(warped, frames, order, px_mm, q=LOCAL_Q, log=print):
             gx = cv2.Sobel(ga, cv2.CV_32F, 1, 0, ksize=3); gy = cv2.Sobel(ga, cv2.CV_32F, 0, 1, ksize=3)
             grad = cv2.GaussianBlur(np.hypot(gx, gy), (0, 0), 1.5)
             mag = np.hypot(F[..., 0], F[..., 1])
-            # betrouwbaar: waar iets te zien is en de stroom de twee scans ook echt op elkaar legt (na verschuiven klein verschil)
-            # Optical flow may confuse lighting with shape when one scan
-            # casts a shadow along an opening. Require both sources to show
-            # an edge with the same direction and light-to-dark orientation.
+            # reliable: where something can be seen and the flow really places the two scans on each other (small
+            # difference after shifting). Optical flow may confuse lighting with shape when one scan casts a shadow
+            # along an opening. Require both sources to show an edge with the same direction and light-to-dark
+            # orientation.
             bx = cv2.Sobel(gbw, cv2.CV_32F, 1, 0, ksize=3)
             by = cv2.Sobel(gbw, cv2.CV_32F, 0, 1, ksize=3)
             common_strength = cv2.GaussianBlur(np.hypot(bx, by), (0, 0), 1.5)
@@ -1067,7 +1049,7 @@ def local_fields(warped, frames, order, px_mm, q=LOCAL_Q, log=print):
             log(f'NOTE: scans {a_ + 1} and {b_ + 1} laid on each other locally (up to {float(np.hypot(Fs[..., 0], Fs[..., 1]).max()) / pm:.2f} mm)')
     if not used:
         return {}
-    # gemiddelde over de scans op elke plek: som van de paarverschillen / aantal scans (zacht, zoals Fs)
+    # mean over the scans at each spot: sum of the pair differences / number of scans (soft, like Fs)
     ns = sum(cv2.GaussianBlur(m[k].astype(np.float32), (0, 0), sig) for k in order)
     share = (2.0 / np.maximum(2.0, ns))[..., None]
     for k in order:
@@ -1077,38 +1059,39 @@ def local_fields(warped, frames, order, px_mm, q=LOCAL_Q, log=print):
         d = acc[k]
         if float(np.abs(d).max()) < .5 * LOCAL_MIN_MM * pm:
             continue
-        out[k] = (d * q).astype(np.float32)                 # in canvaspixels
+        out[k] = (d * q).astype(np.float32)                 # in canvas pixels
     return out
 
 
 def apply_field(arr, d, q, interp):
-    """arr (canvas) opnieuw bemonsteren: nieuw(x) = oud(x + d(x)); d op 1/q schaal in canvaspixels."""
+    """Resamples arr (canvas): new(x) = old(x + d(x)); d at 1/q scale in canvas pixels."""
     H_, W_ = arr.shape[:2]
     D = cv2.resize(d, (W_, H_), interpolation=cv2.INTER_LINEAR)
     yy, xx = np.mgrid[0:H_, 0:W_].astype(np.float32)
     return cv2.remap(arr, (xx + D[..., 0]).astype(np.float32), (yy + D[..., 1]).astype(np.float32), interp, borderMode=cv2.BORDER_CONSTANT)
 
 
-TONE_INSET_MM = 2.5     # de grove toon wordt alleen gemeten op het onderdeel zelf, zo ver binnen de gevonden rand
-                        # (= de schaduwmaat van scan_feiten.trim_edge_lines; ±1 sigma van TONE_SIGMA)
+TONE_INSET_MM = 2.5     # the coarse tone is only measured on the part itself, this far inside the edge that was found
+                        # (= the shadow size of scan_feiten.trim_edge_lines; about 1 sigma of TONE_SIGMA)
 
 
 def tone_support(out, ox, oy, meta, part, fmt, px_mm, height, width, workbase):
-    """Feit: wat buiten de gevonden rand ligt haalt het eindresultaat nooit; de grove toon wordt daarom alleen op het
-    onderdeel zelf gemeten. Deksel, achtergrond en randschaduw verschillen per scan en lieten per scan een andere waas of
-    een trapje in de rand van het onderdeel komen (hoes, insert, plaat, cd).
-    De rand wordt gezocht met scan_feiten op de gewone menging (zelfde code en regels als de route erna); `out` is die
-    menging op de rekenschaal, bijgesneden op wat gescand is (ox, oy = de bijsnijding op het canvas).
-    Uitkomst (canvasschaal, één kaart): 0 buiten de gevonden rand, 0,5 op het onderdeel binnen TONE_INSET_MM van de rand,
-    1 op het onderdeel vanaf TONE_INSET_MM. Buiten de rand blijft de toon precies zoals voorheen: dat haalt het eindresultaat
-    nooit, maar de randzoeker in de route kijkt wel naar dat beeld (GF voorkant: een paar grijswaarden anders in de schaduw
-    buiten de rand verschoof een zwakke rand 2,2 mm). None als er geen rand gevonden is."""
+    """Fact: what lies outside the edge that was found never reaches the final result; so the coarse tone is only
+    measured on the part itself. Lid, background and edge shadow differ per scan and gave a different haze per scan
+    or a small step in the edge of the part (sleeve, insert, record, CD). The edge is searched with scan_feiten on
+    the normal blend (same code and rules as the route after it); `out` is that blend at working scale, cropped to
+    what was scanned (ox, oy = the crop on the canvas).
+    
+    Result (canvas scale, one map): 0 outside the edge, 0.5 on the part within TONE_INSET_MM of the edge, 1 on the
+    part from TONE_INSET_MM. Outside the edge the tone stays exactly as before: it never reaches the final result,
+    but the edge finder in the route does look at that image (GF front: a few grey levels of difference in the
+    shadow outside the edge moved a weak edge 2.2 mm). None if no edge was found."""
     import json, shutil, subprocess, tempfile
     here = os.path.dirname(os.path.abspath(__file__))
     d = tempfile.mkdtemp(prefix='toon_', dir=os.path.dirname(os.path.abspath(workbase)) or '.')
     try:
         img = os.path.join(d, 'mix.png'); crop = os.path.join(d, 'crop.png')
-        # de rand zoeken op de helft van de rekenschaal: 4x minder pixels, en de rand wordt toch 2,5 mm binnen gebruikt
+        # search the edge at half the working scale: 4x fewer pixels, and the edge is used 2.5 mm inwards anyway
         half = cv2.resize(out, (max(1, out.shape[1] // 2), max(1, out.shape[0] // 2)), interpolation=cv2.INTER_AREA)
         qx, qy = out.shape[1] / half.shape[1], out.shape[0] / half.shape[0]
         meta = dict(meta, dpi=meta['dpi'] / 2, scans=[dict(sc, corners=[[x / qx, y / qy] for x, y in sc['corners']]) for sc in meta['scans']])
@@ -1127,10 +1110,10 @@ def tone_support(out, ox, oy, meta, part, fmt, px_mm, height, width, workbase):
     x_h, x_w = out.shape[:2]
     O = np.zeros((height, width), np.uint8)
     if F.get('cut_circle_px'):
-        cx, cy, r = F['cut_circle_px']; cx = cx * qx + ox; cy = cy * qy + oy; r *= (qx + qy) / 2     # terug naar de rekenschaal
+        cx, cy, r = F['cut_circle_px']; cx = cx * qx + ox; cy = cy * qy + oy; r *= (qx + qy) / 2     # back to the working scale
         cv2.circle(O, (int(round(cx)), int(round(cy))), int(round(r)), 1, -1)
         ho = F.get('hole_offset_mm') or [0, 0]
-        hr = (F.get('hole_diameter_mm') or 7.24) / 2 + 0.9          # het middengat hoort niet bij het onderdeel
+        hr = (F.get('hole_diameter_mm') or 7.24) / 2 + 0.9          # the centre hole does not belong to the part
         cv2.circle(O, (int(round(cx + ho[0] * px_mm)), int(round(cy + ho[1] * px_mm))), int(round(hr * px_mm)), 0, -1)
     elif F.get('precise_mm') and 'angle' in F:
         L, T, Wd, Hd = [v * px_mm for v in F['precise_mm']]
@@ -1148,24 +1131,26 @@ def tone_support(out, ox, oy, meta, part, fmt, px_mm, height, width, workbase):
 
 
 def tone_blur(x, m, sup, sigma, blur):
-    """Grove toon van x (gewicht m). Met sup (steunkaart 0..1): alleen gemeten waar sup telt; waar er te weinig steun in
-    de buurt is (de scan ziet daar bijna niets van het onderdeel) terugval op alles wat de scan laat zien."""
+    """Coarse tone of x (weight m). With sup (support map 0..1): only measured where sup counts; where there is too
+    little support nearby (the scan sees almost nothing of the part there) it falls back to everything the scan
+    shows."""
     def plain():
         return blur(x * m[..., None], sigma) / np.maximum(blur(m, sigma), 1e-6)[..., None]
     if sup is None:
         return plain()
-    inside = np.minimum(2 * sup, 1)                                         # kaart: 0 buiten, 0,5 binnen de inset, 1 daarbinnen
+    inside = np.minimum(2 * sup, 1)                                         # map: 0 outside, 0.5 within the inset, 1 inside it
     ak = m * np.maximum(2 * sup - 1, 0); sa = blur(ak, sigma)
-    t = np.minimum(np.maximum((sa - .02) * 12.5, 0), 1) * inside            # buiten de rand: de gewone toon, zoals voorheen
+    t = np.minimum(np.maximum((sa - .02) * 12.5, 0), 1) * inside            # outside the edge: the normal tone, as before
     rob = blur(x * ak[..., None], sigma) / np.maximum(sa, 1e-6)[..., None]
-    if not ((t < 1) & (m > 0)).any():           # overal genoeg steun (het midden van het onderdeel): de gewone toon is niet nodig
+    if not ((t < 1) & (m > 0)).any():           # enough support everywhere (the middle of the part): the normal tone is not needed
         return rob
     t = t[..., None]
     return plain() * (1 - t) + rob * t
 
 
 def scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi, small=False):
-    """Waar elke scan in het (bijgesneden) uitvoerbeeld ligt: de .scans.json naast het resultaat (small: de kleine schaal)."""
+    """Where every scan lies in the (cropped) output image: the .scans.json next to the result (small: the small
+    scale)."""
     klein = a.klein or small
     outlines = []
     for k in order:
@@ -1177,18 +1162,15 @@ def scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi, small=False):
 
 
 def feather_weight(mask):
-    """Gewicht dat vanaf de rand van het geldige deel zacht oploopt."""
+    """Weight that rises softly from the edge of the valid part."""
     d = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
     return (np.minimum(d, FEATHER) / FEATHER) ** 2 + (mask * 1e-4)
 
 
 def gain_correct(im, mask, comp, cmask, step=16, allocator=None, release=None, fit_only=False):
-    """Pas im aan zodat het in de overlap gelijk is aan comp.
-
-    Per kanaal een vlak a + b*x + c*y in log(comp/im), robuust geschat op
-    rustige (geen randen), niet-overbelichte pixels. Een vlak kan nooit vlekken
-    of blokken maken; het vangt een vaste kleurzweem plus het lichtverloop.
-    """
+    """Adjusts im so that it equals comp in the overlap. Per channel a plane a + b*x + c*y in log(comp/im), robustly
+    estimated on quiet (no edges), not overexposed pixels. A plane can never make spots or blocks; it catches a
+    fixed colour cast plus the light falloff."""
     h, w = mask.shape
     sm = lambda x: cv2.resize(x, (w // step, h // step), interpolation=cv2.INTER_AREA)
     ov = ((mask & cmask) & (cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5) > EDGE)
@@ -1206,20 +1188,19 @@ def gain_correct(im, mask, comp, cmask, step=16, allocator=None, release=None, f
     grad = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
     ok = ovs & (A.min(axis=2) > 8) & (A.max(axis=2) < 247) & (B.min(axis=2) > 8) & (B.max(axis=2) < 247)
     if ok.sum() > 200:
-        ok &= grad < np.percentile(grad[ok], 60)       # alleen egale stukken (geen naadfouten)
+        ok &= grad < np.percentile(grad[ok], 60)       # only plain pieces (no seam errors)
     if ok.sum() < 100:
         return None if fit_only else (im, None)
     yy, xx = np.nonzero(ok)
     X = np.stack([np.ones_like(xx), xx / (w / step), yy / (h / step)], 1).astype(np.float64)
     fx=np.arange(w,dtype=np.float32)[None,:]
-    # Eén gedeeld lichtverloop voor alle kanalen, per kanaal alleen een vaste
-    # zweem. Het vlak wordt in de (smalle) overlap gemeten maar over de hele
-    # scan doorgetrokken: losse hellingen per kanaal gaven daar rode/grijze
-    # gloed op wit papier. De helling is begrensd, gemeten rond de overlap.
+    # One shared light falloff for all channels, per channel only a fixed cast. The plane is measured in the (narrow)
+    # overlap but extended over the whole scan: separate slopes per channel gave a red/grey glow on white paper. The
+    # slope is limited, measured around the overlap.
     r = np.log(B[ok] / A[ok])
     lum = r.mean(axis=1)
     sel = np.ones(len(lum), bool)
-    for _ in range(3):                                  # uitschieters eruit
+    for _ in range(3):                                  # remove outliers
         coef, *_ = np.linalg.lstsq(X[sel], lum[sel], rcond=None)
         res = lum - X @ coef
         sel = np.abs(res) < max(2.5 * np.std(res[sel]), 0.01)
@@ -1245,8 +1226,8 @@ def gain_correct(im, mask, comp, cmask, step=16, allocator=None, release=None, f
 
 
 def edge_maps(warped, frames, order, size, sc=0.2):
-    """Randen per scan (binnen het eigen scanvak, dus geen scanranden), het
-    sterkste per plek; plus een gemiddeld grijsbeeld. Op verkleinde schaal."""
+    """Edges per scan (inside its own scan box, so no scan edges), the strongest per spot; plus a mean grey image. At
+    reduced scale."""
     w, h = int(size[0] * sc), int(size[1] * sc)
     Gx = np.zeros((h, w), np.float32); Gy = np.zeros((h, w), np.float32)
     acc = np.zeros((h, w), np.float32); cnt = np.zeros((h, w), np.float32)
@@ -1258,21 +1239,21 @@ def edge_maps(warped, frames, order, size, sc=0.2):
         Gy = np.maximum(Gy, np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1)) * f)
         acc += g * f; cnt += f
     lim = max(np.percentile(Gx, 99.5), np.percentile(Gy, 99.5))
-    Gx = np.minimum(Gx, lim); Gy = np.minimum(Gy, lim)   # tekst niet laten domineren
+    Gx = np.minimum(Gx, lim); Gy = np.minimum(Gy, lim)   # do not let text dominate
     return Gx, Gy, acc / np.maximum(cnt, 1), cnt > 0
 
 
 def ring_support(G, pts):
-    """Gemiddelde randsterkte langs een omtrek (punten op verkleinde schaal)."""
+    """Mean edge strength along an outline (points at reduced scale)."""
     h, w = G.shape
     x = np.clip(np.round(pts[:, 0]).astype(int), 0, w - 1); y = np.clip(np.round(pts[:, 1]).astype(int), 0, h - 1)
-    # beste waarde in een kleine omgeving (de rand ligt niet op de pixel precies)
+    # best value in a small neighbourhood (the edge is not exact to the pixel)
     Gm = cv2.dilate(G, np.ones((5, 5), np.uint8))
     return float(Gm[y, x].mean())
 
 
 def find_circle(gray, cover, G, sc=0.2):
-    """De plaat: de grootste duidelijke cirkel. Geeft (cx, cy, r) op verkleinde schaal of None."""
+    """The record: the largest clear circle. Returns (cx, cy, r) at reduced scale or None."""
     h, w = gray.shape
     g8 = np.clip(gray, 0, 255).astype(np.uint8)
     cs = cv2.HoughCircles(g8, cv2.HOUGH_GRADIENT, dp=2, minDist=min(w, h), param1=60, param2=40,
@@ -1290,9 +1271,8 @@ def find_circle(gray, cover, G, sc=0.2):
 
 
 def centre_hole(gray, cover, circle):
-    """Asgat midden in de cirkel: daar zie je het deksel doorheen. Het label
-    eromheen wijkt duidelijk af van het deksel. Een hoes met een rond motief
-    heeft dat niet. Alleen bruikbaar als het label van kleur verschilt."""
+    """Spindle hole in the centre of the circle: there you see the lid through it. The label around it clearly differs
+    from the lid. A sleeve with a round motif does not have that. Only usable if the label has another colour."""
     cx, cy, r = circle
     h, w = gray.shape
     yy, xx = np.mgrid[0:h, 0:w]; d = np.hypot(xx - cx, yy - cy)
@@ -1313,8 +1293,8 @@ def centre_hole(gray, cover, circle):
 
 
 def text_ink(Gx, Gy, gradient):
-    """Drukwerk: randen in beide richtingen dicht bij elkaar (letters, beeld).
-    Een rechte lijn (hoesrand, deksel, scannerstreep) heeft er maar één."""
+    """Print: edges in both directions close together (letters, picture). A straight line (sleeve edge, lid, scanner
+    stripe) has only one."""
     t = INK_EDGE * np.percentile(gradient, 99.5)
     k = (INK_WINDOW, INK_WINDOW)
     fx = cv2.boxFilter((np.abs(Gx) > t / 2).astype(np.float32), -1, k)
@@ -1323,8 +1303,8 @@ def text_ink(Gx, Gy, gradient):
 
 
 def edge_box(Gx, Gy, ink, angle, c, ratio=1.0):
-    """Kader op de eerste duidelijke rand buiten de tekst, per zijde (gedraaid
-    over 'angle'). Geeft een kandidaat zoals find_square die kent, of None."""
+    """Box on the first clear edge outside the text, per side (rotated over 'angle'). Returns a candidate in the form
+    find_square uses, or None."""
     h, w = Gx.shape
     R = cv2.getRotationMatrix2D(c, angle, 1.0)
     rotated = cv2.warpAffine(ink, R, (w, h))
@@ -1333,11 +1313,11 @@ def edge_box(Gx, Gy, ink, angle, c, ratio=1.0):
     for P, span in ((Py, ink_span(rotated.sum(axis=1))), (Px, ink_span(rotated.sum(axis=0)))):
         if span is None:
             return None
-        m = max(2, int(INK_MARGIN * (span[1] - span[0])))      # buitenste tekstregel is geen papierrand
+        m = max(2, int(INK_MARGIN * (span[1] - span[0])))      # the outermost text line is not a paper edge
         before, after = P[:max(0, span[0] - m)], P[span[1] + m:]
         if len(before) < 3 or len(after) < 3:
             return None
-        # eerst naar buiten lopend: de papierrand ligt vóór de rand van het scanbereik
+        # going outwards first: the paper edge comes before the edge of the scan area
         lo = next((i for i in range(len(before) - 1, -1, -1) if before[i] >= .5 * before.max()), None)
         hi = next((i for i in range(len(after)) if after[i] >= .5 * after.max()), None)
         if lo is None or hi is None:
@@ -1347,8 +1327,8 @@ def edge_box(Gx, Gy, ink, angle, c, ratio=1.0):
     Sx, Sy = x1 - x0, y1 - y0
     if min(Sx, Sy) <= 0 or abs(max(Sx, Sy) / min(Sx, Sy) - ratio) > .10 * ratio:
         return None
-    # Een hoes is vierkant (binnenkant: 2 x 1): de te korte zijde aanvullen, aan de
-    # kant waar op die afstand de duidelijkste rand ligt (Hotel New York: 3716 x 3516).
+    # A sleeve is square (inside: 2 x 1): extend the side that is too short, on the side with the clearest edge at
+    # that distance (Hotel New York: 3716 x 3516).
     short = max(min(Sx, Sy), max(Sx, Sy) / ratio); size_y, size_x = (ratio * short, short) if Sy > Sx else (short, ratio * short)
     def square_up(lo, hi, P, S):
         S = int(round(S))
@@ -1364,11 +1344,9 @@ def edge_box(Gx, Gy, ink, angle, c, ratio=1.0):
 
 
 def known_box(Gx, Gy, ink, angle, c, ratio, S):
-    """Kader van de bekende maat (S px op verkleinde schaal) rond de tekst,
-    gedraaid over 'angle'. Binnen de ruimte die de tekst laat, de plek waar de
-    randen het sterkst zijn (is de papierrand aan één kant wel te zien, dan
-    sluit het kader daarop aan). None als de tekst er niet in past of het kader
-    buiten het canvas valt."""
+    """Box of the known size (S px at reduced scale) around the text, rotated over 'angle'. Within the room the text
+    leaves, the place where the edges are strongest (if the paper edge is visible on one side, the box joins it).
+    None if the text does not fit in it or the box falls outside the canvas."""
     h, w = ink.shape
     R = cv2.getRotationMatrix2D(c, angle, 1.0)
     rotated = cv2.warpAffine(ink, R, (w, h))
@@ -1381,7 +1359,7 @@ def known_box(Gx, Gy, ink, angle, c, ratio, S):
     if bx - ax > Sx or by - ay > Sy or Sx > w or Sy > h:
         return None
     def place(a, b, S, P, n):
-        m = max(2, int(INK_MARGIN * S))                  # buitenste tekstregel is geen papierrand
+        m = max(2, int(INK_MARGIN * S))                  # the outermost text line is not a paper edge
         lo, hi = max(0, b + m - S), min(a - m, n - 1 - S)
         if lo > hi:
             return min(max(int(round((a + b - S) / 2)), 0), n - S)
@@ -1390,7 +1368,7 @@ def known_box(Gx, Gy, ink, angle, c, ratio, S):
 
 
 def ink_span(profile):
-    """Van waar tot waar ligt de tekst langs één as (0,5-99,5% van de inkt)."""
+    """From where to where the text runs along one axis (0.5-99.5% of the ink)."""
     total = float(profile.sum())
     if total <= 0:
         return None
@@ -1399,15 +1377,14 @@ def ink_span(profile):
 
 
 def find_square(Gx, Gy, size, sc=0.2, ratio=1.0, px_mm=None):
-    """Het vierkant (hoes) dat het best op de randen past. Voor elke kleine
-    draaiing: profiel van horizontale en verticale randen, en het paar randen
-    op afstand S (x en y bijna gelijk) met de meeste steun. ratio=2: een
-    uitgeklapte binnenkant (twee panelen naast elkaar), lange zijde = 2 x korte.
-    Geeft (masker op canvas, hoek, kader na draaien, steun) of None."""
+    """The square (sleeve) that fits the edges best. For every small rotation: profile of horizontal and vertical
+    edges, and the pair of edges at distance S (x and y almost equal) with most support. ratio=2: an opened inside
+    (two panels side by side), long side = 2 x short. Returns (mask on canvas, angle, box after rotation, support)
+    or None."""
     h, w = Gx.shape
     c = (w / 2, h / 2)
     Smin, Smax = int(0.55 * min(w, h)), min(w, h) - 2
-    long_y = h >= w                                   # alleen van belang bij ratio > 1
+    long_y = h >= w                                   # only matters for ratio > 1
     gradient = np.hypot(Gx, Gy)
     ink = text_ink(Gx, Gy, gradient)
     def search():
@@ -1421,7 +1398,7 @@ def find_square(Gx, Gy, size, sc=0.2, ratio=1.0, px_mm=None):
             R = cv2.getRotationMatrix2D(c, ang, 1.0)
             Py = cv2.warpAffine(Gy, R, (w, h)).sum(axis=1); Px = cv2.warpAffine(Gx, R, (w, h)).sum(axis=0)
             by_, ay = pairs(Py); bx_, ax = pairs(Px)
-            # korte zijde S op de ene as, de andere as rond ratio x S
+            # short side S on one axis, the other axis around ratio x S
             short, other = (bx_, by_) if ratio > 1 and long_y else (by_, bx_)
             for S in range(Smin, Smax + 1):
                 if short[S] < 0:
@@ -1441,7 +1418,7 @@ def find_square(Gx, Gy, size, sc=0.2, ratio=1.0, px_mm=None):
                     best = candidate
         return best
     def outside(candidate):
-        """Deel van de tekst (sterke randen) dat buiten het kader valt."""
+        """Part of the text (strong edges) that falls outside the box."""
         _, ang, x0, y0, Sx, Sy = candidate
         rotated = cv2.warpAffine(ink, cv2.getRotationMatrix2D(c, ang, 1.0), (w, h))
         m = max(2, int(.01 * max(Sx, Sy)))
@@ -1481,32 +1458,30 @@ def find_square(Gx, Gy, size, sc=0.2, ratio=1.0, px_mm=None):
         if discrepancy>.025:best=candidate;closed_choice=True
     judged = best
     if ink.sum() >= INK_MIN_AREA * w * h and outside(best) > INK_OUTSIDE:
-        # Wit vel op het witte deksel, of een gedrukte balk/lijn: de papierrand is
-        # zwak en een kader binnen de hoes scoort hoger (Deena & Jim tekstvel: 27%
-        # van de tekst erbuiten; Hotel New York-voorkant: de ANOUK-balk). Neem dan
-        # per zijde de eerste duidelijke rand buiten de tekst.
+        # White sheet on the white lid, or a printed bar/line: the paper edge is weak and a box inside the sleeve
+        # scores higher (Deena & Jim lyric sheet: 27% of the text outside; Hotel New York front: the ANOUK bar). Then
+        # take the first clear edge outside the text per side.
         wider = edge_box(Gx, Gy, ink, best[1], c, ratio)
         if wider is not None and outside(wider) <= INK_OUTSIDE:
             print(f'cover: frame left out {outside(best):.0%} of the text; chose a wider frame on the paper edge', flush=True)
-            # De steun (hoes of plaat?) blijft die van het sterke vierkant: een zwakke
-            # papierrand mag een tekstvel niet tot plaat maken (Deena & Jim).
+            # The support (sleeve or record?) stays that of the strong square: a weak paper edge must not turn a lyric
+            # sheet into a record (Deena & Jim).
             judged = best; best = wider; closed_choice = False
         elif px_mm:
             known = known_box(Gx, Gy, ink, best[1], c, ratio, LP_MM * px_mm * sc)
             if known is not None and outside(known) <= INK_OUTSIDE:
-                # Wit vel op het witte deksel en geen papierrand te zien (Queen for a Day,
-                # tekstvel kant A: kader op de scanrand sneed 26% van de tekst weg).
-                # Dan de bekende maat (12") rond de tekst.
+                # White sheet on the white lid and no paper edge visible (Queen for a Day, lyric sheet side A: a box
+                # on the scan edge cut off 26% of the text). Then the known size (12") around the text.
                 print(f'cover: frame left out {outside(best):.0%} of the text and no paper edge found; used the known 12" size around the text', flush=True)
                 judged = best; best = known; closed_choice = False
     _, ang, x0, y0, Sx, Sy = best
-    # vierkant terug naar het canvas (volle resolutie)
+    # square back to the canvas (full resolution)
     R = cv2.getRotationMatrix2D(c, ang, 1.0); Ri = cv2.invertAffineTransform(R)
     cor = np.float32([[x0, y0], [x0 + Sx, y0], [x0 + Sx, y0 + Sy], [x0, y0 + Sy]])
     cor = (cor @ Ri[:, :2].T + Ri[:, 2]) / sc
     m = np.zeros((size[1], size[0]), np.uint8)
     cv2.fillPoly(m, [np.round(cor).astype(np.int32)], 1)
-    m = cv2.erode(m, np.ones((9, 9), np.uint8))           # schaduwrandje van de hoes eraf
+    m = cv2.erode(m, np.ones((9, 9), np.uint8))           # remove the shadow rim of the sleeve
     inset = max(5, int((.010 if closed_choice else .006) * max(Sx,Sy) / sc))
     box = (int(x0 / sc) + inset, int(y0 / sc) + inset, int(Sx / sc) - 2*inset, int(Sy / sc) - 2*inset)
     G = np.hypot(Gx, Gy)
@@ -1518,15 +1493,14 @@ def find_square(Gx, Gy, size, sc=0.2, ratio=1.0, px_mm=None):
         for (xa, ya), (xb, yb) in zip(corners, np.roll(corners, -1, axis=0)):
             t = np.linspace(0, 1, 200)[:, None]; per.append(np.hstack([xa + t * (xb - xa), ya + t * (yb - ya)]))
         return np.vstack(per)
-    support = ring_support(G, perimeter(judged))      # zoals voorheen: steun van het sterke vierkant
+    support = ring_support(G, perimeter(judged))      # as before: support of the strong square
     return m > 0, float(ang), box, support, closed_choice
 
 
 def flatten_paper(out, inside, sc=0.125):
-    """Schaduw in wit papier wegwerken (hoes lag niet helemaal plat, in elke
-    scan net anders). Meet de helderheid van het witte papier, maak er een glad
-    lichtveld van en licht de donkere plekken op tot het papier overal even wit
-    is. Alleen ophelderen, alleen bij hoezen met flink wat wit papier."""
+    """Removes shadow in white paper (the sleeve was not completely flat, slightly different in every scan). Measures
+    the brightness of the white paper, makes a smooth light field of it and brightens the dark spots until the
+    paper is equally white everywhere. Only brightening, only for sleeves with plenty of white paper."""
     h, w = out.shape[:2]
     small = cv2.resize(out[:, :, :3], (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
     ins = cv2.erode(cv2.resize(inside.astype(np.uint8), (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST), np.ones((5, 5), np.uint8)) > 0
@@ -1535,13 +1509,13 @@ def flatten_paper(out, inside, sc=0.125):
         return
     top = np.percentile(L[ins], 97)
     paper = ins & (L > top - 30) & (hsv[:, :, 1] < 30)
-    paper = cv2.erode(paper.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0   # niet tegen tekst aan
+    paper = cv2.erode(paper.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0   # not against text
     if paper.sum() < 0.15 * ins.sum():
         return
     sig = 0.012 * max(small.shape)
     pf = paper.astype(np.float32)
     field = cv2.GaussianBlur(L * pf, (0, 0), sig) / np.maximum(cv2.GaussianBlur(pf, (0, 0), sig), 1e-3)
-    far = cv2.GaussianBlur(pf, (0, 0), sig) < 0.02                   # ver van papier: niets doen
+    far = cv2.GaussianBlur(pf, (0, 0), sig) < 0.02                   # far from paper: do nothing
     gain = np.clip(top / np.maximum(field, 1), 1.0, 1.25)
     gain[far] = 1.0
     gain = cv2.GaussianBlur(gain, (0, 0), sig / 2)
@@ -1578,17 +1552,16 @@ def vinyl_spot_evidence(image, covered, sigma):
 
 
 def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, wts, gainm, best, ks, flat, shape, source_scales=None, release_work=None, sources_ready=None, output_allocator=None,before_sources=None,fields=None,support=None,vinyl_px_mm=None,cover_dpi=None,paper_white=None):
-    """Het resultaat opnieuw opbouwen op volle scanresolutie, in blokken.
-    Alles wat berekend is (uitlijning, kleurcorrectie, gewichten, welke scan
-    per plek de details levert, vorm) komt van de kleine schaal; de pixels
-    komen rechtstreeks uit de originele scans."""
+    """Builds the result again at full scan resolution, in blocks. Everything computed (alignment, colour correction,
+    weights, which scan supplies the detail per spot, shape) comes from the small scale; the pixels come straight
+    from the original scans."""
     s = 1.0 / f
     S = np.diag([s, s, 1.0]); Si = np.diag([f, f, 1.0])
     Wf, Hf = int(round(out_small_wh[0] * s)), int(round(out_small_wh[1] * s))
     print(f'building full resolution: {Wf}x{Hf} px …', flush=True)
     wo, ho = out_small_wh
     O2 = O[:2]
-    def to_out(m, interp):                              # kaart canvas -> uitvoer (klein)
+    def to_out(m, interp):                              # map canvas -> output (small)
         result=cv2.warpAffine(m,O2,(wo,ho),flags=interp,borderMode=cv2.BORDER_CONSTANT)
         drop_array_pages(m)
         return result
@@ -1613,7 +1586,7 @@ def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, w
         for k in ks:
             hk, wk = srcs[k].shape[:2]
             source_Si = np.diag([source_scales[k],source_scales[k],1.0]) if source_scales is not None else Si
-            M[k] = S @ O @ Tsh @ H[k] @ source_Si                    # bron (vol) -> uitvoer (vol)
+            M[k] = S @ O @ Tsh @ H[k] @ source_Si                    # source (full) -> output (full)
             e = 6 / source_scales[k] if source_scales is not None else 6*s
             c = np.float64([[e, e, 1], [wk - e, e, 1], [wk - e, hk - e, 1], [e, hk - e, 1]])
             polys[k] = (c @ M[k].T)[:, :2]
@@ -1626,7 +1599,7 @@ def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, w
         print(f'memory-bounded: source images via temporary disk blocks, output blocks {tile} px',flush=True)
         progress('Building image',0,1)
         out = output_allocator((Hf,Wf,4)) if output_allocator is not None else np.zeros((Hf,Wf,4),np.uint8)
-        def sample(m, x0, y0, w, h, interp):               # kleine kaart -> blok op volle schaal
+        def sample(m, x0, y0, w, h, interp):               # small map -> block at full scale
             A = np.array([[f, 0, (x0 + 0.5) * f - 0.5], [0, f, (y0 + 0.5) * f - 0.5]])
             return cv2.warpAffine(m, A, (w, h), flags=interp | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
         nty = (Hf + tile - 1) // tile; ntx = (Wf + tile - 1) // tile
@@ -1654,9 +1627,10 @@ def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, w
                         continue
                     moved = bool(fields) and k in fields
                     if moved:
-                        # plaatselijke verschuiving (canvas, 1/LOCAL_Q schaal): uitvoerpunt p -> canvas c -> c + d -> p' -> bron
-                        # De verbinding uitvoerpunt -> bronpunt is glad (affien plus een veld op 1/LOCAL_Q schaal): op een raster van
-                        # 8 pixels uitrekenen en lineair vergroten is voor het veld hetzelfde als zijn eigen bemonstering, en 64x minder werk.
+                        # local shift (canvas, 1/LOCAL_Q scale): output point p -> canvas c -> c + d -> p' -> source.
+                        # The link output point -> source point is smooth (affine plus a field at 1/LOCAL_Q scale):
+                        # computing it on a grid of 8 pixels and enlarging linearly is the same for the field as its
+                        # own sampling, and 64x less work.
                         g_ = 8; nh_, nw_ = h // g_ + 3, w // g_ + 3
                         yy_, xx_ = np.mgrid[0:nh_, 0:nw_].astype(np.float32); xx_ = xx_ * g_ + x0; yy_ = yy_ * g_ + y0
                         cx_ = ((inverse_O[0, 0] * xx_ * f + inverse_O[0, 1] * yy_ * f + inverse_O[0, 2]) / LOCAL_Q).astype(np.float32)
@@ -1669,8 +1643,8 @@ def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, w
                         mx_ = cv2.warpAffine((Mi_[0, 0] * px_ + Mi_[0, 1] * py_ + Mi_[0, 2]).astype(np.float32), up_, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
                         my_ = cv2.warpAffine((Mi_[1, 0] * px_ + Mi_[1, 1] * py_ + Mi_[1, 2]).astype(np.float32), up_, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
                         hk, wk_ = srcs[k].shape[:2]; e_ = 6 / source_scales[k] if source_scales is not None else 6 * s
-                        # de omtrek van de scan verschuift mee: geldig is waar de verschoven plek in de scan ligt
-                        # (anders bleef aan een scanrand een reepje tot ±0,7 mm leeg)
+                        # the outline of the scan shifts along: valid is where the shifted spot lies in the scan
+                        # (otherwise a strip of up to about 0.7 mm stayed empty at a scan edge)
                         fr = ((mx_ >= e_) & (mx_ <= wk_ - e_) & (my_ >= e_) & (my_ <= hk - e_)).astype(np.uint8)
                         xx_ = yy_ = cx_ = cy_ = dx_ = dy_ = px_ = py_ = None
                     else:
@@ -1685,8 +1659,8 @@ def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, w
                         mk = (fr > 0) & (sample(V_o[k], x0, y0, w, h, cv2.INTER_NEAREST) > 0)
                     if not mk.any():
                         continue
-                    # de scherpe pixels komen alleen uit de gekozen scan; een scan die hier niet gekozen is levert alleen de
-                    # grove toon (30 px of meer uitgesmeerd): daar is de goedkope interpolatie genoeg
+                    # the sharp pixels only come from the chosen scan; a scan not chosen here only supplies the coarse
+                    # tone (smeared over 30 px or more): the cheap interpolation is enough there
                     winner = (bt == n) & mk
                     interp_ = cv2.INTER_LANCZOS4 if winner.any() else cv2.INTER_LINEAR
                     if moved:
@@ -1843,14 +1817,14 @@ def main_with_resources(resources,lease=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('uitvoer'); p.add_argument('delen', nargs='+')
     p.add_argument('--geen-kleur', action='store_true')
-    p.add_argument('--niet-op-vinyl', default='', help='deze scan (bestandsnaam) alleen gebruiken waar geen andere scan ligt (Sleeve Transparant: labelscan)')
-    p.add_argument('--belichting-alleen', default='', help='met --geen-kleur: alleen deze scan (bestandsnaam) gelijktrekken met de andere (Sleeve Transparant)')
-    p.add_argument('--lichtkolom', default=None, help='transparant vinyl: lichtcorrectie per scannerkolom uit dit profiel (scan_lichtkolom.py)')
+    p.add_argument('--niet-op-vinyl', default='', help='use this scan (file name) only where no other scan lies (label scan)')
+    p.add_argument('--belichting-alleen', default='', help='with --geen-kleur: even out only this scan (file name) with the others')
+    p.add_argument('--lichtkolom', default=None, help='transparent vinyl: light correction per scanner column from this profile (scan_lichtkolom.py)')
     p.add_argument('--rechtop',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--snelle-tussenbestanden',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--referentie', type=int)
-    p.add_argument('--plaat-onderdeel', action='store_true', help=argparse.SUPPRESS)   # feitenroute: dit is een plaat (glans is hier geen schaduw)
-    p.add_argument('--toon-onderdeel', default=None, help=argparse.SUPPRESS)   # feitenroute: welk onderdeel dit is (voor het zoeken van de rand van de toon)
+    p.add_argument('--plaat-onderdeel', action='store_true', help=argparse.SUPPRESS)   # facts route: this is a record (gloss is not shadow here)
+    p.add_argument('--toon-onderdeel', default=None, help=argparse.SUPPRESS)   # facts route: which part this is (for finding the edge of the tone)
     p.add_argument('--toon-format', default=None, help=argparse.SUPPRESS)
     p.add_argument('--klein', action='store_true', help='output at ~300 dpi (fast) instead of full scan resolution')
     p.add_argument('--vorm', choices=['auto', 'hoes', 'plaat', 'geen', 'ruw'], default='auto', help='hoes = square, plaat = round, geen = by color only, ruw = whole scans, no cropping (default: decide automatically)')
@@ -1859,13 +1833,13 @@ def main_with_resources(resources,lease=None):
         import scan_lichtkolom
         global LICHTKOLOM
         LICHTKOLOM=scan_lichtkolom.load_profile(a.lichtkolom)
-        print(f'lichtkolom: profiel {a.lichtkolom} ({len(LICHTKOLOM["columns"])} kolommen)',flush=True)
+        print(f'light columns: profile {a.lichtkolom} ({len(LICHTKOLOM["columns"])} columns)',flush=True)
     cv2.setNumThreads(2)
     if len(a.delen) < 2:
         sys.exit('at least two partial scans needed')
 
-    # grote scans (1200 dpi) eerst verkleinen: een Mac met 8 GB loopt anders vast.
-    # Eén factor voor alle delen, anders passen ze niet meer op elkaar.
+    # reduce large scans (1200 dpi) first: a Mac with 8 GB freezes otherwise. One factor for all parts, otherwise they
+    # no longer fit together.
     from PIL import Image as _I
     _I.MAX_IMAGE_PIXELS = None
     metadata = [_I.open(path) for path in a.delen]
@@ -1880,7 +1854,7 @@ def main_with_resources(resources,lease=None):
     weight = reserve if a.toon_format == 'vinyl' else min(70, reserve)
     lease=resources.enter_context(MemoryLease(weight,phase='Opening partial scans'))
     import scan_dpi
-    dpis = [scan_dpi.read(path) for path in a.delen]          # feit: EXIF/JFIF goed gelezen (scan_dpi)
+    dpis = [scan_dpi.read(path) for path in a.delen]          # fact: EXIF/JFIF read properly (scan_dpi)
     ref_dpi = max(dpis) if all(50<d<5000 for d in dpis) else None
     ratios = [ref_dpi/d for d in dpis] if ref_dpi else [1.]*len(dpis)
     longest = max(max(im.size)*ratio for im,ratio in zip(metadata,ratios))
@@ -1894,22 +1868,22 @@ def main_with_resources(resources,lease=None):
         # Check scratch requirements before expensive alignment/blending can trigger swap.
         MappedScanStore(a.delen,range(len(a.delen)),load)
     source_scales = [f*ratio for ratio in ratios]
-    px_mm = ref_dpi * f / 25.4 if ref_dpi else None      # canvaspixels per mm (rekenschaal)
+    px_mm = ref_dpi * f / 25.4 if ref_dpi else None      # canvas pixels per mm (working scale)
     imgs=[];progress('Opening partial scans',0,len(a.delen))
     for index,(fn,scale) in enumerate(zip(a.delen,source_scales)):
         imgs.append(load(fn,scale,consume_cache=True));progress('Opening partial scans',index+1,len(a.delen))
     progress('Detecting edges and background')
     if a.vorm == 'ruw':
-        # Feitenaanpak: geen gok over wat deksel is; overeenkomende punten op de hele
-        # scan (een egaal deksel levert toch geen punten op), alleen de scanrand zelf niet.
+        # Facts approach: no guess about what is lid; matching points on the whole scan (a plain lid gives no points
+        # anyway), except the scan edge itself.
         def whole(im):
             m = np.ones(im.shape[:2], bool); m[:6] = m[-6:] = False; m[:, :6] = m[:, -6:] = False
             return m
         valid = [whole(im) for im in imgs]
     else:
         valid = [~background_mask(im) for im in imgs]
-    # kenmerken alleen op de hoes; maar is bijna alles als 'deksel' gezien (witte/crème
-    # hoes op een wit deksel), zoek dan op de hele scan, anders mist hij de tekst
+    # features only on the sleeve; but if almost everything was seen as 'lid' (white/cream sleeve on a white lid),
+    # search the whole scan, otherwise it misses the text
     def fmask(im, v):
         if v.mean() >= 0.25:
             return v
@@ -1919,7 +1893,7 @@ def main_with_resources(resources,lease=None):
     progress('Aligning partial scans precisely')
     H, ref, W, missing = place(len(imgs), feats)
     if missing:
-        # Een deelscan past nergens op. Eerst: staat er flauw drukwerk dat pas met meer contrast te zien is?
+        # A part scan fits nowhere. First: is there faint print that only shows with more contrast?
         feats2 = [features(faint_print(im), fmask(im, v)) for im, v in zip(imgs, valid)]
         H2, ref2, W2, missing2 = place(len(imgs), feats2)
         if len(missing2) < len(missing):
@@ -1927,11 +1901,12 @@ def main_with_resources(resources,lease=None):
             H, ref, W, missing = H2, ref2, W2, missing2
         feats2 = None
     if missing and a.vorm == 'ruw' and len(H) >= 2:
-        # Dan: geen drukwerk gemeen, maar wel de papierranden (scan_edges): die lopen recht door over de deelscans.
+        # Then: no shared print, but there are the paper edges (scan_edges): they run straight on across the part
+        # scans.
         import scan_edges
         try:
             on_edges = scan_edges.place_on_edges(imgs, H, missing, px_mm, log=lambda text: None)
-        except Exception as error:                         # geen feit gevonden: de deelscan blijft weg, met de melding hieronder
+        except Exception as error:                         # no fact found: the part scan stays out, with the message below
             on_edges = {}; print(f'edge placement not possible: {error}', flush=True)
         for k, Hk in on_edges.items():
             H[k] = Hk
@@ -1954,7 +1929,7 @@ def main_with_resources(resources,lease=None):
         r = a.referentie - 1
         Hr = np.linalg.inv(H[r]); H = {k: Hr @ v for k, v in H.items()}; ref = r
 
-    # oriëntatie altijd van het eerste deel (kleurreferentie kan een ander deel zijn)
+    # orientation always from the first part (the colour reference can be another part)
     if order and order[0] == 0 and 0 in H:
         H0 = np.linalg.inv(H[0]); H = {k: H0 @ v for k, v in H.items()}
 
@@ -1992,29 +1967,27 @@ def main_with_resources(resources,lease=None):
     a_sizes = {k: (imgs[k].shape[1], imgs[k].shape[0]) for k in order}
     imgs=valid=feats=None
     gc.collect()
-    # 0. hoes of plaat? Een plaat (rond) gaat prima op kleur: het deksel eromheen
-    #    wordt weggesneden. Een hoes is altijd vierkant: zoek het vierkant op de
-    #    hoesranden; alles erbuiten is deksel, alles erbinnen hoes, welke kleur
-    #    de hoes ook heeft (wit en grijs zijn op kleur niet van het deksel te
-    #    onderscheiden, en het deksel is grijzer naarmate de hoes dikker is).
+    # 0. sleeve or record? A record (round) works fine by colour: the lid around it is cut away. A sleeve is always
+    # square: find the square on the sleeve edges; everything outside is lid, everything inside is sleeve, whatever
+    # colour the sleeve has (white and grey cannot be told from the lid by colour, and the lid gets greyer the thicker
+    # the sleeve).
     square = None; disc_c = None
     if a.vorm == 'ruw':
-        # Feitenaanpak: niets wegsnijden, de hele scans samenvoegen; het uitsnijden
-        # gebeurt daarna op feiten (scan_feiten.py).
+        # Facts approach: cut nothing away, stitch the whole scans; cutting happens afterwards by facts
+        # (scan_feiten.py).
         for k in order:
             masks[k] = frames[k].copy()
     if a.vorm not in ('geen', 'ruw'):
         Gx, Gy, gmean, cover = edge_maps(warped, frames, order, size)
         G = np.hypot(Gx, Gy)
-        # Uitgeklapte binnenkant: het samengevoegde vlak is ongeveer twee keer zo
-        # lang als breed (Deena & Jim: 6 deelscans, ~61 x 30 cm). Dan een
-        # rechthoek van 2:1 zoeken; Sleeve splitst die daarna in twee panelen.
+        # Opened inside: the stitched area is about twice as long as wide (Deena & Jim: 6 part scans, ~61 x 30 cm).
+        # Then find a rectangle of 2:1; Sleeve splits it into two panels afterwards.
         spread = max(size) / min(size) >= SPREAD_ASPECT
         sq = find_square(Gx, Gy, size, ratio=2.0 if spread else 1.0, px_mm=px_mm) if a.vorm in ('auto', 'hoes') else None
         ci = find_circle(gmean, cover, G) if a.vorm == 'plaat' or (a.vorm == 'auto' and not spread) else None
-        if os.environ.get('STITCH_DEBUG'): print('DEBUG square support', None if sq is None else round(sq[3], 1), 'cirkel', None if ci is None else round(ci[0], 1))
-        # Twijfel (cirkel bijna even sterk als het vierkant, bv. doorzichtig vinyl
-        # op het witte deksel, To Get Her Together): het asgat beslist.
+        if os.environ.get('STITCH_DEBUG'): print('DEBUG square support', None if sq is None else round(sq[3], 1), 'circle', None if ci is None else round(ci[0], 1))
+        # Doubt (circle almost as strong as the square, such as transparent vinyl on the white lid, To Get Her
+        # Together): the spindle hole decides.
         holed = ci is not None and sq is not None and not sq[4] and ci[0] > .85 * sq[3] and centre_hole(gmean, cover, ci[1])
         is_disc = ci is not None and (sq is None or a.vorm == 'plaat' or (not sq[4] and (ci[0] > 1.15 * sq[3] or holed)))
         if is_disc:
@@ -2034,9 +2007,8 @@ def main_with_resources(resources,lease=None):
 
     Gx=Gy=gmean=G=cover=frames=None
     gc.collect()
-    # 1. kleur/licht gelijktrekken: elk deel krijgt per kanaal een zacht
-    #    verlopende correctie (vlak in log-ruimte: factor + lichtverloop van de
-    #    scannerlamp), gemeten in de overlap met wat al samengevoegd is
+    # 1. even out colour/light: every part gets a smooth correction per channel (plane in log space: factor + light
+    # falloff of the scanner lamp), measured in the overlap with what was already stitched
     ks = list(order)
     height,width=size[1],size[0]
     print(f'working canvas: {width}x{height} px; work buffers on temporary disk blocks',flush=True)
@@ -2067,14 +2039,14 @@ def main_with_resources(resources,lease=None):
     progress('Matching exposure between partial scans',0,len(ks))
     glass_path=os.path.join(os.path.dirname(os.path.abspath(a.delen[0])),GLASS_FILE)
     if not a.geen_kleur and len(ks)>1 and not a.plaat_onderdeel:
-        # eerst het lichtpatroon van het glas uit de ruwe scans (anders trekt het lichtvlak per scan dat
-        # patroon als een schuin verloop door over de hele scan: Urban Solitude backs, links 99,6 / rechts 95);
-        # bewaard bij de scans, voor de platen van dezelfde release
+        # first the light pattern of the glass out of the raw scans (otherwise the light field per scan extends that
+        # pattern as a slope over the whole scan: Urban Solitude backs, left 99.6 / right 95); kept with the scans,
+        # for the records of the same release
         progress('Measuring the light of the scanner glass')
         glass_fields(img,masks,ks,H,Tsh,a_sizes,height,width,px_mm,log=lambda t:print(t,flush=True),save=glass_path)
     elif GLASS_FOR_RECORDS and not a.geen_kleur and len(ks)>1 and a.plaat_onderdeel:
-        # plaat: niet op het vinyl meten (de groeven glimmen per richting anders), wel het patroon van een
-        # hoes uit dezelfde map gebruiken
+        # record: do not measure on the vinyl (the grooves shine differently per direction), but do use the pattern of
+        # a sleeve from the same folder
         stored=glass_load(glass_path,a_sizes,ks)
         if stored:
             glass_apply(img,ks,H,Tsh,a_sizes,height,width,stored['pattern'])
@@ -2084,8 +2056,8 @@ def main_with_resources(resources,lease=None):
     if not a.geen_kleur or only:
         done=[ref];todo=[k for k in ks if k!=ref]
         if only:
-            # Sleeve Transparant: alleen deze scan (de labelscan, vaak uit een andere sessie) gelijktrekken met de rest;
-            # de andere deelscans houden hun belichting (bij doorzichtig vinyl trok het gelijktrekken een hele scan donkerder)
+            # even out only this scan (the label scan, often from another session) with the rest; the other part scans
+            # keep their exposure (with transparent vinyl evening out made a whole scan darker)
             done=[k for k in ks if k not in only];todo=list(only)
         while todo:
             acc=sum(wts[d] for d in done);cm=acc>0;work.drop_pages()
@@ -2105,45 +2077,45 @@ def main_with_resources(resources,lease=None):
             done.append(k);todo.remove(k);work.drop_pages()
             progress('Matching exposure between partial scans',len(done),len(ks))
         comp=acc=cm=None;work.discard(('composite',0))
-        for k in only:                                     # Sleeve Transparant: welke belichting de labelscan kreeg (logboek)
+        for k in only:                                     # which exposure the label scan got (log)
             g_=img[k].gain
             if isinstance(g_,FieldGain):g_=g_.plane
             if isinstance(g_,GainPlane):print('label scan exposure: %s x%s'%(os.path.basename(a.delen[k]),'/'.join('%.3f'%float(np.exp(c[0])) for c in g_.coefficients[::-1])),flush=True)
     if not a.geen_kleur and len(ks)>1:
         for k in ks:
             if isinstance(img[k].gain,FieldGain):gainm[k]=img[k].gain
-    # Welke deelscan per plek. Feit: scherpte zegt alleen iets waar detail is (tekst, drukwerk); daar
-    # wint de scherpste (een opgetilde of wazige scan verliest). Op een egaal vlak (glad vinyl, effen
-    # papier) is 'scherpte' alleen ruis en glans, en gaf dat een lappendeken van deelscans (Urban
-    # Solitude blauw, 12 nov). Daar wint de deelscan waarin die plek het verst van de glasrand ligt:
-    # daar ligt het onderdeel het vlakst en is het licht het gelijkmatigst.
+    # Which part scan per spot. Fact: sharpness only says something where there is detail (text, print); there the
+    # sharpest wins (a lifted or blurred scan loses). On a plain area (smooth vinyl, plain paper) 'sharpness' is only
+    # noise and gloss, and gave a patchwork of part scans (Urban Solitude blue, 12 Nov). There the part scan wins in
+    # which that spot lies furthest from the glass edge: there the part is flattest and the light most even.
     progress('Comparing details between partial scans',0,height)
     best=np.zeros((height,width),np.uint8)
-    q=4                                                  # diepte in de scan op 1/4 rekenen (genoeg voor een gladde grens)
+    q=4                                                  # compute the depth in the scan at 1/4 (enough for a smooth border)
     depth=[]
     for k in ks:
         mk=cv2.resize(masks[k].astype(np.uint8),(max(1,width//q),max(1,height//q)),interpolation=cv2.INTER_NEAREST)
-        # één rij extra onderaan (kopie van de laatste): bij een hoogte net boven een veelvoud van 768
-        # viel de laatste band anders buiten de verkleinde kaart en stopte het samenvoegen (0.5.29)
+        # one extra row at the bottom (copy of the last): with a height just above a multiple of 768 the last band
+        # otherwise fell outside the reduced map and stitching stopped (0.5.29)
         dk=cv2.distanceTransform(mk,cv2.DIST_L2,5);depth.append(np.concatenate([dk,dk[-1:]],0))
     if a.plaat_onderdeel:
-        # Plaat: glans in de groeven hangt af van de richting, niet van de scherpte. Alleen sterk detail (label,
-        # rand) telt; deze grove drempel (op 1/4 gemeten) gaf schoon vinyl. Met de fijne drempel van papier
-        # kwam de lappendeken terug (Urban Solitude blauw kant B, 12 nov).
+        # Record: gloss in the grooves depends on the direction, not on sharpness. Only strong detail (label, edge)
+        # counts; this coarse threshold (measured at 1/4) gave clean vinyl. With the fine threshold of paper the
+        # patchwork returned (Urban Solitude blue side B, 12 Nov).
         tops=None
         for n,k in enumerate(ks):
             gs=np.concatenate([cv2.resize(cv2.cvtColor(np.clip(img[k][y0:min(height,y0+768)],0,255).astype(np.uint8),cv2.COLOR_BGR2GRAY),
                                           (max(1,width//q),max(1,(min(height,y0+768)-y0)//q)),interpolation=cv2.INTER_AREA) for y0 in range(0,height,768)],0).astype(np.float32)
-            shq=cv2.GaussianBlur(cv2.Laplacian(gs,cv2.CV_32F)**2,(0,0),max(1.0,(SHARP_SIGMA_MM*px_mm if px_mm else 25)/q))*q**4     # zelfde maat als op volle rekenschaal (ruwweg)
+            shq=cv2.GaussianBlur(cv2.Laplacian(gs,cv2.CV_32F)**2,(0,0),max(1.0,(SHARP_SIGMA_MM*px_mm if px_mm else 25)/q))*q**4     # same measure as at full working scale (roughly)
             shq[cv2.resize(masks[k].astype(np.uint8),(shq.shape[1],shq.shape[0]),interpolation=cv2.INTER_NEAREST)==0]=0
             tops=shq if tops is None else np.maximum(tops,shq)
             work.drop_pages()
         floor=float(np.percentile(tops[tops>0],40))*3.0 if (tops>0).any() else 0.0
         tops=None
     else:
-        # Wat telt als detail: ruim boven de 'scherpte' van een egaal vlak, gemeten over het hele beeld, op dezelfde
-        # schaal als de keuze hieronder (elke 4e pixel). Eerst op 1/4 verkleind gemeten: dat gaf een drempel ±100x te
-        # hoog, kleine grijze tekst telde als leeg papier en de wazige scan won (Urban Solitude back, 12 nov).
+        # What counts as detail: well above the 'sharpness' of a plain area, measured over the whole image, at the
+        # same scale as the choice below (every 4th pixel). It was first measured reduced to 1/4: that gave a
+        # threshold about 100x too high, small grey text counted as empty paper and the blurred scan won (Urban
+        # Solitude back, 12 Nov).
         tops=[]
         for y0 in range(0,height,768):
             y1=min(height,y0+768);top=max(0,y0-102);bottom=min(height,y1+102);m=None
@@ -2159,12 +2131,13 @@ def main_with_resources(resources,lease=None):
         tops=np.concatenate(tops) if tops else np.zeros(0,np.float32)
         floor=float(np.percentile(tops,40))*3.0 if tops.size else 0.0
         tops=None
-    # Sleeve Transparant (--niet-op-vinyl): deze scan (de labelscan) levert alleen nog waar geen andere scan ligt; het label
-    # zelf komt er later in (scan_feitenroute.paste_label). Een labelscan uit een andere sessie lag 180 graden gedraaid; daar
-    # keert de schaduw van de groeven om en gaf hij groefsprongen in het vinyl (Together Alone geel A, 20 nov).
+    # --niet-op-vinyl: this scan (the label scan) only supplies where no other scan lies; the label itself comes in
+    # later (scan_feitenroute.paste_label). A label scan from another session was rotated 180 degrees; there the
+    # shadow of the grooves reverses and it gave groove jumps in the vinyl (Together Alone yellow A, 20 Nov).
     excl={k for k in ks if a.niet_op_vinyl and os.path.basename(a.delen[k])==a.niet_op_vinyl and len(ks)>1}
     if excl:
-        # alleen als die scan anders ligt dan de rest (meer dan 20 graden gedraaid): dan klopt de groefschaduw niet
+        # only if that scan lies differently from the rest (rotated more than 20 degrees): then the groove shadow is
+        # wrong
         ang=lambda k:math.degrees(math.atan2(float(H[k][1][0]),float(H[k][0][0])))
         rest=[ang(j) for j in ks if j not in excl]
         mid=math.degrees(math.atan2(np.mean([math.sin(math.radians(v)) for v in rest]),np.mean([math.cos(math.radians(v)) for v in rest])))
@@ -2179,8 +2152,8 @@ def main_with_resources(resources,lease=None):
         others={k:np.logical_or.reduce([masks[j][y0:y1] for j in ks if j!=k]) for k in excl}
         for n,k in enumerate(ks):
             g=cv2.cvtColor(np.clip(img[k][top:bottom],0,255).astype(np.uint8),cv2.COLOR_BGR2GRAY).astype(np.float32)
-            # scherpte over ±0,7 mm: breder telde de schaduwlijn langs de rand van een hoes mee als 'scherp' (de wazige
-            # scan won daar de tekst, Urban Solitude back)
+            # sharpness over about 0.7 mm: wider counted the shadow line along the edge of a sleeve as 'sharp' (the
+            # blurred scan won the text there, Urban Solitude back)
             sigma = SHARP_SIGMA_MM*px_mm if px_mm else 25
             paper_detail = not a.plaat_onderdeel and a.toon_format == 'vinyl'
             sh = (masked_detail_energy(g, masks[k][top:bottom], sigma)
@@ -2192,27 +2165,27 @@ def main_with_resources(resources,lease=None):
             if d.shape[0]<y1-y0:d=np.pad(d,((0,y1-y0-d.shape[0]),(0,0)),mode='edge')
             d[~masks[k][y0:y1]]=-1.0
             if not a.plaat_onderdeel:
-                # hoes: buiten tekst de keuze van 0.5.28 (scherpte over ±25 px, gewogen naar de afstand tot de
-                # scanrand). De diepste scan kiezen verlegde de gevonden hoesrand 1-1,4 mm waar een hoes niet
-                # vlak lag (Deena front, Queen-insert, vaste toets 13 nov).
+                # sleeve: outside text the choice of 0.5.28 (sharpness over about 25 px, weighted by the distance to
+                # the scan edge). Choosing the deepest scan moved the sleeve edge 1-1.4 mm where a sleeve was not flat
+                # (Deena front, Queen insert, fixed test 13 Nov).
                 s25 = (masked_detail_energy(g, masks[k][top:bottom], 25)
                        if paper_detail else cv2.GaussianBlur(cv2.Laplacian(g,cv2.CV_32F)**2,(0,0),25))[y0-top:y1-top]
                 d=wts[k][y0:y1]*np.sqrt(s25+1.0);d[~masks[k][y0:y1]]=-1.0;s25=None
             if k in excl:
-                sh[others[k]&masks[k][y0:y1]]=-.5;d[others[k]&masks[k][y0:y1]]=-.5   # alleen als laatste keus (-1 = niet gescand)
+                sh[others[k]&masks[k][y0:y1]]=-.5;d[others[k]&masks[k][y0:y1]]=-.5   # only as the last choice (-1 = not scanned)
             deps.append(d)
             work.drop_pages()
         others=None
         S_=np.stack(shs);D_=np.stack(deps)
         order_=np.argsort(S_,0)
         first=np.take_along_axis(S_,order_[-1:],0)[0];second=np.take_along_axis(S_,order_[-2:-1],0)[0] if len(ks)>1 else np.zeros_like(first)
-        # echt detail (tekst, drukwerk, de rand van een plaat): de scherpste. Ook kleine, lichte tekst: daar is
-        # de ene scan duidelijk scherper dan de andere (een wazige scan gaf dubbele letters, Urban Solitude back).
+        # real detail (text, print, the edge of a record): the sharpest. Also small, light text: there one scan is
+        # clearly sharper than the other (a blurred scan gave double letters, Urban Solitude back).
         detail=(first>floor)|((first>DETAIL_RATIO*np.maximum(second,1e-6))&(first>.3*floor))
         if not a.plaat_onderdeel:
-            # hoes: alleen waar één scan duidelijk scherper is (kleine tekst die in een andere scan wazig is). Losse
-            # lettertjes werden daarna door het samenhangend maken weer opgeslokt door de scan eromheen; daarom het
-            # hele tekstblok (±1,5 mm rond de letters) uit de scan die daar gemiddeld het scherpst is.
+            # sleeve: only where one scan is clearly sharper (small text that is blurred in another scan). Single
+            # letters were then swallowed again by the scan around them when making the map coherent; so take the
+            # whole text block (about 1.5 mm around the letters) from the scan that is sharpest there on average.
             det=((first>DETAIL_RATIO*np.maximum(second,1e-6))&(first>.3*floor)).astype(np.uint8)
             rr_=max(1,int(1.5*px_mm)) if px_mm else 30
             detail=cv2.dilate(det,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*rr_+1,2*rr_+1)))>0;det=None
@@ -2227,9 +2200,9 @@ def main_with_resources(resources,lease=None):
         progress('Comparing details between partial scans',y1,height)
     S_=D_=shs=deps=depth=None
     value=winner=g=sh=score=better=None
-    # Eén deelscan per plek: maak de keuzekaart samenhangend en neem ook de
-    # grove laag vooral uit die scan. Overal mengen gaf dubbele, vage letters
-    # waar een hoes niet vlak lag en de deelscans een paar pixels verschilden.
+    # One part scan per spot: make the choice map coherent and take the coarse layer mainly from that scan too.
+    # Blending everywhere gave double, vague letters where a sleeve was not flat and the part scans differed a few
+    # pixels.
     progress('Choosing seams between partial scans')
     value=np.full((height,width),-1.0,np.float32);coherent=np.zeros((height,width),np.uint8)
     for n,k in enumerate(ks):
@@ -2238,20 +2211,20 @@ def main_with_resources(resources,lease=None):
         better=share>value;value[better]=share[better];coherent[better]=n
     best[:]=coherent
     if len(ks)>1:
-        # Welke deelscan per plek: de scherpste (zoals 0.4.11). De naadzoeker
-        # mag alleen de grens verleggen, binnen een smalle strook, zodat die
-        # tussen woorden en regels loopt. Zo kiest hij nooit een wazige rand of
-        # een deelscan die op die plek niet goed op de andere ligt.
+        # Which part scan per spot: the sharpest (as in 0.4.11). The seam finder may only move the border, within a
+        # narrow strip, so that it runs between words and lines. So it never chooses a blurred edge or a part scan
+        # that does not lie well on the other at that spot.
         corridor=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*SEAM_CORRIDOR+1,2*SEAM_CORRIDOR+1))
         allowed={k:(cv2.dilate((best==n).astype(np.uint8),corridor)>0)&masks[k] for n,k in enumerate(ks)}
         seams=seam_regions(img,allowed,ks,height,width)
         allowed=None
         if seams is not None:best[:]=np.where(seams<255,seams,best)
-        if os.environ.get('STITCH_BEST'):cv2.imwrite(os.environ['STITCH_BEST'],(best.astype(np.float32)*(255/max(1,len(ks)-1))).astype(np.uint8))   # hulpbeeld: welke deelscan per plek
+        if os.environ.get('STITCH_BEST'):cv2.imwrite(os.environ['STITCH_BEST'],(best.astype(np.float32)*(255/max(1,len(ks)-1))).astype(np.uint8))   # helper image: which part scan per spot
         if os.environ.get('STITCH_CHOICE_ONLY'):
-            # voortoets (Tests/feiten/snel.py): alleen de keuze welke deelscan waar, op rekenschaal; geen eindbeeld
+            # quick test (Tests/feiten/snel.py): only the choice of which part scan where, at working scale; no final
+            # image
             lab_=np.full(best.shape,255,np.uint8)
-            for n_,k_ in enumerate(ks):lab_[(best==n_)&masks[k_]]=k_   # nummer van de scan in de invoer: gelijk tussen versies
+            for n_,k_ in enumerate(ks):lab_[(best==n_)&masks[k_]]=k_   # number of the scan in the input: equal between versions
             cv2.imwrite(os.environ['STITCH_CHOICE_ONLY'],lab_);sys.exit(0)
         if not a.geen_kleur:
             progress('Levelling tone across the seams')
@@ -2263,7 +2236,8 @@ def main_with_resources(resources,lease=None):
     pad=int(4*TONE_SIGMA)+2
     gauss=lambda v,sg:cv2.GaussianBlur(v,(0,0),sg)
     def gauss_fast(v,sg,q=4):
-        # de grove toon is zo glad dat een kwart van de resolutie genoeg is (alleen waar het beeld niet het eindresultaat is)
+        # the coarse tone is so smooth that a quarter of the resolution is enough (only where the image is not the
+        # final result)
         h_,w_=v.shape[:2]
         if min(h_,w_)<8*q:return cv2.GaussianBlur(v,(0,0),sg)
         sm=cv2.resize(v,(w_//q,h_//q),interpolation=cv2.INTER_AREA)
@@ -2293,7 +2267,8 @@ def main_with_resources(resources,lease=None):
         return out,anymask
     out=anymask=None
     if a.toon_onderdeel and a.vorm=='ruw' and len(ks)>1 and px_mm:
-        # feit: de grove toon alleen op het onderdeel zelf (zie tone_support); eerst de gewone menging voor het zoeken van de rand
+        # fact: the coarse tone only on the part itself (see tone_support); first the normal blend for finding the
+        # edge
         import time as _t; t_0=_t.time()
         progress('Finding the edge for the tone')
         out0,am0=mix_small(None,'Finding the edge for the tone',fast=True)
@@ -2315,7 +2290,8 @@ def main_with_resources(resources,lease=None):
                                  support if audit_lines else None, px_mm, seam_locations, seam_evidence)
         print('SLEEVE_QUALITY ' + __import__('json').dumps(quality), flush=True)
     if f<1 and not a.klein and a.vorm=='ruw':
-        # bij volle resolutie vervangt render_full dit kleine beeld; alleen de dekking (bijsnijden en maat) blijft nodig: niet mengen
+        # at full resolution render_full replaces this small image; only the coverage (crop and size) is still needed:
+        # do not blend
         anymask=np.zeros((height,width),bool)
         for k in ks:anymask|=masks[k]
         out=np.zeros((height,width,4),np.uint8);out[...,3]=np.where(anymask,255,0)
@@ -2329,9 +2305,9 @@ def main_with_resources(resources,lease=None):
         progress('Evening out cover lighting')
         flat = flatten_paper(out, square[0])
     progress('Straightening shape and checking edges')
-    O = np.eye(3)                                         # canvas -> uitvoer (kleine schaal)
+    O = np.eye(3)                                         # canvas -> output (small scale)
     if square is not None:
-        # recht op de hoesranden en precies op het vierkant bijsnijden
+        # straight on the sleeve edges and cropped exactly to the square
         sq_mask, sq_angle, (bx, by, bw, bh) = square
         R = cv2.getRotationMatrix2D((size[0] / 2, size[1] / 2), sq_angle, 1.0)
         out = cv2.warpAffine(out, R, size, flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT)

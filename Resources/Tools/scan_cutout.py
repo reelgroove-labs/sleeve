@@ -1,56 +1,51 @@
 #!/usr/bin/env python3
-"""Scans van cd's en hoesjes klaarmaken voor de site, in dezelfde stijl als de
-bestaande scans van muziekuitgaven.
+"""Prepares scans of CDs and sleeves for the site, in the same style as the existing scans of music releases.
 
-CD / DVD (modus "cd"):
-  - zoekt de schijf in de scan (cirkel-fit op de rand van de schijf; valt terug
-    op het omsluitende kader als de schijf slecht afsteekt tegen de achtergrond,
-    bv. een witte schijf op een lichtgrijze scanner)
-  - haalt de doorzichtige buitenring weg: knipt af op de bedrukte rand
-  - schijf vult het hele vierkant (standaard 1200x1200)
-  - achtergrond en middengat transparant (gat = 13,8% van de diameter, gemeten
-    op de bestaande cd's van de site)
-  - optioneel draaien met --angle (graden, tegen de klok in) zodat de tekst
-    recht staat
+CD / DVD (mode "cd"):
+- finds the disc in the scan (circle fit on the edge of the disc; falls back to the bounding box if the disc stands
+out badly from the background, such as a white disc on a light grey scanner)
+- removes the transparent outer ring: cuts on the printed edge
+- the disc fills the whole square (default 1200x1200)
+- background and centre hole transparent (hole = 13.8% of the diameter, measured on the existing CDs of the site)
+- optionally turns with --angle (degrees, anticlockwise) so the text is straight
 
-Vinyl (modus "vinyl"):
-  - zoekt de buitenrand van de hele plaat (dus niet het label)
-  - plaat vult het vierkant, achtergrond transparant, klein asgat (2,6%)
-  - 7" met groot middengat: --gat 0.217
+Vinyl (mode "vinyl"):
+- finds the outer edge of the whole record (so not the label)
+- the record fills the square, background transparent, small spindle hole (2.6%)
+- 7" with a large centre hole: --gat 0.217
 
-Hoes (modus "cover"):
-  - zet een scheef gescande hoes automatisch recht (tot 8 graden)
-  - snijdt de scannerachtergrond weg rond de hoes
-  - let op: een witte hoes op een witte scanner herkent hij niet
+Sleeve (mode "cover"):
+- straightens a skewed sleeve automatically (up to 8 degrees)
+- cuts away the scanner background around the sleeve
+- note: it does not recognise a white sleeve on a white scanner
 
-Gebruik:
-  python3 scan_cutout.py cd    scan.png  uit.png  [--angle 90]
-  python3 scan_cutout.py vinyl scan.png  uit.png  [--angle 0] [--gat 0.217]
-  python3 scan_cutout.py cover scan.png  uit.png  [--niet-rechtzetten]
-  python3 scan_cutout.py map   <invoermap> <uitvoermap> [--angles hoeken.json]
-      verwerkt een hele map: bestanden die op _cd / _cd1 / _cd2 / _dvd eindigen
-      als schijf, de rest als hoes. hoeken.json = {"bestandsnaam_zonder_ext": graden}
+Usage:
+  python3 scan_cutout.py cd scan.png out.png [--angle 90]
+  python3 scan_cutout.py vinyl scan.png out.png [--angle 0] [--gat 0.217]
+  python3 scan_cutout.py cover scan.png out.png [--niet-rechtzetten]
+  python3 scan_cutout.py map <input folder> <output folder> [--angles angles.json]
+    processes a whole folder: files ending in _cd / _cd1 / _cd2 / _dvd as a disc, the rest as a sleeve. angles.json
+= {"file_name_without_ext": degrees}
 
-De app bewaart afzonderlijke resultaatbestanden.
-"""
+The app keeps separate result files."""
 import argparse, json, os, re, sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 Image.MAX_IMAGE_PIXELS = None
 
-HOLE = 0.138        # cd/dvd: gatdiameter / schijfdiameter, zoals op de site
-HOLE_VINYL = 0.026  # lp/7": klein asgat, zoals op de site (7" met groot gat: --gat 0.217)
-SWEEP_MARGIN = 1.2     # leesstand-zoektocht: de winnaar moet 20% meer echte woorden halen dan de rest
-LABEL_REFINE_MIN = 1.5 # graden: kleinere bijstellingen zijn ruis van het labelontwerp (gemeten tot 1,3)
-LABEL_REFINE = 8.0     # graden: fijnbijstelling op de tekstregels na de grove meting (en na de leesstand-zoektocht in stappen van 15)
-TEXT_LINE_MIN = 1.2    # graden: zoveel moeten de rechte tekstregels nog afwijken voor een laatste bijstelling
-TEXT_LINE_MAX = 8.0    # graden: grotere hoek van een 'regel' is geen tekstregel maar ontwerp
-MAX_LABEL_SKEW = 12.0  # graden: grotere fijne scheefstand van een label is eerder een meetfout
-SIZE = None       # None = volle resolutie (de site-versie maakt een andere Quick Action)
+HOLE = 0.138        # cd/dvd: hole diameter / disc diameter, as on the site
+HOLE_VINYL = 0.026  # lp/7": small spindle hole, as on the site (7" with a large hole: --gat 0.217)
+SWEEP_MARGIN = 1.2     # search for the reading orientation: the winner must get 20% more real words than the rest
+LABEL_REFINE_MIN = 1.5 # degrees: smaller adjustments are noise of the label design (measured up to 1.3)
+LABEL_REFINE = 8.0     # degrees: fine adjustment on the text lines after the coarse measurement (and after the search in steps of 15)
+TEXT_LINE_MIN = 1.2    # degrees: how far the straight text lines must still deviate for a last adjustment
+TEXT_LINE_MAX = 8.0    # degrees: a 'line' at a larger angle is not a text line but design
+MAX_LABEL_SKEW = 12.0  # degrees: a larger fine skew of a label is more likely a measuring error
+SIZE = None       # None = full resolution (another Quick Action makes the site version)
 
 
 def content_mask(im, thr=30):
-    """Alles wat duidelijk afwijkt van de achtergrondkleur (mediaan van de rand)."""
+    """Everything that clearly deviates from the background colour (median of the edge)."""
     a = np.asarray(im).astype(int)
     edge = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
     bg = np.median(edge, axis=0)
@@ -58,7 +53,7 @@ def content_mask(im, thr=30):
 
 
 def fit_circle(mask):
-    """Kleinste-kwadraten cirkel door de rand van de vorm, met uitschieters eruit."""
+    """Least-squares circle through the edge of the shape, without outliers."""
     m = Image.fromarray((mask * 255).astype('uint8')).filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(9))
     a = np.asarray(m) > 128
     er = np.asarray(Image.fromarray((a * 255).astype('uint8')).filter(ImageFilter.MinFilter(5))) > 128
@@ -77,7 +72,7 @@ def fit_circle(mask):
 
 def find_disc(im):
     cx, cy, r = fit_circle(content_mask(im))
-    # controle via het omsluitende kader; bij twijfel (lage contrast) dat gebruiken
+    # check through the bounding box; use that in case of doubt (low contrast)
     for thr in (30, 15, 8):
         ys, xs = np.where(content_mask(im, thr))
         if len(xs) == 0:
@@ -92,9 +87,8 @@ def find_disc(im):
 
 
 def refine_circle(im, cx, cy, r, lo=0.9, hi=1.08, alpha=None):
-    """Cirkel nauwkeurig op de buitenrand: langs 720 stralen de sterkste
-    overgang zoeken (rand van de schijf tegen het deksel) en daar robuust een
-    cirkel door leggen. Werkt ook bij witte cd's op een wit deksel."""
+    """Circle precisely on the outer edge: search the strongest transition along 720 rays (edge of the disc against
+    the lid) and fit a robust circle through it. Also works for white CDs on a white lid."""
     import cv2
     g = cv2.GaussianBlur(np.asarray(im.convert('L')).astype(np.float32), (0, 0), 2)
     H, W = g.shape
@@ -105,11 +99,11 @@ def refine_circle(im, cx, cy, r, lo=0.9, hi=1.08, alpha=None):
     P = cv2.remap(g, X.astype(np.float32), Y.astype(np.float32), cv2.INTER_LINEAR)
     D = np.abs(np.diff(P, axis=1)); D[~ok[:, 1:]] = 0
     if alpha is not None:
-        # rand van het transparante gebied (samengevoegde scan) is niet de plaatrand
+        # the edge of the transparent area (stitched scan) is not the record edge
         al = cv2.erode(np.asarray(alpha), np.ones((15, 15), np.uint8)).astype(np.float32)
         A = cv2.remap(al, X.astype(np.float32), Y.astype(np.float32), cv2.INTER_NEAREST)
         D[A[:, 1:] < 250] = 0
-    # buitenste duidelijke overgang (de rand), niet de sterkste (dat kan tekst zijn)
+    # outermost clear transition (the edge), not the strongest (that can be text)
     mx = D.max(axis=1, keepdims=True)
     strong = D >= 0.5 * mx
     k = D.shape[1] - 1 - np.argmax(strong[:, ::-1], axis=1)
@@ -130,8 +124,8 @@ def refine_circle(im, cx, cy, r, lo=0.9, hi=1.08, alpha=None):
 
 
 def find_record(im, seed=1):
-    """Grootste goed-ondersteunde cirkel in de randen van de scan (RANSAC).
-    Werkt ook als de achtergrond niet egaal is (samengestelde scans, zwarte hoeken)."""
+    """Largest well-supported circle in the edges of the scan (RANSAC). Also works if the background is not plain
+    (composed scans, black corners)."""
     small = im.convert('L').copy(); scale = 700 / max(im.size); small = small.resize((int(im.width * scale), int(im.height * scale)))
     a = np.asarray(small).astype(float)
     gx = np.zeros_like(a); gy = np.zeros_like(a)
@@ -149,11 +143,11 @@ def find_record(im, seed=1):
         r = np.hypot(x1 - ux, y1 - uy)
         if not (0.25 * mind < r < 0.6 * mind): continue
         inl = np.abs(np.hypot(xs - ux, ys - uy) - r) < tol
-        # dekking = hoeveel van de omtrek echt rand heeft
+        # coverage = how much of the circumference really has an edge
         ang = np.floor((np.arctan2(ys[inl] - uy, xs[inl] - ux) + np.pi) / (2 * np.pi) * 180).astype(int)
         cov = len(np.unique(ang)) / 180
         if cov < 0.6: continue
-        key = (round(r / 4), cov)          # grootste cirkel eerst, dan beste dekking
+        key = (round(r / 4), cov)          # largest circle first, then best coverage
         if best is None or key > best[0]: best = (key, ux, uy, r)
     if best is None:
         return find_disc(im)
@@ -162,7 +156,7 @@ def find_record(im, seed=1):
 
 
 def printed_radius(im, cx, cy, r):
-    """Straal waar de bedrukking ophoudt en de doorzichtige buitenring begint."""
+    """Radius where the print ends and the transparent outer ring begins."""
     a = np.asarray(im.convert('L')).astype(float)
     rs = np.linspace(0.90, 1.0, 60); prof = []
     ang = np.linspace(0, 2 * np.pi, 360, endpoint=False)
@@ -179,8 +173,8 @@ def printed_radius(im, cx, cy, r):
 
 
 def to_srgb(im):
-    """Eigen kleurprofiel van de scan (bv. 'Generic RGB') omzetten naar sRGB.
-    Een alfakanaal dat (vrijwel) overal ondoorzichtig is (VueScan-png) telt niet als transparant."""
+    """Converts the scan's own colour profile (for example 'Generic RGB') to sRGB. An alpha channel that is opaque
+    (almost) everywhere (VueScan png) does not count as transparent."""
     import io
     from PIL import ImageCms
     icc = im.info.get('icc_profile')
@@ -194,9 +188,8 @@ def to_srgb(im):
 
 
 def load_rgb(src):
-    """RGB + alfa (of None). Samengevoegde scans (scan_stitch.py) hebben
-    transparantie: die wordt wit (zoals het deksel) voor het zoeken, en de alfa
-    gaat mee in het eindmasker zodat lege randjes niet zwart worden."""
+    """RGB + alpha (or None). Stitched scans (scan_stitch.py) have transparency: it becomes white (like the lid) for
+    the search, and the alpha joins the final mask so empty rims do not turn black."""
     raw = to_srgb(Image.open(src))
     if raw.mode != 'RGBA':
         return raw, None
@@ -206,10 +199,9 @@ def load_rgb(src):
 
 
 def text_line_angle(label, n=1600):
-    """Draaiing (graden, voor Image.rotate) die de rechte tekstregels op het
-    label horizontaal legt, of None. Letters worden tot regels samengevoegd;
-    alleen lange, rechte, gevulde regels tellen (geen tekeningen, geen ronde
-    randtekst), en minstens drie moeten het eens zijn."""
+    """Rotation (degrees, for Image.rotate) that makes the straight text lines on the label horizontal, or None.
+    Letters are merged into lines; only long, straight, filled lines count (no drawings, no round edge text), and
+    at least three must agree."""
     import cv2
     g = np.asarray(label.convert('L').resize((n, n))).astype(np.float32)
     yy, xx = np.ogrid[:n, :n]; d = np.hypot(xx - n / 2, yy - n / 2) / (n / 2)
@@ -240,9 +232,8 @@ def text_line_angle(label, n=1600):
 
 
 def label_line_refine(label):
-    """Laatste paar graden: draai zo dat de tekstregels zo scherp mogelijk
-    horizontaal liggen (rijprofiel). Alleen binnen ±LABEL_REFINE graden, na de
-    grove meting; licht en donker drukwerk tellen allebei."""
+    """The last few degrees: turn so that the text lines are as sharply horizontal as possible (row profile). Only
+    within LABEL_REFINE degrees, after the coarse measurement; light and dark print both count."""
     import cv2
     g = np.asarray(label.convert('L').resize((1200, 1200))).astype(np.float32)
     n = 1200
@@ -255,15 +246,14 @@ def label_line_refine(label):
     best = max((float(cv2.warpAffine(ink, cv2.getRotationMatrix2D((n / 2, n / 2), a, 1), (n, n)).sum(1).var()), a)
                for a in np.arange(-LABEL_REFINE, LABEL_REFINE + .01, .1))
     if abs(best[1]) >= LABEL_REFINE - .05 or abs(best[1]) < LABEL_REFINE_MIN:
-        return 0.0          # op de rand: geen duidelijke regels; klein: ruis van het ontwerp
+        return 0.0          # at the limit: no clear lines; small: noise of the design
     return float(best[1])
 
 
 def disc_text_angle(sq, vinyl=False):
-    """Hoek (graden, tegen de klok in) waarmee de rechte tekst op een cd/label
-    horizontaal komt te staan. Ronde randtekst geeft geen voorkeursrichting,
-    rechte regels wel. Daarna: liggen de regels horizontaal (rijen tekst) of
-    verticaal? Zo blijft alleen 'goed' of 'ondersteboven' over."""
+    """Angle (degrees, anticlockwise) that makes the straight text on a CD/label horizontal. Round edge text gives no
+    preferred direction, straight lines do. Then: are the lines horizontal (rows of text) or vertical? That leaves
+    only 'right' or 'upside down'."""
     import cv2
     a = np.asarray(sq.convert('L')).astype(np.float32)
     n = a.shape[0]; yy, xx = np.mgrid[0:n, 0:n]; rr = np.hypot(xx - n / 2, yy - n / 2) / (n / 2)
@@ -276,9 +266,9 @@ def disc_text_angle(sq, vinyl=False):
     h, _ = np.histogram(ang[m], bins=bins, weights=mag[m])
     h = np.convolve(np.r_[h[-20:], h, h[:20]], np.exp(-0.5 * (np.arange(-12, 13) / 3) ** 2), 'same')[20:-20]
     if h.max() < 1.6 * np.median(h):
-        return None                                    # geen duidelijke rechte tekst
+        return None                                    # no clear straight text
     a0 = float(bins[np.argmax(h)] + 0.125)
-    # rijen of kolommen? na rechtzetten: tekstregels geven een gestreept rijprofiel
+    # rows or columns? after straightening, text lines give a striped row profile
     best = None
     for extra in (0, 90):
         r = np.asarray(sq.convert('L').rotate(a0 + extra, resample=Image.BILINEAR, fillcolor=255)).astype(np.float32)
@@ -291,8 +281,8 @@ def disc_text_angle(sq, vinyl=False):
 
 
 def ocr_tool():
-    """Klein Swift-programmaatje (Apple Vision tekstherkenning); wordt bij het
-    eerste gebruik gecompileerd naast dit script. None als dat niet lukt."""
+    """Small Swift program (Apple Vision text recognition); compiled next to this script on first use. None if that
+    fails."""
     import subprocess
     here = os.path.dirname(os.path.abspath(__file__))
     src = os.path.join(here, 'sleeve_ocr.swift'); exe = os.path.join(here, 'sleeve_ocr')
@@ -318,10 +308,9 @@ def _words():
 
 
 def reading_sweep(img):
-    """Terugval als de hoek- en leesrichtingmeting het opgeven: draai het label in
-    stappen van 15 graden (met de vier standen van de tekstherkenning samen de hele
-    cirkel) en neem de stand waarin de meeste echte woorden gelezen worden.
-    Geeft de hoek (tegen de klok in) of None als geen stand duidelijk wint."""
+    """Fallback if the measurement of angle and reading direction gives up: turn the label in steps of 15 degrees
+    (with the four orientations of the text recognition that covers the whole circle) and take the orientation in
+    which most real words are read. Returns the angle (anticlockwise), or None if no orientation clearly wins."""
     import subprocess, tempfile
     exe = ocr_tool()
     if exe is None:
@@ -353,9 +342,8 @@ def reading_sweep(img):
 
 
 def reading_quadrant(img):
-    """Welke kant is boven? Apple's tekstherkenning leest de tekst in alle vier
-    de standen; de stand met de meeste echte woorden wint. Geeft 0/90/180/270
-    (graden tegen de klok in) of None als het niet duidelijk is."""
+    """Which side is up? Apple's text recognition reads the text in all four orientations; the one with most real
+    words wins. Returns 0/90/180/270 (degrees anticlockwise), or None if it is not clear."""
     import subprocess, tempfile
     exe = ocr_tool()
     if exe is None:
@@ -378,14 +366,14 @@ def reading_quadrant(img):
     best = max(score, key=score.get); rest = sorted(score.values())[-2]
     if score[best] < 6 or score[best] < 1.5 * rest:
         return None
-    # stand o = beeld zo draaien dat het rechtop leest; terug als hoek tegen de klok in
+    # orientation o = turn the image so that it reads upright; returned as an anticlockwise angle
     return {0: 0, 90: 90, 180: 180, 270: 270}[best]
 
 
 def clean_radius(im, cx, cy, r, alpha=None):
-    """Straal waarbinnen de plaat overal zijn eigen kleur heeft: de lichte
-    afgeschuinde rand (en schaduw) van de plaat valt erbuiten. Per richting de
-    buitenste straal met plaatkleur; het kleinste deel (5%) bepaalt de cirkel."""
+    """Radius within which the record has its own colour everywhere: the light bevelled edge (and shadow) of the
+    record falls outside it. Per direction the outermost radius with record colour; the smallest part (5%)
+    determines the circle."""
     import cv2
     a = np.asarray(im).astype(np.float32)
     lab = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2LAB).astype(np.float32)
@@ -399,7 +387,7 @@ def clean_radius(im, cx, cy, r, alpha=None):
     inner = rr < r * 0.95
     ref = np.median(P[:, inner].reshape(-1, 3), axis=0)
     d = np.sqrt(((P - ref) ** 2).sum(-1))
-    # tolerantie: wat de plaat zelf aan variatie heeft (groeven, licht)
+    # tolerance: the variation the record has itself (grooves, light)
     tol = max(14.0, float(np.percentile(d[:, inner], 95)) * 1.3)
     good = (d < tol) & ok
     out = []
@@ -412,14 +400,14 @@ def clean_radius(im, cx, cy, r, alpha=None):
 
 
 def already_cut(alpha):
-    """Is dit een al uitgeknipte schijf (ronde alfa met een transparant gat in
-    het midden)? Dan (cx, cy, r) van die alfa, anders None."""
+    """Is this a disc that was already cut out (round alpha with a transparent hole in the centre)? Then (cx, cy, r)
+    of that alpha, otherwise None."""
     import cv2
     if alpha is None:
         return None
     a = np.asarray(alpha) > 128
     H, W = a.shape
-    if a[H // 2 - 3:H // 2 + 4, W // 2 - 3:W // 2 + 4].any():   # geen gat in het midden
+    if a[H // 2 - 3:H // 2 + 4, W // 2 - 3:W // 2 + 4].any():   # no hole in the centre
         return None
     n, lab, st, _ = cv2.connectedComponentsWithStats(a.astype(np.uint8))
     if n < 2:
@@ -428,7 +416,7 @@ def already_cut(alpha):
     (cx, cy), r = cv2.minEnclosingCircle(cv2.findNonZero((lab == k).astype(np.uint8)))
     filled = cv2.findNonZero((lab == k).astype(np.uint8)).shape[0]
     holes = np.pi * r * r - filled
-    # schijf: bijna de hele cirkel gevuld, op het gat na (max ~25% van de oppervlakte)
+    # disc: almost the whole circle filled, except the hole (at most about 25% of the area)
     if not (0.0 <= holes / (np.pi * r * r) < 0.25) or r < 0.4 * min(H, W):
         return None
     return float(cx), float(cy), float(r)
@@ -508,7 +496,7 @@ def clean_cd_circle(im,cx,cy,r):
 
 
 def cut_disc(src, dst, angle=0, size=None, vinyl=False, hole=None, auto=False, allow_incomplete=False):
-    """Schijf uitknippen. size=None: volle resolutie (zo groot als de schijf in de scan)."""
+    """Cuts out a disc. size=None: full resolution (as large as the disc in the scan)."""
     import cv2
     with Image.open(src) as original:
         current_cut = original.info.get('sleeve_disc_cut',original.info.get('anouk_disc_cut')) in ('2','3')
@@ -517,20 +505,20 @@ def cut_disc(src, dst, angle=0, size=None, vinyl=False, hole=None, auto=False, a
     im, alpha = load_rgb(src)
     progress('Finding outer edge and center')
     if allow_incomplete and alpha is None: alpha = Image.new("L",im.size,255)
-    # zoeken op een werkkopie (snel, weinig geheugen), knippen uit het origineel
+    # search on a working copy (fast, little memory), cut from the original
     k = min(1.0, 4000 / max(im.size))
     ws = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS) if k < 1 else im
     wa = alpha.resize(ws.size, Image.BILINEAR) if (alpha is not None and k < 1) else alpha
     done = already_cut(wa)
     if done is not None:
-        # al eerder uitgeknipt (transparant rondom én gat in het midden): die rand
-        # is al goed; alleen opnieuw draaien/opslaan, niet nog eens bijsnijden
+        # already cut out (transparent all around and a hole in the centre): that edge is fine; only turn/save again,
+        # do not crop once more
         cx, cy, r = done; R = r
         # Already-cut images cannot restore a previously cropped rim; preserve their geometry.
     else:
         cx, cy, r = find_record(ws) if vinyl else find_disc(ws)
         cx, cy, r = refine_circle(ws, cx, cy, r, alpha=wa)
-        # vinyl: de hele plaat (binnen de lichte schuine rand), niet het label; cd: tot de bedrukte rand
+        # vinyl: the whole record (inside the light bevelled edge), not the label; cd: up to the printed edge
         R = clean_radius(ws, cx, cy, r, wa) if vinyl else printed_radius(ws, cx, cy, r)
         if not vinyl:
             face = np.asarray(ws.convert('RGB'))
@@ -552,11 +540,11 @@ def cut_disc(src, dst, angle=0, size=None, vinyl=False, hole=None, auto=False, a
         progress('Straightening the text on the label')
         skew_rejected = False
         small = sq.resize((1200, 1200), Image.LANCZOS) if size > 1200 else sq
-        if vinyl:                                        # alleen het label lezen, groot genoeg
+        if vinyl:                                        # read only the label, large enough
             lb = int(size * 0.18); c0 = size // 2
             lab_im = sq.crop((c0 - lb, c0 - lb, c0 + lb, c0 + lb)).resize((1600, 1600), Image.LANCZOS)
-            # Hoek op het label zelf meten: op de hele plaat (1200 px) is de
-            # labeltekst te klein en bleef een scheef label scheef.
+            # Measure the angle on the label itself: on the whole record (1200 px) the label text is too small and a
+            # skewed label stayed skewed.
             ta = disc_text_angle(lab_im) or 0.0
             if abs(((ta + 45) % 90) - 45) > MAX_LABEL_SKEW:
                 print(f'text: straightening angle {ta:+.1f} degrees unlikely, quarter turns only')
@@ -567,38 +555,37 @@ def cut_disc(src, dst, angle=0, size=None, vinyl=False, hole=None, auto=False, a
         else:
             ta = disc_text_angle(small, vinyl) or 0.0
             t1 = small.rotate(ta, resample=Image.BICUBIC, fillcolor=(255, 255, 255)) if ta else small
-        q = reading_quadrant(t1)                         # rechtop, op z'n kant of ondersteboven?
-        # sterk scheef label of geen duidelijke leesrichting: dan is ook de gewone
-        # kwartslag onbetrouwbaar (TGHT) en beslist de leesstand-zoektocht
+        q = reading_quadrant(t1)                         # upright, on its side or upside down?
+        # strongly skewed label or no clear reading direction: then the normal quarter turn is unreliable too (TGHT)
+        # and the search for the reading orientation decides
         swept = reading_sweep(lab_im) if vinyl and (q is None or skew_rejected) else None
         if q is not None and swept is None:
             ta = ta - q
             angle = ((ta + angle + 180) % 360) - 180
             print(f'text set upright: {ta:+.1f} degrees')
         elif swept is not None:
-            # Label met een misleidend ontwerp (schuine titel, strepen): de stand
-            # waarin de meeste echte woorden leesbaar zijn, in stappen van 15 graden
+            # Label with a misleading design (slanted title, stripes): the orientation in which most real words can be
+            # read, in steps of 15 degrees
             swept += label_line_refine(lab_im.rotate(swept, resample=Image.BICUBIC, fillcolor=(255, 255, 255)))
             angle = ((swept + angle + 180) % 360) - 180
             print(f'text set upright via reading sweep: {swept:+.1f} degrees')
         elif ta and not skew_rejected:
-            # Leesrichting onbekend, scheefstand wel gemeten: die alvast rechtzetten;
-            # de kwartslag volgt uit de Discogs-foto of de gebruiker (DEENA A op 600 dpi).
+            # Reading direction unknown, but skew measured: straighten that already; the quarter turn follows from the
+            # Discogs photo or the user (DEENA A at 600 dpi).
             angle = ((ta + angle + 180) % 360) - 180
             print(f'text: no clear reading direction, only skew corrected: {ta:+.1f} degrees')
         else:
             print('text: no clear reading direction found, not rotated')
         if vinyl:
-            # Laatste controle op de rechte tekstregels zelf (tracklijst). De meting
-            # hierboven kijkt naar het hele label; een tekening misleidt die
-            # (Hotel New York kant A bleef 1,5 graden scheef).
+            # Last check on the straight text lines themselves (tracklist). The measurement above looks at the whole
+            # label; a drawing misleads it (Hotel New York side A stayed 1.5 degrees skewed).
             rest = text_line_angle(lab_im.rotate(angle, resample=Image.BICUBIC, fillcolor=(255, 255, 255)) if angle else lab_im)
             if rest is not None and abs(rest) >= TEXT_LINE_MIN:
                 angle = ((angle + rest + 180) % 360) - 180
                 print(f'text lines re-measured: another {rest:+.1f} degrees adjusted')
     if angle:
         sq = sq.rotate(angle, resample=Image.BICUBIC, fillcolor=(255, 255, 255))
-    m = np.zeros((size, size), np.uint8)                 # schijf met gat, zachte randen
+    m = np.zeros((size, size), np.uint8)                 # disc with hole, soft edges
     c16 = int(round(size / 2 * 16))
     cv2.circle(m, (c16, c16), int(size / 2 * 16) - 8, 255, -1, cv2.LINE_AA, shift=4)
     cv2.circle(m, (c16, c16), int(size * hole / 2 * 16), 0, -1, cv2.LINE_AA, shift=4)
@@ -627,7 +614,7 @@ def cut_disc(src, dst, angle=0, size=None, vinyl=False, hole=None, auto=False, a
     out.paste((0,0,0,0),(0,0,size,size),transparent)
     progress('Saving cut-out disc')
     out.save(dst, compress_level=1, pnginfo=metadata)
-    print(f'uitgeknipt: {size}x{size} px')
+    print(f'cut out: {size}x{size} px')
 
 
 def _bbox_area(mask_img):
@@ -639,7 +626,7 @@ def _bbox_area(mask_img):
 
 
 def skew_angle(im, maxdeg=8.0, mask=None):
-    """Hoek waarbij de hoes het kleinste rechte kader heeft = recht."""
+    """Angle at which the sleeve has the smallest straight bounding box = straight."""
     if mask is None:
         small = im.copy(); small.thumbnail((600, 600))
         mask = content_mask(small)
@@ -654,9 +641,8 @@ def skew_angle(im, maxdeg=8.0, mask=None):
 
 
 def dominant_angle(rgb, valid, maxdeg=8.0):
-    """Hoek om recht te zetten uit de hoofdrichting van alle randen in de hoes
-    (tekst, drukwerk, hoesranden). Randen naast niet-gescande (transparante)
-    delen tellen niet: een kaarsrechte scanrand zou de hoek scheef trekken."""
+    """Straightening angle from the main direction of all edges in the sleeve (text, print, sleeve edges). Edges next
+    to parts that were not scanned (transparent) do not count: a dead straight scan edge would pull the angle off."""
     import cv2
     s = 1600 / max(rgb.shape[:2])
     small = cv2.resize(rgb, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
@@ -669,15 +655,15 @@ def dominant_angle(rgb, valid, maxdeg=8.0):
     bins = np.arange(-maxdeg, maxdeg + 0.05, 0.05)
     h, _ = np.histogram(a[m], bins=bins, weights=mag[m])
     h = np.convolve(h, np.exp(-0.5 * (np.arange(-20, 21) / 6) ** 2), 'same')
-    if h.max() < 2.2 * np.median(h):                   # geen duidelijke richting (geen tekst): niet draaien
+    if h.max() < 2.2 * np.median(h):                   # no clear direction (no text): do not turn
         return 0.0
     return float(bins[np.argmax(h)] + 0.025)
 
 
 def cover_rect(im):
-    """Kleinste gedraaide rechthoek om de hoes, op volle schaal: ((cx, cy), (w, h), hoek).
-    Deksel = egale kleur van de scanrand; de hoes = grootste aaneengesloten vlak
-    dat daar duidelijk van afwijkt (stofjes en schaduwlijntjes vallen weg)."""
+    """Smallest rotated rectangle around the sleeve, at full scale: ((cx, cy), (w, h), angle). Lid = plain colour of
+    the scan edge; the sleeve = the largest connected area that clearly deviates from it (specks and shadow lines
+    drop out)."""
     import cv2
     a = np.asarray(im)
     s = 1500 / max(a.shape[:2])
@@ -701,16 +687,15 @@ def cover_rect(im):
 
 
 def edge_rect(im):
-    """Voor witte hoezen op het witte deksel (kleur zegt dan niets): de hoes
-    zoeken aan zijn snijranden, die als dunne lichte of donkere lijn te zien
-    zijn. Per zijde de buitenste lange rechte lijn in de buitenste 12%.
-    Geeft ((cx, cy), (w, h), hoek) zoals cover_rect, of None."""
+    """For white sleeves on the white lid (colour says nothing then): find the sleeve by its cut edges, visible as a
+    thin light or dark line. Per side the outermost long straight line in the outer 12%. Returns ((cx, cy), (w, h),
+    angle) like cover_rect, or None."""
     import cv2
     g0 = np.asarray(im.convert('L'))
     s = 1600 / max(g0.shape)
     g = cv2.resize(g0, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     H, W = g.shape
-    # hoek uit de lange rechte lijnen in de buitenste band (de snijranden zelf)
+    # angle from the long straight lines in the outer band (the cut edges themselves)
     e0 = cv2.Canny(cv2.GaussianBlur(g, (3, 3), 0), 8, 24)
     L = cv2.HoughLinesP(e0, 1, np.pi / 3600, 150, minLineLength=int(0.4 * min(H, W)), maxLineGap=25)
     phi = 0.0
@@ -723,13 +708,13 @@ def edge_rect(im):
         if ok.any():
             ln = np.hypot(L[:, 2] - L[:, 0], L[:, 3] - L[:, 1])
             phi = float(np.median(np.repeat(ang[ok], (ln[ok] / 10).astype(int) + 1)))
-    R = cv2.getRotationMatrix2D((W / 2, H / 2), phi, 1.0)          # recht leggen
+    R = cv2.getRotationMatrix2D((W / 2, H / 2), phi, 1.0)          # straighten
     gr = cv2.warpAffine(g, R, (W, H), borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
     inside = cv2.warpAffine(np.ones_like(g), R, (W, H), flags=cv2.INTER_NEAREST)
-    e = 4                                              # scanrand zelf niet meetellen
+    e = 4                                              # do not count the scan edge itself
     inside = cv2.erode(inside, np.ones((2 * e + 1, 2 * e + 1), np.uint8)) > 0
-    # mediaanhelderheid per kolom/rij over het middendeel: tekst telt niet mee,
-    # de snijrand (ook een zachte) is een stap in dat profiel
+    # median brightness per column/row over the middle part: text does not count, the cut edge (also a soft one) is a
+    # step in that profile
     gm = np.where(inside, gr, np.nan)
     with np.errstate(all='ignore'):
         colp = np.nanmedian(gm[int(H * .2):int(H * .8)], axis=0)
@@ -741,25 +726,25 @@ def edge_rect(im):
         rng = range(hi - 1, lo - 1, -1) if from_end else range(lo, hi)
         for i in rng:
             if np.isfinite(step[i]) and step[i] >= 4:
-                # de snijrand is een dun schaduwlijntje (dal) of lichtrandje (top)
-                # vlak na de eerste stap; neem dat, niet een rand van het drukwerk
+                # the cut edge is a thin shadow line (dip) or light rim (peak) right after the first step; take that,
+                # not an edge of the print
                 win = int(0.025 * len(p))
                 a_, b_ = (max(lo, i - win), i + 1) if from_end else (i, min(hi, i + win + 1))
                 seg = np.nan_to_num(p[a_:b_], nan=np.nanmedian(p))
                 outside = np.nanmedian(p[max(0, i - 8):i]) if not from_end else np.nanmedian(p[i + 1:i + 9])
                 if not np.isfinite(outside):
                     outside = seg[-1] if from_end else seg[0]
-                q = seg[::-1] if from_end else seg           # van buiten naar binnen
+                q = seg[::-1] if from_end else seg           # from outside to inside
                 ext = None
                 for j0 in range(len(q)):
-                    if q[j0] <= outside - 10:                    # schaduwlijn (dal)?
+                    if q[j0] <= outside - 10:                    # shadow line (dip)?
                         jm = j0
                         while jm + 1 < len(q) and q[jm + 1] <= q[jm]:
                             jm += 1
                         if jm + 1 < len(q) and q[jm + 1:jm + 16].max() - q[jm] >= 10:
                             ext = jm
                         break
-                    if q[j0] >= outside + 8:                     # lichtrandje (top)?
+                    if q[j0] >= outside + 8:                     # light rim (peak)?
                         jm = j0
                         while jm + 1 < len(q) and q[jm + 1] >= q[jm]:
                             jm += 1
@@ -772,9 +757,9 @@ def edge_rect(im):
         return None
     l = outer(colp, 0, int(W * .12), False); r = outer(colp, int(W * .88), W, True)
     t = outer(rowp, 0, int(H * .12), False); b = outer(rowp, int(H * .88), H, True)
-    if sum(v is None for v in (l, t, r, b)) > 1:          # minstens 3 snijranden zichtbaar
+    if sum(v is None for v in (l, t, r, b)) > 1:          # at least 3 cut edges visible
         return None
-    # zijde zonder lijn: hoes loopt tot de scanrand
+    # side without a line: the sleeve runs to the scan edge
     l = 0 if l is None else l; t = 0 if t is None else t
     r = W - 1 if r is None else r; b = H - 1 if b is None else b
     if (r - l) < 0.5 * W or (b - t) < 0.5 * H:
@@ -786,8 +771,8 @@ def edge_rect(im):
 
 
 def good_rect(im):
-    """cover_rect, maar alleen als de hoes helemaal op de scan ligt (deksel
-    rondom), het grootste deel van de scan vult en niet erg scheef ligt."""
+    """cover_rect, but only if the sleeve lies completely on the scan (lid all around), fills most of the scan and is
+    not very skewed."""
     rect = cover_rect(im)
     if rect is None:
         return None
@@ -801,22 +786,21 @@ def good_rect(im):
 
 
 def print_frame(g):
-    """Gedrukt kader (lange rechte lijnen bij de rand)? Zoekt per zijde in de
-    buitenste 22% de sterkste rechte lijn over (bijna) de hele lengte.
-    Geeft (links, boven, rechts, onder) in pixels of None."""
+    """Printed frame (long straight lines near the edge)? Per side, finds the strongest straight line over (almost)
+    the full length in the outer 22%. Returns (left, top, right, bottom) in pixels or None."""
     import cv2
     gf = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 1.5)
     gx = np.abs(cv2.Sobel(gf, cv2.CV_32F, 1, 0)); gy = np.abs(cv2.Sobel(gf, cv2.CV_32F, 0, 1))
     H, W = g.shape[:2]
-    # een lijn telt alleen als hij over het middendeel doorloopt
+    # a line only counts if it continues over the middle part
     px = (gx[int(H * .15):int(H * .85)] > 25).mean(axis=0); py = (gy[:, int(W * .15):int(W * .85)] > 25).mean(axis=1)
     def peak(p, lo, hi, from_end=False):
-        # buitenste sterke lijn (de buitenkant van het kader), niet de sterkste
+        # outermost strong line (the outside of the frame), not the strongest
         seg = p[lo:hi]; idx = np.where(seg >= 0.6)[0]
         if not len(idx):
             i = lo + int(np.argmax(seg)); return i, p[i]
         i = lo + (idx[-1] if from_end else idx[0])
-        j = i                                              # top van die piek
+        j = i                                              # top of that peak
         while 0 < j < len(p) - 1 and p[j + (-1 if from_end else 1)] > p[j]:
             j += (-1 if from_end else 1)
         return j, p[j]
@@ -828,10 +812,9 @@ def print_frame(g):
 
 
 def border_depths(rgb):
-    """Effen gekleurde rand rondom (bv. groene of gele hoesrand)? Per zijde: hoe
-    ver loopt de kleur van de buitenkant naar binnen door (mediaan over het
-    middendeel van die zijde, zodat losse tekst niet telt). Geeft
-    (links, boven, rechts, onder) in pixels of None."""
+    """Plain coloured border all around (for example a green or yellow sleeve border)? Per side: how far the colour of
+    the outside continues inwards (median over the middle part of that side, so loose text does not count). Returns
+    (left, top, right, bottom) in pixels or None."""
     import cv2
     a = np.asarray(rgb).astype(np.uint8)
     H, W = a.shape[:2]
@@ -849,7 +832,7 @@ def border_depths(rgb):
         if not len(idx):
             return None
         out[k] = e + int(idx[0])
-    # de rand moet effen zijn over de hele zijde (geen foto die toevallig donker is)
+    # the border must be plain over the whole side (not a photo that happens to be dark)
     strips = {'l': lab[int(H * .1):int(H * .9), e:e + 15], 't': lab[e:e + 15, int(W * .1):int(W * .9)],
               'r': lab[int(H * .1):int(H * .9), W - e - 15:W - e], 'b': lab[H - e - 15:H - e, int(W * .1):int(W * .9)]}
     for k, st in strips.items():
@@ -857,13 +840,13 @@ def border_depths(rgb):
         if (np.sqrt(((st.reshape(-1, 3) - ref) ** 2).sum(axis=1)) < 12).mean() < 0.9:
             return None
     refs = [np.median(profs[k][e:e + 20], axis=0) for k in 'ltrb']
-    if max(np.linalg.norm(r - refs[0]) for r in refs) > 15:   # niet overal dezelfde randkleur
+    if max(np.linalg.norm(r - refs[0]) for r in refs) > 15:   # not the same border colour everywhere
         return None
     return out['l'], out['t'], W - 1 - out['r'], H - 1 - out['b']
 
 
 def frame_angle(g):
-    """Hoek van de lange rechte drukwerk-lijnen (graden, tegen de klok in om recht te zetten) of None."""
+    """Angle of the long straight print lines (degrees, anticlockwise to straighten) or None."""
     import cv2
     s = 1600 / max(g.shape)
     sm = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
@@ -881,16 +864,15 @@ def frame_angle(g):
 
 
 def crop_single_cover(im, dst, rect, straighten=True, extra=0.0):
-    """Losse hoes-scan. Recht op het drukwerk als er een gedrukt kader/lange
-    rechte lijnen zijn (anders op de gesneden randen), en bij een kader zo
-    bijsnijden dat de rand rondom even breed is."""
+    """Single sleeve scan. Straight on the print if there is a printed frame or long straight lines (otherwise on the
+    cut edges), and with a frame cropped so that the border is equally wide all around."""
     (cx, cy), (rw, rh), ang = rect
     g = np.asarray(im.convert('L'))
     fa = frame_angle(g) if straighten else None
-    a = ((fa if fa is not None else ang) if straighten else 0.0) + extra   # zelfde richting als cv2 (omlaag-rechts = +)
+    a = ((fa if fa is not None else ang) if straighten else 0.0) + extra   # same direction as cv2 (down-right = +)
     bg = tuple(int(v) for v in np.median(np.concatenate([np.asarray(im)[0], np.asarray(im)[-1]]), axis=0))
     big = im.rotate(a, resample=Image.BICUBIC, expand=True, fillcolor=bg)
-    # hoesmasker meedraaien en het grootste rechte kader dat helemaal hoes is
+    # turn the sleeve mask along and take the largest straight box that is completely sleeve
     import cv2
     m = Image.fromarray(np.zeros(g.shape, np.uint8))
     d = ImageDraw.Draw(m)
@@ -908,7 +890,7 @@ def crop_single_cover(im, dst, rect, straighten=True, extra=0.0):
         elif k == 'b': b -= 1
         elif k == 'l': l += 1
         else: r -= 1
-    inset = int(0.006 * max(r - l, b - t)) + 2           # schaduw/rafel van de snijrand
+    inset = int(0.006 * max(r - l, b - t)) + 2           # shadow/fray of the cut edge
     l, t, r, b = l + inset, t + inset, r - inset, b - inset
     crop = big.crop((l, t, r + 1, b + 1))
     fr = border_depths(crop.convert('RGB'))
@@ -916,9 +898,9 @@ def crop_single_cover(im, dst, rect, straighten=True, extra=0.0):
         fl, ft, frr, fb = fr; W, H = crop.size
         ms = [fl, ft, W - 1 - frr, H - 1 - fb]
         if max(ms) - min(ms) > 0.04 * max(W, H) or min(ms) < 0.005 * max(W, H):
-            fr = None                                      # geen echt kader (of erg scheef gedrukt)
+            fr = None                                      # no real frame (or printed very skewed)
     if fr is not None:
-        mrg = min(ms)                                      # zelfde rand rondom
+        mrg = min(ms)                                      # same border all around
         crop = crop.crop((fl - mrg, ft - mrg, frr + mrg + 1, fb + mrg + 1))
         print(f'frame found: border around {mrg} px')
     crop.save(dst)
@@ -926,15 +908,14 @@ def crop_single_cover(im, dst, rect, straighten=True, extra=0.0):
 
 
 def crop_cover(src, dst, straighten=True, extra=0.0):
-    """extra: handmatige bijdraai (graden, tegen de klok in) bovenop de automatische hoek."""
+    """extra: manual extra rotation (degrees, anticlockwise) on top of the automatic angle."""
     raw = to_srgb(Image.open(src))
     if raw.mode == 'RGBA' and (np.asarray(raw.getchannel('A')) < 128).mean() < 0.01 \
             and (good_rect(raw.convert('RGB')) is not None or edge_rect(raw.convert('RGB')) is not None):
-        raw = raw.convert('RGB')                       # VueScan-png: alfa (vrijwel) overal dicht, gewone scan
+        raw = raw.convert('RGB')                       # VueScan png: alpha opaque (almost) everywhere, normal scan
     if raw.mode == 'RGBA':
-        # samengevoegde scan (scan_stitch.py): transparant = geen scan. Restjes
-        # scannerdeksel zijn smalle reepjes; de hoes is waar rijen/kolommen
-        # grotendeels gevuld zijn.
+        # stitched scan (scan_stitch.py): transparent = no scan. Remains of the scanner lid are narrow strips; the
+        # sleeve is where rows/columns are mostly filled.
         rgba = raw.convert('RGBA')
         im = Image.new('RGB', rgba.size, (255, 255, 255)); im.paste(rgba, mask=rgba.split()[3])
         alpha = np.asarray(rgba.split()[3]) > 128
@@ -947,8 +928,8 @@ def crop_cover(src, dst, straighten=True, extra=0.0):
         rows = np.where(valid.mean(axis=1) > 0.85 * valid.mean(axis=1).max())[0]
         cols = np.where(valid.mean(axis=0) > 0.85 * valid.mean(axis=0).max())[0]
         t, b, l, r = rows[0], rows[-1], cols[0], cols[-1]
-        # kader naar binnen tot elke rand (bijna) helemaal hoes is: geen witte
-        # hoekjes waar geen scan was of die door het draaien leeg zijn
+        # move the box inwards until every edge is (almost) completely sleeve: no white corners where there was no
+        # scan or that became empty by turning
         for _ in range(2000):
             fr = {'t': valid[t, l:r + 1].mean(), 'b': valid[b, l:r + 1].mean(),
                   'l': valid[t:b + 1, l].mean(), 'r': valid[t:b + 1, r].mean()}
@@ -965,7 +946,7 @@ def crop_cover(src, dst, straighten=True, extra=0.0):
     im = raw.convert('RGB')
     rect = good_rect(im)
     if rect is None:
-        rect = edge_rect(im)                            # witte hoes op wit deksel
+        rect = edge_rect(im)                            # white sleeve on white lid
     if rect is not None:
         return crop_single_cover(im, dst, rect, straighten, extra)
     a = (skew_angle(im) if straighten else 0.0) + extra
@@ -974,7 +955,7 @@ def crop_cover(src, dst, straighten=True, extra=0.0):
         im = im.rotate(a, resample=Image.BICUBIC, expand=True, fillcolor=bg)
     m = content_mask(im)
     rows = np.where(m.mean(axis=1) > 0.02)[0]; cols = np.where(m.mean(axis=0) > 0.02)[0]
-    # 0,4% naar binnen: geen randje achtergrond/schaduw langs de kant
+    # 0.4% inwards: no rim of background/shadow along the side
     ix = int((cols[-1] - cols[0]) * 0.004) if a else 0; iy = int((rows[-1] - rows[0]) * 0.004) if a else 0
     im.crop((cols[0] + ix, rows[0] + iy, cols[-1] + 1 - ix, rows[-1] + 1 - iy)).save(dst)
     return a
@@ -1012,9 +993,9 @@ def main_with_memory():
             if re.search(r'_(side[a-d]|sideone|sidetwo|lp\d?|vinyl)$', b):
                 cut_disc(src, dst, angles.get(b, 0), vinyl=True); print('vinyl ', b)
             elif re.search(r'_(cd|cd\d|dvd|dvd\d|disc\d?)$', b):
-                cut_disc(src, dst, angles.get(b, 0)); print('schijf', b)
+                cut_disc(src, dst, angles.get(b, 0)); print('disc', b)
             else:
-                crop_cover(src, dst); print('hoes  ', b)
+                crop_cover(src, dst); print('sleeve', b)
 
 
 if __name__ == '__main__':

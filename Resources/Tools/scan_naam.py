@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Bestandsnaam volgens het collectieschema uit een Discogs-link.
+"""File name in the collection scheme, from a Discogs link.
 
-  python3 scan_naam.py <discogs-link> <kant> [variant]  -> bv. 2016_graduated_fool_vinyl_musiconvinyl_silver_sidea
-  variant (optioneel, vóór de kant): bv. remixes, radio, v2 — als twee uitgaven anders dezelfde naam krijgen
+python3 scan_naam.py <discogs-link> <side> [variant]
+  -> for example 2016_graduated_fool_vinyl_musiconvinyl_silver_sidea
+variant (optional, before the side): for example remixes, radio, v2, when two releases would get the same name
 
-Schema: jaar_titel_formaat_label_land[_variant]_kant
-  - jaar = jaar van deze uitgave, land voluit (usa mag); vinyl krijgt geen land
-  - variant = kleur van het vinyl (uit de formaatomschrijving), of promo
-"""
+Scheme: year_title_format_label_country[_variant]_side
+- year = year of this release, country in full (usa is allowed); vinyl gets no country
+- variant = colour of the vinyl (from the format description), or promo"""
 import json, re, sys, unicodedata, urllib.request
 
 UA = 'Sleeve/0.3.1'
@@ -22,8 +22,8 @@ TOKENS = ('year', 'title', 'format', 'label', 'country', 'colour', 'variant', 'c
 
 
 def template():
-    """Het naamsjabloon uit Instellingen (SLEEVE_NAME_TEMPLATE). Onbekende onderdelen tellen niet; zonder 'part' komt het
-    onderdeel er achteraan (anders krijgen voor- en achterkant dezelfde naam)."""
+    """The name template from Settings (SLEEVE_NAME_TEMPLATE). Unknown parts do not count; without 'part' the part is
+    added at the end (otherwise front and back get the same name)."""
     import os
     t = [x for x in (os.environ.get('SLEEVE_NAME_TEMPLATE') or DEFAULT_TEMPLATE).strip().lower().replace(' ', '_').split('_') if x in TOKENS]
     if not t:
@@ -34,7 +34,7 @@ def template():
 
 
 def slug(t):
-    t = t or ''                                       # Discogs geeft soms null (bv. geen land)
+    t = t or ''                                       # Discogs sometimes returns null (for example no country)
     t = unicodedata.normalize('NFKD', t).encode('ascii', 'ignore').decode().lower()
     t = re.sub(r"['’]", '', t)
     return re.sub(r'[^a-z0-9]+', '_', t).strip('_')
@@ -45,7 +45,7 @@ def get(url):
 
 
 def fetch(url):
-    """Ophalen via scan_net: één keer per adres, onthouden, opnieuw proberen bij 'te veel aanvragen'."""
+    """Fetches through scan_net: once per address, remembered, retried on 'too many requests'."""
     import os, sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import scan_net
@@ -67,7 +67,7 @@ def naam(url, kant, extra='', year=''):
         raise ValueError('This Discogs link is for vinyl, but the scan is a CD. Use the link of the CD release.')
     if kant.startswith('side') and formats.intersection({'cd','cdr'}) and 'vinyl' not in formats:
         raise ValueError('This Discogs link is for a CD, but the scan is vinyl. Use the link of the vinyl release.')
-    jaar = str(year).strip() if str(year or '').strip().isdigit() else str(r.get('year') or (r.get('released') or '0000')[:4])   # jaartal kan de gebruiker verbeteren
+    jaar = str(year).strip() if str(year or '').strip().isdigit() else str(r.get('year') or (r.get('released') or '0000')[:4])   # the user can correct the year
     titel = slug(r.get('title'))
     fm = (r.get('formats') or [{}])[0]
     fname = (fm.get('name') or '').lower()
@@ -79,20 +79,20 @@ def naam(url, kant, extra='', year=''):
     else:
         formaat = slug(fname) or 'unknown'
     labels = [slug((l.get('name') or '').split('(')[0]).replace('_', '') for l in (r.get('labels') or [])]
-    voorkeur = ['musiconvinyl', 'goldilox', 'dino', 'emi', 'bmg', 'sony', 'columbia']   # labels uit het schema
+    voorkeur = ['musiconvinyl', 'goldilox', 'dino', 'emi', 'bmg', 'sony', 'columbia']   # labels from the scheme
     label = next((v for v in voorkeur if any(v in l for l in labels)), labels[0] if labels else '')
     if label.startswith('universal') and jaar.isdigit() and int(jaar) >= 2009 and any((a.get('name') or '').split('(')[0].strip().casefold()=='anouk' for a in r.get('artists',[])):
-        label = 'goldilox'                              # Anouk bij Universal = eigen label Goldilox
-    land = '' if formaat == 'vinyl' else (LANDEN.get(r.get('country') or '', slug(r.get('country'))) or 'netherlands')   # leeg = netherlands
+        label = 'goldilox'                              # Anouk on Universal = own label Goldilox
+    land = '' if formaat == 'vinyl' else (LANDEN.get(r.get('country') or '', slug(r.get('country'))) or 'netherlands')   # empty = netherlands
     kleur = next((k for k in KLEUREN if k in desc), '')
     if formaat == 'vinyl' and not kleur:
         kleur = 'black'
     promo = 'promo' in desc
     if promo and formaat in ('cd', 'cdsingle', 'maxicd', 'cdr'):
-        formaat, promo = 'promocd', False               # zoals in de bestaande namen
+        formaat, promo = 'promocd', False               # as in the existing names
     variant = '_'.join(x for x in [kleur, 'promo' if promo else ''] if x)
-    # Sleeve 0.5.60: eigen naamsjabloon (Instellingen, SLEEVE_NAME_TEMPLATE), onderdelen met _ ertussen. Standaard het
-    # collectieschema hieronder; lege onderdelen vallen weg.
+    # Sleeve 0.5.60: own name template (Settings, SLEEVE_NAME_TEMPLATE), parts joined with _. The default is the
+    # collection scheme below; empty parts are left out.
     waarden = {'year': jaar, 'title': titel, 'format': formaat, 'label': label, 'country': land, 'colour': kleur,
                'variant': '_'.join(x for x in [variant, slug(extra)] if x), 'catno': slug((r.get('labels') or [{}])[0].get('catno')),
                'date': (r.get('released') or '').replace('-', '') if re.fullmatch(r'\d{4}-\d{2}-\d{2}', r.get('released') or '') else '',

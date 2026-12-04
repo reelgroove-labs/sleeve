@@ -27,8 +27,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     prefix='Sleeve-'+sys.argv[2]+'/'
     for name in ['Install image components.command','scripts/setup-runtime.sh','Sleeve.app/Contents/MacOS/Sleeve','Sleeve.app/Contents/Resources/Tools/sleeve_ocr']:
         entry=z.getinfo(prefix+name)
-        assert entry.external_attr>>16 & 0o111, 'Uitvoerrechten ontbreken: '+name
-print('ZIP intact; installer, script en app zijn uitvoerbaar.')
+        assert entry.external_attr>>16 & 0o111, 'Execute permission missing: '+name
+print('ZIP intact; installer, script and app are executable.')
 PY
 # Verify the permissions after real macOS extraction too.
 /usr/bin/ditto -x -k "$ZIP" "$STAGE_ROOT/Uitgepakt"

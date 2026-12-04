@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Eén onderdeel door de feitenroute: samenvoegen, uitsnijden op feiten, rechtop,
-beslissing van de gebruiker toepassen, naam geven.
+"""One part through the facts route: stitch, cut out by facts, set upright, apply the user's decision, give it a name.
 
-Uitkomst per onderdeel: GOED, of TWIJFEL met de reden en de keuzes. Bij TWIJFEL gokt
-Sleeve niet; de gebruiker kiest, en die keuze wordt per onderdeel onthouden
-(.sleeve-beslissingen.json in de map met de scans) en de volgende keer toegepast.
+Result per part: GOED (good), or TWIJFEL (doubt) with the reason and the choices. With TWIJFEL Sleeve does not
+guess; the user chooses, and that choice is remembered per part (.sleeve-beslissingen.json in the folder with the
+scans) and applied next time.
 
-Gebruik (vanuit studio_bridge.py):
-  scan_feitenroute.py --part sidea --discogs <link> --out <map> --work <tijdelijke map> scan1 scan2 ...
-  [--decision '{"crop":"square","rotate":90}']
-Schrijft op stdout één JSON-regel met de uitkomst.
-"""
+Usage (from studio_bridge.py):
+  scan_feitenroute.py --part sidea --discogs <link> --out <folder> --work <temporary folder> scan1 scan2 ...
+[--decision '{"crop":"square","rotate":90}']
+Writes one JSON line with the result to stdout."""
 import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import numpy as np, cv2
@@ -24,12 +22,12 @@ ROTATE = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_C
 
 
 def step(text):
-    """Wat er nu gebeurt, voor de voortgang in de app (via de bridge)."""
+    """What is happening now, for the progress in the app (through the bridge)."""
     print('SLEEVE_STEP ' + text, file=sys.stderr, flush=True)
 
 
 def key_for(scans):
-    """Een onderdeel herken je aan zijn scans (namen, gesorteerd)."""
+    """A part is recognised by its scans (names, sorted)."""
     return '|'.join(sorted(os.path.basename(s) for s in scans))
 
 
@@ -41,7 +39,7 @@ def load_decisions(folder):
 
 
 def fingerprint(scans):
-    """Grootte en wijzigtijd per scan: een nieuwe scan met dezelfde naam is een ander onderdeel."""
+    """Size and modification time per scan: a new scan with the same name is another part."""
     out = {}
     for s in scans:
         try:
@@ -52,9 +50,9 @@ def fingerprint(scans):
 
 
 def remembered(folder, scans):
-    """De onthouden beslissing voor precies deze scans. Feit: een beslissing gold voor wat jij zag;
-    is een scan sindsdien vervangen (zelfde naam, andere inhoud), dan geldt hij niet meer
-    (0.5.29: een nieuwe scan kreeg stil 'zo laten' van de oude)."""
+    """The remembered decision for exactly these scans. Fact: a decision was about what you saw; if a scan was
+    replaced since (same name, other content), it no longer applies (0.5.29: a new scan silently got 'leave as is'
+    from the old one)."""
     got = load_decisions(folder).get(key_for(scans), {})
     if got.get('files') != fingerprint(scans):
         return {}
@@ -67,12 +65,12 @@ def save_decision(folder, scans, part, decision):
     try:
         json.dump(data, open(os.path.join(folder, DECISIONS), 'w'), indent=1, ensure_ascii=False)
     except OSError:
-        pass                                               # alleen-lezen map: dan niet onthouden
+        pass                                               # read-only folder: then do not remember
 
 
 def release_data(discogs):
-    """De release van Discogs (via scan_net: één keer opgehaald, daarna uit het geheugen), of None
-    zonder link. Lukt het ophalen niet, dan komt de fout omhoog; de aanroeper meldt hem."""
+    """The release from Discogs (through scan_net: fetched once, then from the cache), or None without a link. If
+    fetching fails, the error is raised; the caller reports it."""
     import scan_naam as N
     m = re.search(r'/(release|master)/(\d+)', discogs or '')
     if not m:
@@ -84,7 +82,7 @@ def release_data(discogs):
 
 
 def release_words(discogs, disc=False):
-    """Bekende tekst van de release: artiest, titel, tracks, labels (feit voor rechtop)."""
+    """Known text of the release: artist, title, tracks, labels (fact for setting upright)."""
     r = release_data(discogs)
     if not r:
         return []
@@ -98,7 +96,7 @@ def release_words(discogs, disc=False):
 
 
 def release_format(discogs):
-    """Feit (Discogs): cd of vinyl."""
+    """Fact (Discogs): CD or vinyl."""
     r = release_data(discogs)
     if not r:
         return None
@@ -107,15 +105,15 @@ def release_format(discogs):
 
 
 def scan_resolution(path, release_dpi=0.0):
-    """Feit: de resolutie uit het bestand (EXIF/JFIF, zie scan_dpi); staat die er niet
-    betrouwbaar in, dan die van de andere scans van deze release (zelfde scanner)."""
+    """Fact: the resolution from the file (EXIF/JFIF, see scan_dpi); if it holds no reliable one, that of the other
+    scans of this release (same scanner)."""
     import scan_dpi
     return scan_dpi.read(path) or (release_dpi if release_dpi and 50 < release_dpi < 5000 else 0.0)
 
 
 def already_cut(path, spec, release_dpi=0.0, inset_mm=0.0):
-    """Is dit beeld al uitgesneden? Het zichtbare deel (niet-transparant) heeft dan al de
-    maat die de feiten voor dit onderdeel geven. Geeft (beeld, notitie) of None."""
+    """Was this image already cut out? The visible (non-transparent) part then already has the size the facts give for
+    this part. Returns (image, note) or None."""
     dpi = scan_resolution(path, release_dpi)
     img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if img is None:
@@ -127,12 +125,12 @@ def already_cut(path, spec, release_dpi=0.0, inset_mm=0.0):
         ys, xs = np.nonzero(img[:, :, 3] > 0)
         if not len(xs):
             return None
-        cut_out = (img[:, :, 3] == 0).any()                # transparant eromheen: al uitgesneden
+        cut_out = (img[:, :, 3] == 0).any()                # transparent around it: already cut out
         img = img[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     inferred = False
     if not dpi and cut_out:
-        # Geen resolutie in het bestand, maar wel al uitgesneden: de bekende maat van het
-        # onderdeel (feit) geeft de resolutie, als de verhouding past.
+        # No resolution in the file, but already cut out: the known size of the part (fact) gives the resolution, if
+        # the ratio fits.
         h_px, w_px = img.shape[:2]
         if spec[0] == 'disc':
             if abs(w_px - h_px) <= .015 * w_px:
@@ -174,10 +172,10 @@ def inset_vinyl(img, dpi, diameter_mm):
 
 
 def face_orientation(img):
-    """Stand uit gezichten (Apple Vision): een gezicht staat rechtop. Alleen als er een groot gezicht is (het
-    onderwerp, minstens 15% van de breedte of hoogte), duidelijk herkend, met een kanteling binnen 20 graden van
-    een kwartslag, en alle grote gezichten het eens zijn (GF boekje: alleen een gezicht en een logo, geen tekst).
-    Geeft de draaiing met de klok mee (0/90/180/270) of None."""
+    """Orientation from faces (Apple Vision): a face is upright. Only if there is a large face (the subject, at least
+    15% of the width or height), clearly recognised, tilted within 20 degrees of a quarter turn, and all large
+    faces agree (GF booklet: only a face and a logo, no text). Returns the clockwise rotation (0/90/180/270) or
+    None."""
     im = img
     if im.ndim == 3 and im.shape[2] == 4:
         a = im[:, :, 3:4] / 255.0; im = (im[:, :, :3] * a + 255 * (1 - a)).astype(np.uint8)
@@ -201,10 +199,9 @@ def face_orientation(img):
 
 
 def discogs_orientation(img, discogs, disc=False):
-    """Feit: de Discogs-foto's van deze release laten zien hoe het onderdeel staat.
-    Overeenkomende punten (SIFT, draaiingsvrij) tussen ons beeld en elke foto; de
-    draaiing van de best passende foto is de stand. Hoes: op een kwartslag afgerond.
-    Geeft (graden met de klok mee, aantal punten) of None als niets duidelijk past."""
+    """Fact: the Discogs photos of this release show how the part stands. Matching points (SIFT, rotation invariant)
+    between our image and every photo; the rotation of the best matching photo is the orientation. Sleeve: rounded
+    to a quarter turn. Returns (degrees clockwise, number of points), or None if nothing clearly fits."""
     import scan_discogs as SD
     try:
         _, photos = SD.release_images(discogs)
@@ -219,32 +216,32 @@ def discogs_orientation(img, discogs, disc=False):
     k = 1200 / max(base.shape[:2])
     small = cv2.resize(base, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else base
     found = SD.matches(small, photos, with_coverage=True)
-    # Sleeve 0.5.53 - feit: een overeenkomst met schaal 0 is ontaard (alle punten op één punt), geen stand. For Bitter
-    # Or Worse 2021 goud, tekstkant van het insert: 150 'punten' op de foto van de plaat, schaal 0,0, dekking 0; het vel
-    # bleef een kwartslag gedraaid staan. Zoals bij het indelen (scan_vakken.real) telt alleen een echte schaal.
+    # Sleeve 0.5.53, fact: a match with scale 0 is degenerate (all points on one point), not an orientation. For
+    # Bitter Or Worse 2021 gold, text side of the insert: 150 'points' on the photo of the record, scale 0.0, coverage
+    # 0; the sheet stayed a quarter turn off. As in sorting (scan_vakken.real) only a real scale counts.
     found = [f for f in found if float(np.hypot(f[2][0, 0], f[2][1, 0])) > .05]
     if not found:
         return None
     inliers, _, M, cover = found[0]
-    # Een foto die maar een klein stukje dekt (bv. een klein logo op een binnenpagina) is geen
-    # tegenspraak voor een foto die de hele hoes dekt (GF silver voorkant: binnenpagina met logo
-    # 48 punten op 133°, hoesfoto's 58/40/34 op 90°).
+    # A photo that covers only a small piece (such as a small logo on an inner page) does not contradict a photo that
+    # covers the whole sleeve (GF silver front: inner page with logo 48 points at 133°, sleeve photos 58/40/34 at
+    # 90°).
     rivals = [f for f in found[1:] if not (cover >= .1 and f[3] < .25 * cover)]
     if inliers < 40 or (rivals and rivals[0][0] > .8 * inliers and abs(
             math.degrees(math.atan2(rivals[0][2][1, 0], rivals[0][2][0, 0])) - math.degrees(math.atan2(M[1, 0], M[0, 0]))) > 10):
-        return None                                        # te weinig, of twee foto's die het oneens zijn
-    ang = math.degrees(math.atan2(M[1, 0], M[0, 0]))       # draaiing ons -> foto (beeldcoördinaten: met de klok mee)
+        return None                                        # too few, or two photos that disagree
+    ang = math.degrees(math.atan2(M[1, 0], M[0, 0]))       # rotation ours -> photo (image coordinates: clockwise)
     ang = ang % 360
     if not disc:
         q = round(ang / 90) * 90 % 360
         if abs(((ang - q + 180) % 360) - 180) > 12:
-            return None                                    # hoes ligt niet op een kwartslag: niet vertrouwen
+            return None                                    # sleeve not on a quarter turn: do not trust it
         ang = q
     return ang, inliers
 
 
 def choices_for(why):
-    """Welke keuzes horen bij een twijfel."""
+    """Which choices belong to a doubt."""
     out = ['keep']
     for w in why:
         if w.startswith('not square'):
@@ -253,9 +250,9 @@ def choices_for(why):
 
 
 def backing_mask(L, lab, pm):
-    """Feit: buiten het onderdeel ligt de klep of het vel dat erachter gelegd is: effen, en te zien
-    langs de rand van de scan. Geeft de pixels met die kleur, of None als de rand van de scan niet
-    effen is (dan loopt het onderdeel zelf tot de rand). L in 0-100, lab zoals OpenCV het geeft."""
+    """Fact: outside the part lies the lid, or the sheet placed behind it: plain, and visible along the edge of the
+    scan. Returns the pixels with that colour, or None if the edge of the scan is not plain (then the part itself
+    runs to the edge). L in 0-100, lab as OpenCV gives it."""
     b = max(2, int(1.5 * pm))
     q = np.dstack([L, lab[:, :, 1] - 128, lab[:, :, 2] - 128])
     strip = np.concatenate([q[:b].reshape(-1, 3), q[-b:].reshape(-1, 3), q[:, :b].reshape(-1, 3), q[:, -b:].reshape(-1, 3)])
@@ -266,8 +263,8 @@ def backing_mask(L, lab, pm):
 
 
 def print_outside(raw, facts):
-    """Ligt er tussen de gevonden snede en de beeldrand (aan minstens één zijde, strook van
-    minstens 0,3 mm) duidelijk drukwerk in plaats van effen lichte deksel?"""
+    """Is there clearly print instead of plain light lid between the cut and the image edge (on at least one side, a
+    strip of at least 0.3 mm)?"""
     im = cv2.imread(raw, cv2.IMREAD_UNCHANGED)
     if im is None:
         return False
@@ -277,7 +274,7 @@ def print_outside(raw, facts):
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
     L = lab[:, :, 0] * 100 / 255; C = np.hypot(lab[:, :, 1] - 128, lab[:, :, 2] - 128)
     lid = (L > 85) & (C < 10)
-    back = backing_mask(L, lab, pm)                        # ook een donker of gekleurd vel achter het onderdeel is geen drukwerk
+    back = backing_mask(L, lab, pm)                        # a dark or coloured sheet behind the part is not print either
     if back is not None:
         lid |= back[0]
     x, y, w, h = (facts.get('precise_mm') or facts.get('box_mm'))[:4]
@@ -291,11 +288,10 @@ def print_outside(raw, facts):
 
 
 def colour_extent(raw, dpi, cut, fmt, part):
-    """Feit: alles wat gekleurd is, hoort bij het kaartje; het kaartje is nooit kleiner dan zijn
-    gekleurde vlak. Steekt het gekleurde vlak duidelijk (>= 2 mm) buiten de gevonden snede en past
-    het zelf op een maat van deze verpakking, dan is de snede een drukrand: snij op het gekleurde
-    vlak. (Places To Go: geel kader tot vlak bij de beeldrand, oranje vlak erbinnen.)
-    Wit kaartje op witte deksel: alleen de bedrukking is gekleurd en die ligt binnen de snede."""
+    """Fact: everything coloured belongs to the card; the card is never smaller than its coloured area. If the
+    coloured area clearly (>= 2 mm) extends beyond the cut and itself fits a size of this packaging, the cut is a
+    print border: cut on the coloured area. (Places To Go: yellow frame almost up to the image edge, orange area
+    inside it.) White card on white lid: only the print is coloured and it lies inside the cut."""
     import scan_feiten as SF
     full = cv2.imread(raw, cv2.IMREAD_UNCHANGED)
     if full is None:
@@ -308,10 +304,10 @@ def colour_extent(raw, dpi, cut, fmt, part):
     pm = dpi * k / 25.4
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
     L = lab[:, :, 0] * 100 / 255; C = np.hypot(lab[:, :, 1] - 128, lab[:, :, 2] - 128)
-    mask = (C > 18) | (L < 60)                                      # duidelijk gekleurd of donker
+    mask = (C > 18) | (L < 60)                                      # clearly coloured or dark
     back = backing_mask(L, lab, pm)
     if back is not None and back[1][0] < 45 and np.hypot(back[1][1], back[1][2]) < 15:
-        mask &= ~back[0]                                            # feit: een donker vel achter het onderdeel is geen kaartje
+        mask &= ~back[0]                                            # fact: a dark sheet behind the part is not a card
     mask = mask.astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((max(3, int(pm)),) * 2, np.uint8))
     n, lab_, stats, _ = cv2.connectedComponentsWithStats(mask)
@@ -334,7 +330,7 @@ def colour_extent(raw, dpi, cut, fmt, part):
                 break
     else:
         return None
-    s = 1 / k                                                        # terug naar volle resolutie
+    s = 1 / k                                                        # back to full resolution
     R = cv2.getRotationMatrix2D((cx * s, cy * s), ang, 1.0)
     W, H = int(round(rw * s)), int(round(rh * s))
     R[0, 2] += W / 2 - cx * s; R[1, 2] += H / 2 - cy * s
@@ -343,7 +339,7 @@ def colour_extent(raw, dpi, cut, fmt, part):
 
 
 def square_up(img, sides):
-    """Beslissing 'vierkant': de zijde met het zwakste randbewijs schuift in."""
+    """Decision 'square': the side with the weakest edge evidence moves in."""
     h, w = img.shape[:2]; k = abs(h - w)
     long_sides = ('top', 'bottom') if h > w else ('left', 'right')
     weak = min(long_sides, key=lambda s: sides[s]['cover'])
@@ -353,14 +349,14 @@ def square_up(img, sides):
 
 
 def side_on_label(img, dpi):
-    """Kantletter zoals op het label gedrukt (SIDE A / SIDE ONE ...), of None."""
+    """Side letter as printed on the label (SIDE A / SIDE ONE ...), or None."""
     h, w = img.shape[:2]; r = int(52 / 25.4 * dpi)
     lab = img[max(0, h // 2 - r):h // 2 + r, max(0, w // 2 - r):w // 2 + r, :3]
     s = 1600 / max(lab.shape[:2])
     if s < 1:
         lab = cv2.resize(lab, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-    # zelfde veilige tekstherkenning als bij rechtop zetten (nauwkeurig hooguit 8 s, anders snel;
-    # vroeger 4 x 120 s wachten, en bij hangen viel de hele kant om: 'maar 1 LP gedaan')
+    # same safe text recognition as for setting upright (accurate at most 8 s, otherwise fast; it used to wait 4 x 120
+    # s, and when it hung the whole side failed: 'only 1 LP done')
     import scan_rechtop as R
     try:
         out = '\n'.join(l['text'] for l in R.ocr_lines(lab))
@@ -375,8 +371,8 @@ SIDE_PATTERNS = (r'\b(?:side|kant|seite)\s*([abcd]|one|two|three|four|[1-4])\b',
 
 
 def side_letter(text):
-    """De kant zoals hij op een label gedrukt staat (a-d), of None. Alleen schrijfwijzen die echt
-    een kant aanwijzen; een losse letter of een woord uit een titel telt niet."""
+    """The side as printed on a label (a-d), or None. Only spellings that really point to a side; a single letter or a
+    word from a title does not count."""
     for line in text.splitlines():
         for pattern in SIDE_PATTERNS:
             m = re.search(pattern, line, re.I)
@@ -389,7 +385,7 @@ STITCH_FILES = ('scan_stitch.py', 'scan_lichtkolom.py', 'scan_blend.py', 'scan_f
 
 
 def stitch_key(scans, halved, disc):
-    """Sleutel van een samengevoegd beeld: de scans (naam, grootte, tijd), de opties en de samenvoeg-code."""
+    """Key of a stitched image: the scans (name, size, time), the options and the stitching code."""
     import hashlib
     h = hashlib.sha1()
     for f in STITCH_FILES:
@@ -406,7 +402,7 @@ def stitch_key(scans, halved, disc):
 
 
 def stitch_cache_get(scans, halved, disc, raw):
-    """Vaste toets: een eerder samengevoegd beeld van precies deze scans met precies deze code hergebruiken."""
+    """Fixed test: reuse an earlier stitched image of exactly these scans with exactly this code."""
     d = os.environ.get('SLEEVE_STITCH_CACHE')
     if not d:
         return None
@@ -414,7 +410,7 @@ def stitch_cache_get(scans, halved, disc, raw):
     if not all(os.path.exists(k + x) for x in ('.png', '.png.scans.json', '.log')):
         return None
     shutil.copyfile(k + '.png', raw); shutil.copyfile(k + '.png.scans.json', raw + '.scans.json')
-    os.utime(k + '.png')                                   # laatst gebruikt (voor het opruimen)
+    os.utime(k + '.png')                                   # last used (for cleaning up)
     return subprocess.CompletedProcess([], 0, open(k + '.log').read(), '')
 
 
@@ -424,12 +420,12 @@ def stitch_cache_put(scans, halved, disc, raw, log):
         return
     try:
         os.makedirs(d, exist_ok=True)
-        # nooit de schijf vol: alleen bewaren als er daarna nog ruim plek is voor het samenvoegen zelf
+        # never fill the disk: only keep it if there is still ample room for the stitching itself
         if shutil.disk_usage(d).free < 8e9 + os.path.getsize(raw):
             return
         k = os.path.join(d, stitch_key(scans, halved, disc))
         shutil.copyfile(raw, k + '.png'); shutil.copyfile(raw + '.scans.json', k + '.png.scans.json'); open(k + '.log', 'w').write(log)
-        # binnen het budget blijven: de langst niet gebruikte eerst weg
+        # stay within the budget: least recently used goes first
         budget = float(os.environ.get('SLEEVE_STITCH_CACHE_GB', '3')) * 1e9
         items = sorted((os.path.getmtime(p), p) for p in (os.path.join(d, f) for f in os.listdir(d)) if p.endswith('.png') and not p.endswith('.scans.json'))
         total = sum(os.path.getsize(p) for _, p in items)
@@ -443,13 +439,13 @@ def stitch_cache_put(scans, halved, disc, raw, log):
             try: os.remove(p[:-4] + '.log')
             except OSError: pass
     except OSError:
-        pass                                               # schijf vol: zonder cache verder
+        pass                                               # disk full: continue without cache
 
 
 def dark_sticker_upright(crop, words_path, work):
-    """Sleeve Transparant: stand van een donkere sticker uit een zwart-witversie. Glad (ruis van het goud weg),
-    plaatselijke drempel (tekst donkerder dan de grond eromheen). Geeft het scan_rechtop-resultaat als dat
-    GOED of LEESBAAR is, anders None. Alleen de stand telt; de pixels van de sticker blijven die van de scan."""
+    """Orientation of a dark sticker from a black-and-white version. Smooth (removes the noise of the gold), local
+    threshold (text darker than the ground around it). Returns the scan_rechtop result if it is GOED or LEESBAAR
+    (readable), otherwise None. Only the orientation counts; the pixels of the sticker stay those of the scan."""
     im = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
     if im is None:
         return None
@@ -457,16 +453,16 @@ def dark_sticker_upright(crop, words_path, work):
     if im.ndim == 3 and im.shape[2] == 4:
         a_ = im[:, :, 3:4] / 255.0
         ground = np.median(bgr[im[:, :, 3] > 200], axis=0) if (im[:, :, 3] > 200).any() else np.array([128, 128, 128])
-        bgr = bgr * a_ + ground * (1 - a_)                 # buiten de ronde hoeken: de kleur van de sticker zelf
+        bgr = bgr * a_ + ground * (1 - a_)                 # outside the round corners: the colour of the sticker itself
     grey = cv2.cvtColor(bgr.astype(np.uint8), cv2.COLOR_BGR2GRAY)
-    k = max(grey.shape) / 1880.0                           # gemeten op TA clear / GF pink (1880 px lang)
+    k = max(grey.shape) / 1880.0                           # measured on TA clear / GF pink (1880 px long)
     grey = cv2.GaussianBlur(grey, (0, 0), max(1.0, 3 * k))
     block = int(75 * k) | 1
     bw = cv2.adaptiveThreshold(grey, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, max(15, block), 4)
     bw = cv2.medianBlur(bw, 5)
     bw = cv2.resize(bw, None, fx=.6, fy=.6, interpolation=cv2.INTER_AREA)
     path = os.path.join(work, 'sticker_zwartwit.png')
-    cv2.imwrite(path, cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR))   # scan_rechtop leest drie kanalen
+    cv2.imwrite(path, cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR))   # scan_rechtop reads three channels
     ro = subprocess.run([PY, os.path.join(HERE, 'scan_rechtop.py'), path, '--words', words_path], capture_output=True, text=True)
     try:
         got = json.loads(ro.stdout.strip().splitlines()[-1])
@@ -476,9 +472,9 @@ def dark_sticker_upright(crop, words_path, work):
 
 
 def sticker_route(a, decision):
-    """Sticker (eigen scan, de sticker op zijn plastic hoes): uitsnijden op feiten (scan_sticker.py: kader en rand,
-    of cirkel), rechtzetten op de tekst (artiest en titel van de release, of andere duidelijk leesbare tekst; een
-    ronde sticker op de graad, zoals een label), met transparante hoeken bewaren."""
+    """Sticker (own scan, the sticker on its plastic sleeve): cut out by facts (scan_sticker.py: frame and edge, or
+    circle), straighten on the text (artist and title of the release, or other clearly readable text; a round
+    sticker to the degree, like a label), save with transparent corners."""
     os.makedirs(a.work, exist_ok=True)
     crop = os.path.join(a.work, 'sticker_crop.png'); up = os.path.join(a.work, 'sticker_up.png')
     result = {'part': 'sticker', 'scans': a.scans, 'verdict': 'GOED', 'why': [], 'choices': [], 'decision': decision}
@@ -492,8 +488,8 @@ def sticker_route(a, decision):
     except (ValueError, IndexError):
         st = {'verdict': 'FOUT', 'why': [(r.stderr or 'sticker not found').strip().splitlines()[-1]]}
     if st.get('verdict') == 'FOUT' or not os.path.exists(crop):
-        # Sleeve Transparant: een kleine scan (hooguit 140 mm) die de scanner bijsneed tot de sticker zelf: er is geen rand
-        # rondom te vinden, de scan is de sticker (Hotel New York 2023, 00 18: 55 x 86 mm)
+        # A small scan (at most 140 mm) that the scanner cropped to the sticker itself: no edge can be found all
+        # around, the scan is the sticker (Hotel New York 2023, 00 18: 55 x 86 mm)
         import scan_dpi as _sd
         sz_ = _sd.size_px(a.scans[0])
         if dpi and sz_ and max(sz_) / dpi * 25.4 <= 140:
@@ -533,9 +529,9 @@ def sticker_route(a, decision):
         upright = read_upright()
         import scan_rechtop as RT
         if upright.get('verdict') not in ('GOED', 'LEESBAAR') and RT.accurate_is_slow():
-            # Feit (TA zwart sticker, zwart reliëf op zwart): alleen het nauwkeurige lezen leest die tekst, het snelle niets.
-            # Het nauwkeurige lezen stond uit omdat een eerdere poging de 8 s niet haalde (koude start: 98 s, daarna 0,4 s).
-            # Eén keer opnieuw, met ruimte om op te starten.
+            # Fact (TA black sticker, black relief on black): only accurate reading reads that text, fast reading
+            # gives nothing. Accurate reading was off because an earlier attempt did not make the 8 s (cold start: 98
+            # s, then 0.4 s). Once more, with room to start up.
             try:
                 os.remove(RT.SLOW_FLAG)
             except OSError:
@@ -547,9 +543,9 @@ def sticker_route(a, decision):
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         dark = None
         if upright.get('verdict') not in ('GOED', 'LEESBAAR') and not circle:
-            # Sleeve Transparant: donkere sticker (zwarte tekst op donker goud, TA clear / GF pink): Vision leest
-            # de kleuren niet. Nog eens lezen in een zwart-witversie (glad, plaatselijke drempel); de stand
-            # die daar uitkomt geldt voor de echte sticker.
+            # Dark sticker (black text on dark gold, TA clear / GF pink): Vision does not read the colours. Read once
+            # more in a black-and-white version (smooth, local threshold); the orientation found there applies to the
+            # real sticker.
             dark = dark_sticker_upright(crop, os.path.join(a.work, 'words.json'), a.work)
             if dark:
                 result['upright'] = {k: dark.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
@@ -596,8 +592,8 @@ def sticker_route(a, decision):
 
 
 def scan_background(path):
-    """Achtergrond van een plaatscan langs de scanrand: 'lid' (de witte klep: licht en kleurloos) of 'sheet' (een
-    gekleurd of donker vel op de plaat). Optie A voor doorschijnend vinyl gebruikt van elk een stel."""
+    """Background of a record scan along the scan edge: 'lid' (the white lid: light and colourless) or 'sheet' (a
+    coloured or dark sheet on the record). Option A for translucent vinyl uses a set of each."""
     im = cv2.imread(path, cv2.IMREAD_REDUCED_COLOR_8)
     if im is None:
         im = cv2.imread(path)
@@ -607,14 +603,14 @@ def scan_background(path):
     h, w = im.shape[:2]; b = max(3, int(.03 * min(h, w)))
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
     ring = np.concatenate([lab[:b].reshape(-1, 3), lab[-b:].reshape(-1, 3), lab[:, :b].reshape(-1, 3), lab[:, -b:].reshape(-1, 3)])
-    # de plaat zelf kan tot aan de scanrand liggen: tel alleen het deel van de rand dat wit en kleurloos is
+    # the record itself can lie up to the scan edge: only count the part of the edge that is white and colourless
     white = (ring[:, 0] * 100 / 255 > 80) & (np.hypot(ring[:, 1] - 128, ring[:, 2] - 128) < 10)
     return 'lid' if white.mean() > .25 else 'sheet'
 
 
 def map_circle(src_raw, dst_raw, circle):
-    """Een cirkel (X, Y, R in px) van het ene samengevoegde beeld op het andere leggen: zelfde plaat, dus een
-    gelijkvormige verplaatsing (schuiven, draaien, schaal 1). Op overeenkomende punten (label, groeven), op 1/4."""
+    """Places a circle (X, Y, R in px) of one stitched image on another: same record, so a similarity (shift, rotate,
+    scale 1). On matching points (label, grooves), at 1/4."""
     a_ = cv2.imread(src_raw, cv2.IMREAD_REDUCED_GRAYSCALE_4); b_ = cv2.imread(dst_raw, cv2.IMREAD_REDUCED_GRAYSCALE_4)
     if a_ is None or b_ is None:
         return None
@@ -635,10 +631,10 @@ def map_circle(src_raw, dst_raw, circle):
 
 
 def sharpest_label(scans, release_dpi):
-    """Sleeve Transparant (alle vinyl): welke scan van deze kant het scherpste volledige label heeft. Per scan
-    snijdt scan_label.extract het label uit (eigen rand en gat gemeten); een zwakke rand aan één kant (twijfel) mag.
-    Scherpte = Laplace-variantie binnen 40 mm van het labelmidden, na het rekken van de toon (zo telt alleen scherpte).
-    Geeft (pad, label RGBA, feiten, dpi, scores) of None."""
+    """All vinyl: which scan of this side has the sharpest complete label. Per scan, scan_label.extract cuts out the
+    label (own edge and hole measured); a weak edge on one side (doubt) is allowed. Sharpness = Laplace variance
+    within 40 mm of the label centre, after stretching the tone (so only sharpness counts). Returns (path, label
+    RGBA, facts, dpi, scores) or None."""
     import scan_label
     cands = []
     for f in scans:
@@ -654,8 +650,8 @@ def sharpest_label(scans, release_dpi):
         al = lab[..., 3] == 255
         g = cv2.cvtColor(lab[..., :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
         lo, hi = np.percentile(g[al], [5, 99.5])
-        # vast gebied (straal 40 mm rond het labelmidden): de gemeten maat verschilt per scan (92 of 100 mm: binnenring of
-        # buitenrand), en meer rand-tekst zou anders als 'scherper' tellen
+        # fixed area (radius 40 mm around the label centre): the measured size differs per scan (92 or 100 mm: inner
+        # ring or outer edge), and more edge text would otherwise count as 'sharper'
         hh, ww = al.shape
         yy, xx = np.ogrid[:hh, :ww]
         core = (np.hypot(xx - ww / 2, yy - hh / 2) < 40 * dpi / 25.4) & (cv2.erode(al.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0)
@@ -665,24 +661,29 @@ def sharpest_label(scans, release_dpi):
         return None
     scores = [(os.path.basename(c[1]), round(c[0], 1), c[3]['diameter_mm']) for c in cands]
     sc, f, lab, facts, dpi = max(cands, key=lambda c: c[0])
-    return f, lab, facts, dpi, scores, [c[1] for c in cands if c[1] != f]   # de andere volledige labels: voor compose_label
+    return f, lab, facts, dpi, scores, [c[1] for c in cands if c[1] != f]   # the other complete labels: for compose_label
 
 
 _COMPOSED = {}
 
 
 def compose_label(piece, centre, others, dpi):
-    """Sleeve Transparant: het label per plek uit de scherpste scan samenstellen (GF magenta A, 20 nov: in de labelscan 0010
-    was de randtekst rechtsboven zijwaarts uitgesmeerd, in 0002 daar 1,5-3x scherper; elders juist andersom).
-    - Basis en maatvoering: de labelscan (piece). Elke andere scan met een volledig label: eerst gelijkvormig uitgelijnd
-      (SIFT binnen het label), dan plaatselijk: het label lag niet bij elke scan even plat, aan de rand tot 6 px verschil.
-      Fasecorrelatie op een raster (elke 2,5 mm, venster 8 mm), uitschieters weg, glad veld (sigma 3 mm). Controle op een
-      verschoven raster; ligt de scan daarna niet binnen 0,6 px (mediaan), dan doet hij niet mee.
-    - Toon plaatselijk (per kanaal, 3 mm) op die van de labelscan; per plek de scherpste scan (Laplace na toonrek, sigma 3 mm; de labelscan
-      houdt het tenzij een andere 1,5x scherper is), overgang 2 mm, aan de rand van een andere scan 4 mm. Alleen tussen 9 mm van het midden (gat en spil blijven uit de labelscan) en 1 mm binnen de labelrand:
-      de rand zelf en het vinyl blijven precies zoals de labelscan ze toont, dus de randlogica van paste_label verandert niet.
-    - Geen winst (randtekst per 30 graden nergens 1,2x scherper, of ergens onder 0,93x) of geen bruikbare scan: piece ongewijzigd.
-    Geeft (piece, tekst)."""
+    """Composes the label from the sharpest scan per spot (GF magenta A, 20 Nov: in label scan 0010 the edge text at
+    the top right was smeared sideways, in 0002 it was 1.5-3x sharper there; elsewhere the other way round).
+    
+    - Base and dimensions: the label scan (piece). Every other scan with a complete label: first aligned by
+    similarity (SIFT inside the label), then locally: the label was not equally flat in every scan, up to 6 px
+    difference at the edge. Phase correlation on a grid (every 2.5 mm, window 8 mm), outliers removed, smooth field
+    (sigma 3 mm). Checked on a shifted grid; a scan that is not within 0.6 px (median) afterwards does not take
+    part.
+    - Tone locally (per channel, 3 mm) to that of the label scan; per spot the sharpest scan (Laplace after tone
+    stretch, sigma 3 mm; the label scan keeps it unless another is 1.5x sharper), transition 2 mm, 4 mm at the edge
+    of another scan. Only between 9 mm from the centre (hole and spindle stay from the label scan) and 1 mm inside
+    the label edge: the edge itself and the vinyl stay exactly as the label scan shows them, so the edge logic of
+    paste_label does not change.
+    - No gain (edge text per 30 degrees nowhere 1.2x sharper, or below 0.93x somewhere) or no usable scan: piece
+    unchanged.
+    Returns (piece, text)."""
     import scan_label
     from scan_stitch import open_srgb
     pm = dpi / 25.4; q = 4
@@ -690,7 +691,8 @@ def compose_label(piece, centre, others, dpi):
     H, W = piece.shape[:2]
     yy, xx = np.ogrid[:H, :W]
     dist = np.hypot(xx - cx, yy - cy)
-    # buitenrand van het label in de labelscan (label_boundary vindt soms een gedrukte binnenring: GF magenta A 92 mm)
+    # outer edge of the label in the label scan (label_boundary sometimes finds a printed inner ring: GF magenta A 92
+    # mm)
     r_edge = sr
     r_out = float(scan_label.outer_material_boundary(piece, cx, cy, sr, pm))
     if r_out > sr + .5 * pm:
@@ -716,7 +718,7 @@ def compose_label(piece, centre, others, dpi):
                 pb = base_s[y - P:y + P, x - P:x + P]
                 if pb.std() < 6:
                     continue
-                # kopieën: phaseCorrelate (OpenCV 5.0) beschadigde het venster na een eerste ronde, daarna 0 treffers
+                # copies: phaseCorrelate (OpenCV 5.0) damaged the window after a first round, then 0 hits
                 (dx, dy), resp = cv2.phaseCorrelate(pb.copy(), g[y - P:y + P, x - P:x + P].copy(), hw.copy())
                 if resp > .15 and abs(dx) < 10 and abs(dy) < 10:
                     pts.append((x, y)); sh.append((dx, dy))
@@ -771,8 +773,9 @@ def compose_label(piece, centre, others, dpi):
             rest = float(np.median(np.hypot(*s2_.T))) if len(p2) >= 20 else 99.
             if rest > .6:
                 notes.append(f'{name}: lies {rest:.2f} px off after local alignment, not used'); continue
-            # toon plaatselijk (per kanaal, sigma 3 mm) op die van de labelscan: één factor voor het hele label liet een naad
-            # zien waar de scans verschillend belicht waren (Together Alone helder A: donkerder vlak naast de randtekst)
+            # tone locally (per channel, sigma 3 mm) to that of the label scan: one factor for the whole label showed
+            # a seam where the scans were exposed differently (Together Alone clear A: darker area next to the edge
+            # text)
             v = V.astype(np.float32); V = None
             cw = (cov & (dist < r_edge - .5 * pm)).astype(np.float32)
             blur = lambda x: cv2.GaussianBlur(x, (0, 0), 3 * pm)
@@ -782,7 +785,7 @@ def compose_label(piece, centre, others, dpi):
                 v[..., ch] *= np.clip(ratio, .7, 1.4)
             used.append((name, v, cov))
             notes.append(f'{name}: local shift up to {float(np.abs(F[cov]).max()):.1f} px, {rest:.2f} px after')
-        except Exception as e:                           # nooit het label laten mislukken om een extra scan
+        except Exception as e:                           # never let the label fail because of an extra scan
             notes.append(f'{name}: skipped ({e})')
     if len(used) == 1:
         return piece, 'label from one scan (' + '; '.join(notes) + ')' if notes else 'label from one scan'
@@ -794,14 +797,15 @@ def compose_label(piece, centre, others, dpi):
         lo, hi = np.percentile(g[lab & cov], [5, 99.5])
         L = cv2.Laplacian(((g - lo) / max(hi - lo, 1) * 100).astype(np.float32), cv2.CV_32F) ** 2
         sharp.append(cv2.GaussianBlur(L, (0, 0), 3 * pm) * cov)
-    # per plek één scan (geen gemiddelde: mengen van twee even scherpe scans middelt ruis en een restverschil van 0,3 px weg
-    # en kostte scherpte); de labelscan houdt het tenzij een andere daar 1,5x scherper is. Overgang zacht over 0,5 mm.
+    # one scan per spot (no average: mixing two equally sharp scans averages out noise and a remaining difference of
+    # 0.3 px, and cost sharpness); the label scan keeps it unless another is 1.5x sharper there. Soft transition over
+    # 0.5 mm.
     S = np.stack(sharp); S[0] *= 1.5
     pick = S.argmax(0)
-    # overgang 2 mm, en aan de rand van een andere scan (waar die scan ophoudt) over 4 mm teruglopen naar de labelscan:
-    # een scherpere scan toont ook de papierstructuur scherper; met 0,5 mm stond er een rechte naad (Together Alone helder A)
-    # de overgang ligt helemaal binnen het stuk van de andere scan (0 op de grens, vol 2 mm verder): een overgang over de
-    # grens heen mengde de vagere scan in waar de labelscan juist scherper was (randtekst daar 0,83x)
+    # transition 2 mm, and at the edge of another scan (where that scan ends) go back to the label scan over 4 mm: a
+    # sharper scan also shows the paper structure sharper; with 0.5 mm there was a straight seam (Together Alone clear
+    # A). The transition lies completely inside the piece of the other scan (0 at the border, full 2 mm further): a
+    # transition across the border mixed in the blurrier scan where the label scan was sharper (edge text 0.83x there)
     Wt = np.zeros((len(used), H, W), np.float32)
     for i in range(1, len(used)):
         Wt[i] = np.clip(2 * cv2.GaussianBlur((pick == i).astype(np.float32), (0, 0), 2 * pm) - 1, 0, 1)
@@ -812,7 +816,8 @@ def compose_label(piece, centre, others, dpi):
     region = (np.clip((dist - 9 * pm) / pm, 0, 1) * np.clip((r_edge - 1.0 * pm - dist) / (.5 * pm), 0, 1)).astype(np.float32)
     mix = sum(Wt[i][..., None] * u[1] for i, u in enumerate(used))
     out = np.clip(mix * region[..., None] + piece.astype(np.float32) * (1 - region[..., None]), 0, 255).astype(np.uint8)
-    # winst per 30 graden randtekst (één getal over de hele rand middelde winst op de ene plek weg tegen ruis elders)
+    # gain per 30 degrees of edge text (one number over the whole edge averaged gain in one place against noise
+    # elsewhere)
     ang = (np.degrees(np.arctan2(yy - cy, xx - cx)) + 360) % 360
     def rim_sharp(img):
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -827,14 +832,16 @@ def compose_label(piece, centre, others, dpi):
 
 
 def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None):
-    """Sleeve Transparant: het label uit de scan met het scherpste label op het samengevoegde beeld zetten.
-    - Stuk: de scan rond het label (labelrand + 3 mm), uitgelijnd met SIFT, gelijkvormig (schuiven, draaien,
-      schaal 1), eerst grof op 1/4, dan scherp op ware grootte, alleen op punten binnen het label.
-    - Grens: de labelrand zoals het samengevoegde beeld hem toont (de andere scans: schone rand, geen schaduw),
-      per halve graad gemeten en begrensd op -0,2..+0,45 mm rond de cirkel (dieper staat tekst langs de rand); tot 0,1 mm daarbinnen, zacht over 1 px.
-      De eigen rand van de labelscan was soms zwak of had een schaduwstrook (GF magenta A, 0010).
-    - Toon per kanaal op het licht van het samengevoegde label.
-    Geeft (tekst, None) of (None, reden)."""
+    """Puts the label from the scan with the sharpest label on the stitched image.
+    
+    - Piece: the scan around the label (label edge + 3 mm), aligned with SIFT, similarity (shift, rotate, scale 1),
+    first coarse at 1/4, then sharp at true size, only on points inside the label.
+    - Border: the label edge as the stitched image shows it (the other scans: clean edge, no shadow), measured per
+    half degree and limited to -0.2..+0.45 mm around the circle (deeper there is text along the edge); up to 0.1 mm
+    inside it, soft over 1 px. The label scan's own edge was sometimes weak or had a strip of shadow (GF magenta A,
+    0010).
+    - Tone per channel to the light of the stitched label.
+    Returns (text, None) or (None, reason)."""
     if expand_mm is None:
         expand_mm = 1.0 if os.environ.get('SLEEVE_LABEL_EXPAND_MM') == '1' else 0.0
     if expand_mm not in (0, 1):
@@ -854,25 +861,26 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
                 or not label_facts.get('source_label_ellipse')
                 or label_facts.get('edge_coverage', 0) < .8):
             return None, 'retouch not applied: native paper boundary was not measured'
-    # labelcirkel in de labelscan en in het samengevoegde beeld (op 1/4)
+    # label circle in the label scan and in the stitched image (at 1/4)
     with open_srgb(scan_path) as src_img:
         src = cv2.cvtColor(np.asarray(src_img), cv2.COLOR_RGB2BGR)
-    # labelrand meten op de onbewerkte scan (de randzoeker is gevoelig: met de lichtcorrectie vond hij het label in Together
-    # Alone helder 0013 niet meer), daarna dezelfde lichtcorrectie als bij het samenvoegen (anders keren de strepen terug)
+    # measure the label edge on the raw scan (the edge finder is sensitive: with the light correction it no longer
+    # found the label in Together Alone clear 0013), then the same light correction as in stitching (otherwise the
+    # stripes return)
     fs = scan_label.label_boundary(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q)
     for q2 in ((5, 3) if fs is None else ()):
-        # De cirkelzoeker kiest op één schaal soms een verkeerde kandidaat (US white B, labelscan 0015: op 1/4 niets,
-        # op 1/5 en 1/3 dezelfde rand). Dan een andere schaal, terug omgerekend naar 1/4.
+        # The circle finder sometimes picks a wrong candidate at one scale (US white B, label scan 0015: nothing at
+        # 1/4, the same edge at 1/5 and 1/3). Then use another scale, converted back to 1/4.
         f2 = scan_label.label_boundary(cv2.resize(src, None, fx=1/q2, fy=1/q2, interpolation=cv2.INTER_AREA), pm / q2)
         if f2 is not None:
             fs = (f2[0], f2[1] * q2 / q, f2[2] * q2 / q, f2[3] * q2 / q, f2[4])
             break
     if fs is None:
-        fs = scan_label.closeup_label(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q)   # losse labelscan
+        fs = scan_label.closeup_label(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q)   # separate label scan
     if fs is not None:
-        # Sleeve Transparant: het label ligt rond het middengat. Geen gat in het midden van de gevonden cirkel of geen
-        # lp-labelmaat, en wel een gat elders met een labelrand eromheen: dat is het label (Trails of Fails 2022 kant B: de
-        # gevonden cirkel was een rond stuk foto tussen de takken)
+        # The label lies around the centre hole. No hole in the centre of the circle that was found, or no LP label
+        # size, but a hole elsewhere with a label edge around it: that is the label (Trails of Fails 2022 side B: the
+        # circle was a round piece of photo between the branches)
         from scan_feiten import find_hole as _fh
         X_, Y_, R_ = fs[1] * q, fs[2] * q, fs[3] * q; k_ = int(6 * pm)
         sub_ = src[int(max(0, Y_ - k_)):int(Y_ + k_), int(max(0, X_ - k_)):int(X_ + k_)]
@@ -890,15 +898,16 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     small[cv2.resize(im[..., 3], (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) == 0] = 255
     fr = scan_label.label_boundary(small, pm / q)
     for q2 in ((5, 3) if fr is None else ()):
-        # zelfde als bij de labelscan: op een andere schaal vindt de cirkelzoeker de rand soms wel (FBOW 2023 rood)
+        # same as for the label scan: at another scale the circle finder sometimes does find the edge (FBOW 2023 red)
         sm2 = cv2.resize(im[..., :3], None, fx=1/q2, fy=1/q2, interpolation=cv2.INTER_AREA)
         sm2[cv2.resize(im[..., 3], (sm2.shape[1], sm2.shape[0]), interpolation=cv2.INTER_NEAREST) == 0] = 255
         f2 = scan_label.label_boundary(sm2, pm / q2)
         if f2 is not None:
             fr = (f2[0], f2[1] * q2 / q, f2[2] * q2 / q, f2[3] * q2 / q, f2[4]); break
     if fr is None and fs is not None:
-        # Op het hele samengevoegde beeld (veel wit, scanranden) vond de cirkelzoeker het label soms niet (Together Alone
-        # helder A, 20 nov). Dan eerst grof opzoeken met de labelscan (SIFT op 1/4), en de rand meten op een uitsnede daar.
+        # On the whole stitched image (much white, scan edges) the circle finder sometimes missed the label (Together
+        # Alone clear A, 20 Nov). Then first locate it coarsely with the label scan (SIFT at 1/4), and measure the
+        # edge on a crop there.
         r4 = int(fs[3] + 6 * pm / q)
         lab4 = cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA)
         lab4 = lab4[max(0, int(fs[2]) - r4):int(fs[2]) + r4, max(0, int(fs[1]) - r4):int(fs[1]) + r4]
@@ -918,8 +927,8 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
                     if f2 is not None:
                         fr = (f2[0], f2[1] + c0, f2[2] + c1, f2[3], f2[4])
                     else:
-                        # Feit: de uitlijning legt het label van de labelscan op het samengevoegde beeld; dat is de plek
-                        # (grof; de precieze uitlijning en de rand volgen hieronder op ware grootte)
+                        # Fact: the alignment places the label of the label scan on the stitched image; that is the
+                        # spot (coarse; precise alignment and the edge follow below at true size)
                         fr = (0.0, float(gx), float(gy), float(fs[3]), 0.0)
     if fs is None or fr is None:
         return None, 'the label edge could not be found'
@@ -928,16 +937,16 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
         sx, sy, da_, db_, angle_ = label_facts['source_label_ellipse']
         sr = (da_ + db_) / 4
     rx, ry, rr = fr[1] * q, fr[2] * q, fr[3] * q
-    m = int(sr + 8 * pm)                                 # ruim: de gevonden cirkel kan een binnenring zijn (92 mm bij een 100 mm-label)
+    m = int(sr + 8 * pm)                                 # wide: the circle can be an inner ring (92 mm on a 100 mm label)
     a0, b0 = max(0, int(sx) - m), max(0, int(sy) - m)
     piece = src[b0:min(src.shape[0], int(sy) + m), a0:min(src.shape[1], int(sx) + m)].copy(); src = None
     yy, xx = np.ogrid[:piece.shape[0], :piece.shape[1]]
     pmask = ((np.hypot(xx - (sx - a0), yy - (sy - b0)) < .95 * sr) * 255).astype(np.uint8)
     compose_note = ''
-    match_piece = piece                                  # uitlijnen op het eigen label van de labelscan: dezelfde plaatsing als zonder samenstellen
-    if others:                                           # Sleeve Transparant: per plek de scherpste scan (compose_label)
+    match_piece = piece                                  # align on the label scan's own label: same placement as without composing
+    if others:                                           # per spot the sharpest scan (compose_label)
         key = (scan_path, tuple(others), piece.shape)
-        if key not in _COMPOSED:                         # rechtgezette variant: hetzelfde stuk, niet opnieuw samenstellen
+        if key not in _COMPOSED:                         # straightened variant: the same piece, do not compose again
             _COMPOSED[key] = compose_label(piece, (sx - a0, sy - b0, sr), others, dpi)
         piece, compose_note = _COMPOSED[key][0].copy(), _COMPOSED[key][1]
     M = int(rr + 9 * pm)
@@ -963,8 +972,9 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     w = cv2.warpAffine(piece, A, (x1 - x0, y1 - y0), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
     cover = cv2.warpAffine(np.full(piece.shape[:2], 255, np.uint8), A, (x1 - x0, y1 - y0), flags=cv2.INTER_NEAREST) > 0
     piece = None
-    # labelrand per halve graad in het samengevoegde beeld. Eerst ruim zoeken en een cirkel door de randpunten passen
-    # (de grove cirkel lag soms ±0,5 mm uit het midden: dan sneed de begrenzing door tekst langs de rand), dan per graad.
+    # label edge per half degree in the stitched image. First search widely and fit a circle through the edge points
+    # (the coarse circle was sometimes about 0.5 mm off centre: the limit then cut through text along the edge), then
+    # per degree.
     cx, cy = rx - x0, ry - y0
     N = 720
     th = np.arange(N, dtype=np.float32)[:, None] * (2 * np.pi / N)
@@ -978,9 +988,10 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
         grad = np.linalg.norm(prof[:, 2 * j:] - prof[:, :-2 * j], axis=2)
         at = grad.argmax(1)
         if first:
-            # de buitenste plek die nog de kleur van het label heeft (gemeten binnen in het label): tekst en drukwerk liggen
-            # daarbinnen, het lichte randje of vinyl van een labelscan uit een andere sessie daarbuiten (Together Alone helder
-            # 0013: licht randje; met 'eerste overgang' telde de binnenkant van witte randtekst als rand, GF magenta B, 20 nov)
+            # the outermost spot that still has the colour of the label (measured inside the label): text and print
+            # lie inside it, the light rim or vinyl of a label scan from another session outside it (Together Alone
+            # clear 0013: light rim; with 'first transition' the inner side of white edge text counted as the edge, GF
+            # magenta B, 20 Nov)
             src_ = src_f if img is None else img
             ring_ = cv2.remap(src_, (cx + np.cos(th) * (r0 * np.linspace(.86, .94, 8))[None, :]).astype(np.float32),
                               (cy + np.sin(th) * (r0 * np.linspace(.86, .94, 8))[None, :]).astype(np.float32), cv2.INTER_LINEAR)
@@ -991,11 +1002,12 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
             at = np.clip(np.where(has, last - j, at), 0, grad.shape[1] - 1)
             return rad[0, np.minimum(at + j, rad.shape[1] - 1)].copy(), has & (last < prof.shape[1] - 2)
         return rad[0, at + j].copy(), grad[np.arange(N), at] >= 20
-    # de buitenrand van het label (papier naar vinyl): label_boundary vindt soms een gedrukte binnenring (GF magenta A:
-    # 92 mm, de echte rand 99,6 mm); scan_label.outer_material_boundary zoekt de overgang van materiaal daarbuiten
-    # De materiaalovergang daarbuiten alleen nemen als de strook tussen de twee cirkels label is (kleur als het label binnenin),
-    # niet vinyl. Was de eerste cirkel al de echte rand (magenta B zonder kleurstap: 99,6 mm), dan vond outer_material_boundary
-    # een overgang in het vinyl verderop, sneed het label daar af en kwam een reepje vinyl uit de labelscan mee (20 nov).
+    # the outer edge of the label (paper to vinyl): label_boundary sometimes finds a printed inner ring (GF magenta A:
+    # 92 mm, the real edge 99.6 mm); scan_label.outer_material_boundary finds the material transition outside it. Only
+    # use that transition if the strip between the two circles is label (colour like the label inside), not vinyl. If
+    # the first circle already was the real edge (magenta B without colour step: 99.6 mm), outer_material_boundary
+    # found a transition further on in the vinyl, cut the label there, and a strip of vinyl from the label scan came
+    # along (20 Nov).
     r_out = float(scan_label.outer_material_boundary(crop[..., :3], cx, cy, rr, pm))
     if r_out > rr + .5 * pm:
         yy_, xx_ = np.ogrid[:crop.shape[0], :crop.shape[1]]
@@ -1018,28 +1030,30 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
             if new_keep.sum() < N // 3 or np.array_equal(new_keep, keep):
                 break
             keep = new_keep
-        if abs(fr_ - rr) < 2 * pm and np.hypot(fx - cx, fy - cy) < 2 * pm:   # alleen een kleine correctie
+        if abs(fr_ - rr) < 2 * pm and np.hypot(fx - cx, fy - cy) < 2 * pm:   # only a small correction
             cx, cy, rr = fx, fy, fr_
-    # Meten rond het label zoals de labelscan het toont (zijn eigen cirkel, via de uitlijning naar dit beeld): in de
-    # samengevoegde scans maakt een schaduw naast het label de rand soms 0,3-0,5 mm groter, en dan kwam er een licht
-    # randje vinyl uit de labelscan mee (Together Alone helder A, 20 nov). Alleen als die cirkel past bij de gevonden rand.
+    # Measure around the label as the label scan shows it (its own circle, through the alignment to this image): in
+    # the stitched scans a shadow next to the label sometimes makes the edge 0.3-0.5 mm larger, and then a light rim
+    # of vinyl from the label scan came along (Together Alone clear A, 20 Nov). Only if that circle fits the edge that
+    # was found.
     lx_, ly_ = A @ np.array([sx - a0, sy - b0, 1.0])
     if abs(sr - rr) < 1.5 * pm and np.hypot(lx_ - cx, ly_ - cy) < 1.5 * pm:
         cx, cy, rr = float(lx_), float(ly_), float(sr)
-    edge, ok = edges(cx, cy, rr, -.25, 1.2)                # niet dieper dan -0,25 mm: daar staat tekst langs de rand
-    # dezelfde meting in de uitgelijnde labelscan; per graad de kleinste rand van de twee: waar een van beide een schaduw
-    # naast het label heeft, blijft het label binnen de echte rand (geen roze reepje in het label, geen veeg erbuiten)
-    edge2, ok2 = edges(cx, cy, rr, -.9, 1.2, w.astype(np.float32), first=True)   # ruimer naar binnen: de schaduw in de samengevoegde scans maakt rr soms 0,5 mm te groot
+    edge, ok = edges(cx, cy, rr, -.25, 1.2)                # not deeper than -0.25 mm: there is text along the edge
+    # the same measurement in the aligned label scan; per degree the smaller edge of the two: where one of them has a
+    # shadow next to the label, the label stays inside the real edge (no pink strip in the label, no smear outside it)
+    edge2, ok2 = edges(cx, cy, rr, -.9, 1.2, w.astype(np.float32), first=True)   # wider inwards: the shadow in the stitched scans sometimes makes rr 0.5 mm too large
     if ok2.sum() >= N // 3:
-        # waar de labelscan geen duidelijke rand toont: zijn rand overnemen van de buren, niet de (door schaduw grotere) rand
-        # van het samengevoegde beeld; anders kwam daar een wit vlakje uit de labelscan mee (Together Alone helder A)
+        # where the label scan shows no clear edge: take its edge from the neighbours, not the edge of the stitched
+        # image (larger because of shadow); otherwise a white patch of the label scan came along (Together Alone clear
+        # A)
         i2 = np.flatnonzero(ok2)
         edge2 = np.where(ok2, edge2, np.interp(np.arange(N), np.r_[i2 - N, i2, i2 + N], np.r_[edge2[i2], edge2[i2], edge2[i2]]))
         edge = np.where(ok, np.minimum(edge, edge2), edge2); ok = np.ones(N, bool)
     else:
         edge = np.where(ok & ok2, np.minimum(edge, edge2), np.where(ok2, edge2, edge)); ok = ok | ok2
     weak = ~ok
-    if ok.sum() >= 8:                                    # geen duidelijke rand: overnemen van de buren met een duidelijke rand (rondom)
+    if ok.sum() >= 8:                                    # no clear edge: take it from the neighbours with a clear edge (all around)
         ii = np.flatnonzero(ok)
         edge[weak] = np.interp(np.flatnonzero(weak), np.r_[ii - N, ii, ii + N], np.r_[edge[ii], edge[ii], edge[ii]])
     else:
@@ -1078,48 +1092,48 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     gain = np.clip(gain, .8, 1.25)
     crop[..., :3] = np.clip(w * gain * al + crop[..., :3] * (1 - al), 0, 255).astype(np.uint8)
     shadow_note = ''
-    if not expand_mm and os.environ.get('SLEEVE_LICHTKOLOM') and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF'):   # uit: vergelijken
-        # Transparant vinyl: schaduw van de labelrand op het vinyl net buiten het label (Together Alone helder B, 20 nov:
-        # alle vier de kantscans hadden aan dezelfde kant een donkere, wazige band tot 43 grijswaarden; de labelscan daar
-        # niet). In de strook tot 3 mm buiten de rand alleen lichter maken, naar wat de labelscan daar toont (zijn toon
-        # verderop, 3,5-6 mm, gelijkgetrokken). De structuur van het vinyl blijft uit de samengevoegde scans.
+    if not expand_mm and os.environ.get('SLEEVE_LICHTKOLOM') and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF'):   # off: for comparison
+        # Transparent vinyl: shadow of the label edge on the vinyl just outside the label (Together Alone clear B, 20
+        # Nov: all four side scans had a dark, blurred band of up to 43 grey levels on the same side; the label scan
+        # did not). In the strip up to 3 mm outside the edge only brighten, towards what the label scan shows there
+        # (with its tone further on, 3.5-6 mm, evened out). The structure of the vinyl stays from the stitched scans.
         ok_ = cover & (crop[..., 3] == 255)
-        vin = (ok_ & (dist > e + .03 * pm) & (dist < e + 6 * pm)).astype(np.float32)   # vanaf de snede (was 0,15 mm)
+        vin = (ok_ & (dist > e + .03 * pm) & (dist < e + 6 * pm)).astype(np.float32)   # from the cut (was 0.15 mm)
         far = (ok_ & (dist > e + 3.5 * pm) & (dist < e + 6 * pm)).astype(np.float32)
         def nblur(x, m, s):
             return cv2.GaussianBlur(x * m, (0, 0), s) / np.maximum(cv2.GaussianBlur(m, (0, 0), s), 1e-3)
-        # randpixels van het label niet: die werden een licht bruin randje (eerste proef). Wat label is, zegt de labelscan
-        # (schoon, uitgelijnd); op de helderheid van het samengevoegde beeld zelf afgaan liet de donkerste schaduw staan
-        # (die is even donker als het label; tweede proef)
+        # not the edge pixels of the label: those became a light brown rim (first trial). The label scan (clean,
+        # aligned) says what is label; going by the brightness of the stitched image itself left the darkest shadow
+        # (as dark as the label; second trial)
         grey_w = (w.astype(np.float32) * gain).mean(2)
         vin_tone = np.median(grey_w[far > 0]) if far.any() else 200.
         vinyl_w = np.clip((cv2.GaussianBlur(grey_w, (0, 0), 1.0) - .5 * vin_tone) / (.3 * vin_tone), 0, 1)
-        # pas vanaf 0,3 mm buiten de rand (vol op 0,55 mm): het dunne donkere randje van het label zelf staat rondom in alle
-        # kantscans en hoort erbij; alleen de wazige schaduw daarbuiten weg (vierde proef haalde ook dat randje weg)
-        # Sleeve Transparant (21 nov, André: yellow B en clear B sluiten niet netjes aan): het begin op 0,3 mm liet een grijze
-        # band van 0,3-0,5 mm staan (clear B 135-146 tegen vinyl 195). Nu vanaf 0,05 mm buiten de snede (vol op 0,2 mm); de
-        # snede zelf ligt al 0,1 mm binnen de rand, dus het randje van het label blijft.
+        # only from 0.3 mm outside the edge (full at 0.55 mm): the thin dark rim of the label itself is all around in
+        # every side scan and belongs to it; only the blurred shadow outside it goes (the fourth trial removed that
+        # rim too). 21 Nov (owner: yellow B and clear B do not join neatly): starting at 0.3 mm left a grey band of
+        # 0.3-0.5 mm (clear B 135-146 against vinyl 195). Now from 0.05 mm outside the cut (full at 0.2 mm); the cut
+        # itself already lies 0.1 mm inside the edge, so the rim of the label stays.
         fade = (np.clip((e + 3 * pm - dist) / pm, 0, 1) * np.clip((dist - e - .05 * pm) / (.15 * pm), 0, 1) * vinyl_w * ok_).astype(np.float32)
-        # het verschil optellen, niet vermenigvuldigen: in de kantscans loopt het donker van het label 0,3 mm verder door dan
-        # in de labelscan (49,8 tegen 50,1 mm); een factor (max 1,8) maakte daar een lichtbruin randje (derde proef).
-        # Alleen lichter (verschil >= 0); de fijne structuur van het vinyl blijft uit de samengevoegde scans.
+        # add the difference, do not multiply: in the side scans the dark of the label runs 0.3 mm further than in the
+        # label scan (49.8 against 50.1 mm); a factor (at most 1.8) made a light brown rim there (third trial). Only
+        # brighten (difference >= 0); the fine structure of the vinyl stays from the stitched scans.
         add = np.zeros(crop.shape[:2] + (3,), np.float32)
         for ch in range(3):
             mc = crop[..., ch].astype(np.float32); wc = w[..., ch].astype(np.float32) * gain[ch]
-            tone = (nblur(mc, far, 3 * pm) + 1) / (nblur(wc, far, 3 * pm) + 1)          # toon labelscan -> samengevoegd, plaatselijk
+            tone = (nblur(mc, far, 3 * pm) + 1) / (nblur(wc, far, 3 * pm) + 1)          # tone of label scan -> stitched, locally
             add[..., ch] = np.maximum(nblur(wc, vin, .2 * pm) * tone - nblur(mc, vin, .2 * pm), 0)
-        add = add.min(2, keepdims=True) * fade[..., None]                                # gelijk over de kanalen: geen kleurzweem
+        add = add.min(2, keepdims=True) * fade[..., None]                                # equal over the channels: no colour cast
         band = fade > 0
         if band.any() and float(np.percentile(add[band], 99)) > 5:
             crop[..., :3] = np.clip(crop[..., :3] + add, 0, 255).astype(np.uint8)
             shadow_note = f'; label shadow on the vinyl lifted (up to +{float(np.percentile(add[band], 99.9)):.0f} within 3 mm of the edge)'
-        # Sleeve Transparant (21 nov, André: clear B en yellow B sluiten niet netjes aan). Direct langs het label staat een
-        # verhoogd randje dat per scan aan de kant van het licht een grijze band van 0,3-0,5 mm geeft (ook in de labelscan,
-        # TA clear 0018: bij 90 graden 156-160 over 0,4 mm, bij 180 graden strak). Die strook (tot 0,8 mm buiten de snede)
-        # alleen lichter maken naar het vinyl net daarbuiten (0,9-1,6 mm), plaatselijk gemeten; structuur blijft.
+        # 21 Nov (owner: clear B and yellow B do not join neatly). Right next to the label is a raised rim that gives
+        # a grey band of 0.3-0.5 mm on the side of the light in every scan (also in the label scan, TA clear 0018: at
+        # 90 degrees 156-160 over 0.4 mm, at 180 degrees clean). Only brighten that strip (up to 0.8 mm outside the
+        # cut) towards the vinyl just outside it (0.9-1.6 mm), measured locally; structure stays.
         near = (ok_ & (dist > e + .03 * pm) & (dist < e + .8 * pm)).astype(np.float32)
         ring = (ok_ & (dist > e + .9 * pm) & (dist < e + 1.6 * pm)).astype(np.float32)
-        if near.any() and ring.any() and not os.environ.get('SLEEVE_LABEL_EDGEBAND_OFF'):   # uit: vergelijken
+        if near.any() and ring.any() and not os.environ.get('SLEEVE_LABEL_EDGEBAND_OFF'):   # off: for comparison
             lift = np.stack([np.maximum(nblur(crop[..., ch].astype(np.float32), ring, 1.5 * pm)
                                         - nblur(crop[..., ch].astype(np.float32), near, .15 * pm), 0) for ch in range(3)], 2).min(2)
             edge_fade = (np.clip((e + .9 * pm - dist) / (.3 * pm), 0, 1) * np.clip((dist - e - .03 * pm) / (.1 * pm), 0, 1)
@@ -1142,8 +1156,9 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
 
 
 def note_fast_reading(result):
-    """Sleeve 0.5.60: werd tekst (kant, stand, label) alleen snel gelezen omdat het nauwkeurige model van macOS niet werkte
-    (28 nov: 'ANECompilerService ... mkdir failed'), dan staat dat in de uitkomst; de stand en kant zijn dan minder zeker."""
+    """Sleeve 0.5.60: if text (side, orientation, label) was read in fast mode only because the accurate macOS model
+    did not work (28 Nov: 'ANECompilerService ... mkdir failed'), the result says so; orientation and side are less
+    certain then."""
     import scan_rechtop as R_
     if getattr(R_, 'FAST_READS', 0):
         result['ocr_fast_only'] = True
@@ -1151,8 +1166,8 @@ def note_fast_reading(result):
 
 
 def trim_disc(path, target_mm, dpi):
-    """Sleeve 0.5.58: een uitgesneden plaatkant (RGBA, midden van het beeld) rondom kleiner maken tot target_mm: midden
-    uitsnijden en dezelfde zachte cirkelrand als bij het snijden. Profiel en dpi blijven. Geeft de nieuwe maat in mm."""
+    """Sleeve 0.5.58: makes a cut-out record side (RGBA, centre of the image) smaller all around to target_mm: cut out
+    the centre with the same soft circle edge as in cutting. Profile and dpi stay. Returns the new size in mm."""
     import scan_feiten as SF
     from PIL import Image
     with Image.open(path) as im:
@@ -1168,11 +1183,12 @@ def trim_disc(path, target_mm, dpi):
 
 
 def paper_on_lid(raw, facts):
-    """Sleeve 0.5.57 - feit: wit papier op de witte klep van de scanner heeft geen zichtbare rand. Who's Your Momma boekje,
-    pagina 3 en 4 (songteksten, wit tot aan de rand): het papier 252-254, de klep ±230, en de snede kwam 4-6 mm binnen de
-    rand (293,9 en 296,2 mm tegen ±300) terwijl het als GOED gemeld werd. Is het papier vlak binnen de snede bijna even licht
-    als de achtergrond vlak erbuiten (minder dan 12 L-punten verschil op een zijde), dan is de rand niet te zien: twijfel,
-    met de reden. Met donker papier erachter is het verschil groot en blijft het stil. Geeft de reden of None."""
+    """Sleeve 0.5.57, fact: white paper on the white lid of the scanner has no visible edge. Who's Your Momma booklet,
+    pages 3 and 4 (lyrics, white up to the edge): the paper 252-254, the lid about 230, and the cut came 4-6 mm
+    inside the edge (293.9 and 296.2 mm against about 300) while it was reported as GOED. If the paper just inside
+    the cut is almost as light as the background just outside it (less than 12 L points difference on a side), the
+    edge cannot be seen: doubt, with the reason. With dark paper behind it the difference is large and nothing is
+    reported. Returns the reason or None."""
     box = (facts or {}).get('precise_mm') or (facts or {}).get('box_mm')
     try:
         dpi = float(json.load(open(raw + '.scans.json')).get('dpi') or 0)
@@ -1219,8 +1235,8 @@ def label_route(a, decision):
     result = {'part': a.part, 'scans': a.scans, 'verdict': 'TWIJFEL',
               'why': [], 'choices': [], 'decision': decision}
     if len(a.scans) > 1:
-        # Sleeve Transparant: hetzelfde label meer keer gescand (Fake It 2021: Scan 9 en 10, beide label A): de scan met
-        # het scherpste volledige label (zoals bij een kant: sharpest_label)
+        # The same label scanned more than once (Fake It 2021: Scan 9 and 10, both label A): the scan with the
+        # sharpest complete label (as for a side: sharpest_label)
         pick = sharpest_label(a.scans, a.release_dpi)
         if pick:
             result['applied'] = f'{len(a.scans)} scans of this label; the sharpest is used ({os.path.basename(pick[0])})'
@@ -1243,10 +1259,10 @@ def label_route(a, decision):
         return
     grow = getattr(a, 'label_enlarged_mm', 0.0) or 0.0
     if grow > 0 and facts.get('diameter_mm'):
-        # Feit: een label is zijn eigen maat (99-100 mm); de vergroting van 1 mm rondom is een retouche van de kant
-        # (paste_label: het papier geschaald om het midden van het label). Een los label uit die kant (geen scan toont
-        # het hele label: For Bitter Or Worse 2021 goud, 101,0 mm) krijgt die schaal terug, zodat het even groot is
-        # als een label uit een losse labelscan.
+        # Fact: a label has its own size (99-100 mm); enlarging it by 1 mm all around is a retouch of the side
+        # (paste_label: the paper scaled around the centre of the label). A separate label from that side (no scan
+        # shows the whole label: For Bitter Or Worse 2021 gold, 101.0 mm) gets that scale back, so it is the same size
+        # as a label from a separate label scan.
         d = float(facts['diameter_mm']); k = (d - 2 * grow) / d
         image = cv2.resize(image, (max(1, round(image.shape[1] * k)), max(1, round(image.shape[0] * k))), interpolation=cv2.INTER_AREA)
         result['diameter_mm'] = round(d - 2 * grow, 2)
@@ -1269,8 +1285,8 @@ def label_route(a, decision):
         enough = 1 if words else scan_rechtop.READABLE_MIN
         score = max(scores.values(), default=0)
         if any(h_.startswith('direction from the title') for h_ in hits):
-            # Sleeve Transparant: geen tracklist, wel de leesrichting van artiest/titel (To Get Her Together 2022): die stand
-            # toepassen, met twijfel (een titel kan schuin ontworpen zijn)
+            # No tracklist, but the reading direction of artist/title (To Get Her Together 2022): apply that
+            # orientation, with doubt (a title can be designed at an angle)
             result['why'].append('which way is up: set upright on the title (no tracklist on the label); a title can be printed at an angle')
         elif not score >= max(enough, scan_rechtop.CLEAR * max(other, default=1)) or 'title only' in hits:
             result['why'].append('which way is up: no label tracklist could be confirmed')
@@ -1311,11 +1327,11 @@ def main():
     p.add_argument('scans', nargs='+'); p.add_argument('--part', required=True)
     p.add_argument('--discogs', default=''); p.add_argument('--out', required=True); p.add_argument('--work', required=True)
     p.add_argument('--decision', default=''); p.add_argument('--variant', default=''); p.add_argument('--format', default=''); p.add_argument('--release-dpi', type=float, default=0.0); p.add_argument('--year', default='')
-    p.add_argument('--seam-level', action='store_true')       # optie: toon langs de naden gelijktrekken (randen uit de gewone run)
-    p.add_argument('--level-vinyl', action='store_true')     # optie: helderheid van effen licht vinyl gelijktrekken (scan_vlak)
-    p.add_argument('--occurrence', type=int, default=1)    # Sleeve 0.5.53: het hoeveelste deel met deze naam in scanvolgorde (insert, insert_2, ...)
-    p.add_argument('--label-enlarged-mm', type=float, default=0.0)   # los label uit een kant waarop het label al zoveel mm rondom vergroot is
-    p.add_argument('--target', default='')                 # beslissing: precies dit bestand vervangen (niet een ander onderdeel met dezelfde naam)
+    p.add_argument('--seam-level', action='store_true')       # option: even out the tone along the seams (edges from the normal run)
+    p.add_argument('--level-vinyl', action='store_true')     # option: even out the brightness of plain light vinyl (scan_vlak)
+    p.add_argument('--occurrence', type=int, default=1)    # Sleeve 0.5.53: the rank of this part among those with this name in scan order (insert, insert_2, ...)
+    p.add_argument('--label-enlarged-mm', type=float, default=0.0)   # separate label from a side on which the label was already enlarged this many mm all around
+    p.add_argument('--target', default='')                 # decision: replace exactly this file (not another part with the same name)
     a = p.parse_args()
     folder = os.path.dirname(os.path.abspath(a.scans[0]))
     decision = json.loads(a.decision) if a.decision else remembered(folder, a.scans)
@@ -1331,7 +1347,7 @@ def main():
     if not fmt and a.discogs:
         try:
             fmt = release_format(a.discogs)
-        except Exception as e:                             # Discogs niet bereikbaar: het vak bepaalt het formaat, met een melding
+        except Exception as e:                             # Discogs cannot be reached: the slot determines the format, with a message
             fmt_note = f'the format (cd or vinyl) could not be read from Discogs ({e}); taken from the slot'
     fmt = fmt or ('cd' if a.part.startswith('cd') else 'vinyl')
     feit_part = a.part if a.part in SF.SHAPES[fmt] else ('insert' if a.part.startswith('insert') else 'front')
@@ -1342,28 +1358,28 @@ def main():
     edge_circle = cut_circle = None
     level_raw = os.path.join(a.work, f'{a.part}_raw_level.png'); levelled = False
     up = os.path.join(a.work, f'{a.part}_up.png')
-    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up):   # nooit een oud tussenbestand gebruiken
+    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up):   # never use an old intermediate file
         if os.path.exists(f):
             os.remove(f)
     result = {'part': a.part, 'scans': a.scans, 'verdict': 'GOED', 'why': [fmt_note] if fmt_note else [], 'choices': [], 'decision': decision}
     already = already_cut(a.scans[0], SF.SHAPES[fmt][feit_part], a.release_dpi,
                           VINYL_INSET_MM if fmt == 'vinyl' and feit_part.startswith('side') else 0.0) if len(a.scans) == 1 else None
-    # Feit: alleen transparantie rondom bewijst dat een beeld al uitgesneden is. Een gewone scan
-    # met de juiste buitenmaat kan nog deksel rondom hebben (wit hoesje op witte deksel, scheef
-    # gelegd): eerst echt randen zoeken; vindt dat niets, dan pas 'al uitgesneden'.
+    # Fact: only transparency all around proves that an image was already cut out. A normal scan with the right outer
+    # size can still have lid around it (white sleeve on white lid, placed at an angle): first really search for
+    # edges; only if that finds nothing, 'already cut out'.
     opaque_fallback = None
-    label_pick = None                                       # Sleeve Transparant: scan met het scherpste label (één keer gezocht)
+    label_pick = None                                       # scan with the sharpest label (searched once)
     if already and not already[1].get('transparent'):
         opaque_fallback, already = already, None
     if already:
-        # Feit: dit beeld heeft al precies de maat van dit onderdeel: het is al uitgesneden.
+        # Fact: this image already has exactly the size of this part: it was already cut out.
         img0, note = already
         cv2.imwrite(crop, img0)
         json.dump({'verdict': 'GOED', 'why': [], 'dpi': note['dpi'], 'already_cut': note}, open(crop + '.feiten.json', 'w'))
         result['applied'] = f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts); not cropped again' + (' (no resolution in the file: taken from the known size)' if note.get('dpi_from_size') else '')
         st = subprocess.CompletedProcess([], 0, '', '')
     elif len(a.scans) == 1:
-        # één scan: niets samen te voegen; de scan zelf is het hele beeld
+        # one scan: nothing to stitch; the scan itself is the whole image
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = None
         dpi0 = scan_resolution(a.scans[0], a.release_dpi)
@@ -1395,16 +1411,17 @@ def main():
             return
         step(f'merging {len(scans_in)} scans')
         is_disc = SF.SHAPES.get(fmt, SF.SHAPES['vinyl']).get(feit_part, ('rect',))[0] == 'disc'
-        tone_on = os.environ.get('SLEEVE_TONE', '1') != '0'                 # 0 = uit (voor vergelijken)
-        os.environ['SLEEVE_TONE_KEY'] = f'{feit_part}|{fmt}' if tone_on else 'off'   # het onderdeel hoort bij de sleutel van de tussenopslag
-        tone_args = ['--toon-onderdeel', feit_part, '--toon-format', fmt] if tone_on else []    # feit: de grove toon alleen op het onderdeel zelf (scan_stitch.tone_support)
+        tone_on = os.environ.get('SLEEVE_TONE', '1') != '0'                 # 0 = off (for comparison)
+        os.environ['SLEEVE_TONE_KEY'] = f'{feit_part}|{fmt}' if tone_on else 'off'   # the part belongs to the key of the cache
+        tone_args = ['--toon-onderdeel', feit_part, '--toon-format', fmt] if tone_on else []    # fact: the coarse tone only on the part itself (scan_stitch.tone_support)
         if is_disc:
-            # Optie A (doorschijnend vinyl): per positie een scan met de witte klep (de echte kleur) en een met een vel op
-            # de plaat (daar is de rand te zien). Feit per scan: de achtergrond langs de scanrand, wit of gekleurd.
+            # Option A (translucent vinyl): per position one scan with the white lid (the real colour) and one with a
+            # sheet on the record (where the edge can be seen). Fact per scan: the background along the scan edge,
+            # white or coloured.
             kinds = {f: scan_background(f) for f in scans_in}
             lids = [f for f in scans_in if kinds[f] == 'lid']; sheets = [f for f in scans_in if kinds[f] == 'sheet']
-            # Sleeve Transparant: een losse labelscan (hooguit 140 mm, alleen het label met donker vinyl eromheen) is geen
-            # scan met een vel op de plaat (FBOW 2009 kant A: drie labelscans maakten van zwart vinyl 'optie A')
+            # a separate label scan (at most 140 mm, only the label with dark vinyl around it) is not a scan with a
+            # sheet on the record (FBOW 2009 side A: three label scans turned black vinyl into 'option A')
             import scan_dpi as _sd
             def _small(f):
                 d_, s_ = _sd.read(f), _sd.size_px(f)
@@ -1426,13 +1443,14 @@ def main():
                     result['why'].append('option A: the edge could not be measured on the scans with a sheet on top; all scans were merged together')
         cached = stitch_cache_get(a.scans, scans_in != a.scans, is_disc, raw) if edge_circle is None else None
         if cached is not None:
-            st = cached                                     # alleen in de vaste toets (SLEEVE_STITCH_CACHE)
+            st = cached                                     # only in the fixed test (SLEEVE_STITCH_CACHE)
         else:
-            light_args = ['--lichtkolom', os.environ['SLEEVE_LICHTKOLOM']] if is_disc and os.environ.get('SLEEVE_LICHTKOLOM') else []   # Sleeve Transparant: lichtcorrectie per scannerkolom (alleen plaat)
-            # Sleeve Transparant (knop aan): de belichting tussen de deelscans niet gelijktrekken (--geen-kleur). Bij doorzichtig
-            # vinyl schijnt de ondergrond door en maakte het gelijktrekken een hele deelscan donkerder (GF groen 0001: -5 L,
-            # 20 nov). Alleen de scan met het scherpste label (vaak een labelscan uit een andere sessie) wordt nog gelijkgetrokken:
-            # die levert het smalle stuk vinyl naast de labelrand (anders een licht reepje, GF magenta B).
+            light_args = ['--lichtkolom', os.environ['SLEEVE_LICHTKOLOM']] if is_disc and os.environ.get('SLEEVE_LICHTKOLOM') else []   # light correction per scanner column (record only)
+            # Switch on: do not even out the exposure between the part scans (--geen-kleur). With transparent vinyl
+            # the background shines through and evening out made a whole part scan darker (GF green 0001: -5 L, 20
+            # Nov). Only the scan with the sharpest label (often a label scan from another session) is still evened
+            # out: it supplies the narrow piece of vinyl next to the label edge (otherwise a light strip, GF magenta
+            # B).
             if light_args:
                 light_args = light_args + ['--geen-kleur']
                 if fmt == 'vinyl' and feit_part.startswith('side') and len(a.scans) > 1:
@@ -1442,21 +1460,21 @@ def main():
                         label_pick = None
                     if label_pick:
                         light_args += ['--belichting-alleen', os.path.basename(label_pick[0]),
-                                       '--niet-op-vinyl', os.path.basename(label_pick[0])]   # de labelscan levert het label, niet het vinyl
+                                       '--niet-op-vinyl', os.path.basename(label_pick[0])]   # the label scan supplies the label, not the vinyl
             st = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), raw] + scans_in + ['--vorm', 'ruw'] + (['--plaat-onderdeel'] if is_disc else []) + tone_args + light_args, capture_output=True, text=True)
             if st.returncode == 0 and edge_circle is None:
                 stitch_cache_put(a.scans, scans_in != a.scans, is_disc, raw, st.stdout)
         if edge_circle is not None and st.returncode == 0:
-            # de snede van de vel-versie op de klep-versie leggen: beide tonen dezelfde plaat en hetzelfde label
+            # put the cut of the sheet version on the lid version: both show the same record and the same label
             mapped = map_circle(edge_raw, raw, edge_circle)
             if mapped is None:
                 result['why'].append('option A: the two merges could not be laid on each other; cut on the scans with the white lid')
             else:
                 cut_circle = mapped
         if a.seam_level and st.returncode == 0:
-            # Optie: nog een keer samenvoegen met de toon langs de naden gelijkgetrokken. De randen worden op de
-            # gewone versie gezocht (gelijktrekken verschoof eerder de gevonden rand: Queen-insert 1,2 mm); alleen
-            # de pixels komen uit deze versie, als die precies op hetzelfde canvas ligt.
+            # Option: stitch once more with the tone along the seams evened out. The edges are searched on the normal
+            # version (evening out shifted the edge before: Queen insert 1.2 mm); only the pixels come from this
+            # version, if it lies on exactly the same canvas.
             step('merging again with the tone levelled across the seams')
             lv = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), level_raw] + scans_in + ['--vorm', 'ruw'] + (['--plaat-onderdeel'] if is_disc else []) + tone_args + light_args,
                                 capture_output=True, text=True, env=dict(os.environ, SLEEVE_SEAM_LEVEL='1'))
@@ -1468,7 +1486,7 @@ def main():
                 levelled = True
             else:
                 result['why'].append('the tone could not be levelled across the seams (the second merge did not line up exactly); made without it')
-    # Wat het samenvoegen over losse deelscans meldt, hoort de gebruiker te weten (nooit stil weglaten).
+    # What stitching reports about separate part scans is for the user to know (never leave it out silently).
     for line in (st.stdout or '').splitlines():
         if line.startswith('SEAM_DETAILS: '):
             path = line.removeprefix('SEAM_DETAILS: ')
@@ -1495,34 +1513,34 @@ def main():
             result['applied'] = (result.get('applied', '') + ' ' + line[6:]).strip()
         elif line.startswith(('label scan not used on the vinyl', 'label scan lies like')):
             result['applied'] = (result.get('applied', '') + ' ' + line).strip()
-        elif line.startswith('lichtkolom:'):                # Sleeve Transparant: lichtcorrectie altijd in het logboek
+        elif line.startswith('light columns:'):                # light correction always in the log
             result.setdefault('light_correction', []).append(line)
             print(line, file=sys.stderr, flush=True)
     if not already and st.returncode == 0 and os.path.exists(raw + '.scans.json') and a.release_dpi:
         meta = json.load(open(raw + '.scans.json'))
-        if not meta.get('dpi'):                            # samengevoegd zonder betrouwbare resolutie: die van de release
+        if not meta.get('dpi'):                            # stitched without a reliable resolution: that of the release
             meta['dpi'] = a.release_dpi; json.dump(meta, open(raw + '.scans.json', 'w'))
     if not already and (st.returncode != 0 or not os.path.exists(raw)):
         result.update(verdict='FOUT', why=[(st.stderr or st.stdout).strip().splitlines()[-1] if (st.stderr or st.stdout).strip() else 'merging failed'])
         print(json.dumps(result)); return
     if not already and fmt == 'vinyl' and feit_part.startswith('side') and len(a.scans) > 1:
-        # Sleeve Transparant (alle vinyl): het hele label uit de scan met het scherpste volledige label (paste_label)
+        # all vinyl: the whole label from the scan with the sharpest complete label (paste_label)
         step('placing the sharpest label')
         try:
             pick = label_pick or sharpest_label(a.scans, a.release_dpi)
-        except Exception as e:                          # nooit de hele kant laten mislukken om het label
-            pick = None; print(f'labelplaatsing: label search failed ({e})', file=sys.stderr, flush=True)
+        except Exception as e:                          # never let the whole side fail because of the label
+            pick = None; print(f'label placement: label search failed ({e})', file=sys.stderr, flush=True)
         if pick is None:
             result['applied'] = (result.get('applied', '') + ' no complete label found in a single scan; label as merged').strip()
         else:
             lpath, lab, lfacts, ldpi, lscores = pick[:5]
-            lothers = (pick[5] if len(pick) > 5 else []) if not os.environ.get('SLEEVE_LABEL_ONE_SCAN') else []   # uit: alleen de labelscan (vergelijken)
+            lothers = (pick[5] if len(pick) > 5 else []) if not os.environ.get('SLEEVE_LABEL_ONE_SCAN') else []   # off: only the label scan (for comparison)
             if lothers:
                 step('combining the sharpest parts of the label')
             for target in [raw] + ([level_raw] if levelled else []):
                 try:
                     note, err = paste_label(target, lpath, ldpi, lothers, label_data=(lab, lfacts))
-                except Exception as e:                  # nooit de hele kant laten mislukken om het label
+                except Exception as e:                  # never let the whole side fail because of the label
                     note, err = None, f'error while placing ({e})'
                 if err:
                     break
@@ -1532,13 +1550,13 @@ def main():
             result['applied'] = (result.get('applied', '') + ' ' + msg).strip()
             if err:
                 result['why'].append(f'the sharpest label ({os.path.basename(lpath)}) could not be placed: {err}')
-            print('labelplaatsing: ' + msg, file=sys.stderr, flush=True)
+            print('label placement: ' + msg, file=sys.stderr, flush=True)
     if (fmt == 'vinyl' and feit_part.startswith('side')
             and os.environ.get('SLEEVE_LABEL_EXPAND_MM') == '1'
             and 'user retouch: paper label and printing enlarged' not in result.get('applied', '')):
         result['why'].append('label enlargement requested but not applied: no independently confirmed paper mask was placed')
     if result.get('light_correction'):
-        skipped = [x for x in result['light_correction'] if 'niet gecorrigeerd' in x]
+        skipped = [x for x in result['light_correction'] if 'not corrected' in x]
         result['applied'] = (result.get('applied', '') + f' light correction per scanner column ({len(a.scans) - len(skipped)} of {len(a.scans)} scans'
                              + (f'; not on {", ".join(x.split()[1] for x in skipped)}: other glass' if skipped else '') + ')'
                              + ' exposure of the partial scans kept as scanned (transparent vinyl)').strip()
@@ -1556,19 +1574,18 @@ def main():
                                                   and facts and facts.get('verdict') != 'FOUT') else None
     if white_on_white:
         result['why'].append(white_on_white)
-    # Feit: een cd-onderdeel heeft de maat van zijn verpakking. Past het niet bij de jewel case
-    # (bv. de 'back' is een vierkant kaartje zonder zijflappen, zoals bij een promo), dan bepaalt
-    # de gemeten vorm welke verpakking het is: slim jewel (kaartje ±121), kartonnen hoesje (±127),
-    # digipak. En: de echte rand is de buitenste. Een drukrand binnen een groter kaartje (Places
-    # To Go: geel kader om een oranje vlak) kan toevallig op de jewel-maat passen; vindt een andere
-    # cd-maat een rand die er duidelijk omheen ligt, dan is dat de echte rand.
+    # Fact: a CD part has the size of its packaging. If it does not fit the jewel case (for example the 'back' is a
+    # square card without side flaps, as with a promo), the measured shape determines which packaging it is: slim
+    # jewel (card about 121), cardboard sleeve (about 127), digipak. And: the real edge is the outermost. A print
+    # border inside a larger card (Places To Go: yellow frame around an orange area) can happen to fit the jewel size;
+    # if another CD size finds an edge that clearly lies around it, that is the real edge.
     def box_of(f):
         b = (f or {}).get('precise_mm') or (f or {}).get('box_mm')
         return (b[2], b[3]) if b and len(b) >= 4 else None
     if not already and fmt == 'cd' and SF.SHAPES['cd'][feit_part][0] == 'rect':
         first = box_of(facts) if facts and facts.get('verdict') != 'FOUT' else None
-        # vierkante delen zoeken al zelf tot 131 mm (buitenste rand); alleen als niets gevonden is
-        # de andere maten proberen. Niet-vierkante delen (achterkaart 150 mm) wel altijd vergelijken.
+        # square parts already search up to 131 mm themselves (outermost edge); only try the other sizes if nothing
+        # was found. Always compare non-square parts (back card 150 mm).
         if first and SF.SHAPES['cd'][feit_part][3]:
             first = 'keep'
         if first and first != 'keep':
@@ -1592,13 +1609,13 @@ def main():
                 result['applied'] = (result.get('applied', '') + f' measured as {label}, not a jewel case part').strip()
                 break
         if first and first != 'keep':
-            if chosen is None:                             # de jewel-maat bleef de buitenste echte rand
+            if chosen is None:                             # the jewel size remained the outermost real edge
                 os.replace(crop + '.jewel.png', crop); os.replace(crop + '.jewel.json', crop + '.feiten.json')
                 facts = json.load(open(crop + '.feiten.json'))
             else:
                 os.remove(crop + '.jewel.png'); os.remove(crop + '.jewel.json')
     def fits_cd(wh):
-        # past deze maat op een cd-verpakking voor dit onderdeel (±1 mm)?
+        # does this size fit a CD packaging for this part (within about 1 mm)?
         for f in ('cd', 'cd-slimjewel', 'cd-cardsleeve', 'cd-digipak'):
             sp = SF.SHAPES[f].get(feit_part)
             if sp and sp[0] == 'rect':
@@ -1608,34 +1625,34 @@ def main():
                     return True
         return False
     if opaque_fallback is None and len(a.scans) == 1 and fmt.startswith('cd') and SF.SHAPES['cd'].get(feit_part, ('',))[0] == 'rect':
-        # het hele beeld tegen alle cd-maten (niet alleen de gekozen verpakking)
+        # the whole image against all CD sizes (not only the chosen packaging)
         for f in ('cd', 'cd-slimjewel', 'cd-cardsleeve', 'cd-digipak'):
             if feit_part in SF.SHAPES[f]:
                 got = already_cut(a.scans[0], SF.SHAPES[f][feit_part], a.release_dpi)
                 if got and not got[1].get('transparent'):
                     opaque_fallback = got; break
     if opaque_fallback is None and len(a.scans) == 1 and fmt == 'vinyl' and feit_part == 'insert':
-        # Sleeve Transparant: één scan die in één richting duidelijk kleiner is dan het glas (216 x 297 mm; een volle
-        # glasscan is precies dat): de scanner heeft hem bijgesneden tot het vel zelf (A4-kaartje bij Set This Thing On
-        # Fire: 208 x 295 mm). Vindt het snijden geen rand, dan is de scan het vel: niets meer afsnijden.
+        # One scan that is clearly smaller than the glass in one direction (216 x 297 mm; a full glass scan is exactly
+        # that): the scanner cropped it to the sheet itself (A4 card with Set This Thing On Fire: 208 x 295 mm). If
+        # cutting finds no edge, the scan is the sheet: cut off nothing more.
         got = already_cut(a.scans[0], ('rect', (20, 1000), (20, 1000), False), a.release_dpi)
         if got and not got[1].get('transparent'):
             mm_ = sorted(got[1]['mm'])
             if mm_[1] <= 299 and (mm_[0] <= 211 or mm_[1] <= 292):
                 opaque_fallback = got
-    # Feit: past de gevonden snede op geen enkele cd-maat, maar het hele beeld wel, dan is het beeld
-    # al uitgesneden (wit kaartje tot de beeldrand: Dominique-achterkant 121 mm, snede op 115 mm).
+    # Fact: if the cut fits no CD size but the whole image does, the image was already cut out (white card up to the
+    # image edge: Dominique back 121 mm, cut at 115 mm).
     if (opaque_fallback and fmt.startswith('cd') and facts and facts.get('verdict') != 'FOUT'
             and box_of(facts) and not fits_cd(box_of(facts))):
         facts = {'verdict': 'FOUT'}
-    # Feit: buiten het kaartje ligt de deksel (effen en licht). Ligt er tussen de gevonden snede en
-    # de beeldrand nog drukwerk, dan loopt het kaartje door tot de beeldrand: het beeld was al
-    # uitgesneden (Deena-boekje 119,7 mm: de snede viel in de foto).
+    # Fact: outside the card lies the lid (plain and light). If there is still print between the cut and the image
+    # edge, the card continues to the image edge: the image was already cut out (Deena booklet 119.7 mm: the cut fell
+    # in the photo).
     if (opaque_fallback and fmt.startswith('cd') and facts and facts.get('verdict') != 'FOUT'
             and (facts.get('precise_mm') or facts.get('box_mm')) and print_outside(raw, facts)):
         facts = {'verdict': 'FOUT'}
     if opaque_fallback and (facts is None or facts.get('verdict') == 'FOUT'):
-        # geen rand gevonden en de hele scan heeft al de maat van dit onderdeel: al uitgesneden
+        # no edge found and the whole scan already has the size of this part: already cut out
         img0, note = opaque_fallback
         cv2.imwrite(crop, img0)
         facts = {'verdict': 'GOED', 'why': [], 'dpi': note['dpi'], 'already_cut': note}
@@ -1647,8 +1664,8 @@ def main():
         result.update(verdict='FOUT', why=[fe.stderr.strip().splitlines()[-1] if fe.stderr.strip() else 'cropping failed'])
         print(json.dumps(result)); return
     if facts.get('verdict') == 'FOUT' and a.part == 'inside' and fmt == 'vinyl' and not already:
-        # Feit: een opengeklapte hoes is twee panelen (±62 x 31 cm). Past dat niet in deze scans, maar een
-        # los vel wel, dan is het een los vel: de gemeten vorm bepaalt het (zoals bij cd-verpakkingen).
+        # Fact: an opened sleeve is two panels (about 62 x 31 cm). If that does not fit these scans but a separate
+        # sheet does, it is a separate sheet: the measured shape decides (as for CD packaging).
         step('no opened gatefold in these scans; measuring as a single sheet')
         subprocess.run([PY, os.path.join(HERE, 'scan_feiten.py'), raw, 'insert', '--format', fmt, '--out', crop], capture_output=True, text=True)
         try:
@@ -1699,30 +1716,30 @@ def main():
         why = [w for w in why if not w.startswith('not square')]
         result['applied'] = f'square ({weak} side moved in)'
         cv2.imwrite(crop, img)
-    # Feit: de gemeten maat moet bij de verpakking passen (de randen kunnen na het grove zoeken
-    # nog naar binnen schuiven). Past hij niet, dan klopt de verpakkingskeuze of de rand niet.
+    # Fact: the measured size must fit the packaging (the edges can still move inwards after the coarse search). If it
+    # does not fit, the choice of packaging or the edge is wrong.
     spec = SF.SHAPES[fmt][feit_part]
     if spec[0] == 'rect' and img is not None:
         wm, hm = img.shape[1] / dpi * 25.4, img.shape[0] / dpi * 25.4
         (wl, wh), (hl, hh) = spec[1], spec[2]
         fits = lambda W, H: wl - 1 <= W <= wh + 1 and hl - 1 <= H <= hh + 1
         if not (fits(wm, hm) or fits(hm, wm)) and not (isinstance(facts, dict) and (facts.get('loose_sheet_mm') or (fmt == 'vinyl' and feit_part == 'insert' and facts.get('already_cut')))):
-            # (een los vel van zijn eigen maat, gemeten in scan_feiten, hoeft niet de standaardmaat te hebben)
+            # (a separate sheet of its own size, measured in scan_feiten, need not have the standard size)
             why.append(f'measured {wm:.1f} x {hm:.1f} mm, but this packaging is {wl}-{wh} x {hl}-{hh} mm: check the packaging choice')
-    # rechtop
+    # upright
     check_shape = img.shape
     check_rotation = 0
     words_note = None
     disc = SF.SHAPES[fmt][feit_part][0] == 'disc'
     try:
         words = release_words(a.discogs, disc=disc) if a.discogs else []
-    except Exception as e:                                 # het uitsnijden is klaar: dat gooien we niet weg om een haperende verbinding
+    except Exception as e:                                 # cutting is done: we do not throw that away because of a faltering connection
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
-    if True:                                               # ook zonder Discogs-tekst: dan bepaalt de tekst die Sleeve zelf leest de stand
+    if True:                                               # also without Discogs text: then the text Sleeve reads itself determines the orientation
         args = [PY, os.path.join(HERE, 'scan_rechtop.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
-            args += ['--disc', '--dpi', str(dpi)] + (['--lanczos'] if fmt == 'vinyl' else [])   # Sleeve Transparant: scherper draaien (vinyl)
+            args += ['--disc', '--dpi', str(dpi)] + (['--lanczos'] if fmt == 'vinyl' else [])   # sharper rotation (vinyl)
         if render_crop != crop:
             args += ['--pixels', render_crop]
         import scan_rechtop as _R
@@ -1740,16 +1757,16 @@ def main():
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
         else:
-            # Geen duidelijke stand: Sleeve gokt niet. Het beeld blijft zoals het uitgesneden is, behalve
-            # een label dat op de titel recht gezet is (dat is gemeten, alleen niet zeker): dat zie jij
-            # recht gezet. Jouw draaiing geldt voor precies het beeld dat jij zag.
+            # No clear orientation: Sleeve does not guess. The image stays as it was cut, except a label straightened
+            # on its title (that was measured, only not certain): you see it straightened. Your rotation applies to
+            # exactly the image you saw.
             base = cv2.imread(render_crop, cv2.IMREAD_UNCHANGED)
             title_only = 'title only' in (upright.get('read_upright') or [])
             shown = turned if (title_only and turned is not None) else base
             img = shown
             check_rotation = upright.get('rotate_clockwise') if title_only and turned is not None else 0
             if not title_only:
-                result['upright']['rotate_clockwise'] = 0   # er is niets gedraaid
+                result['upright']['rotate_clockwise'] = 0   # nothing was turned
             if decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
                 img = cv2.rotate(shown, ROTATE[decision['rotate']]) if decision['rotate'] else shown
                 check_rotation = (check_rotation or 0) + decision['rotate']
@@ -1757,7 +1774,7 @@ def main():
             elif title_only:
                 why.append('which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle')
             else:
-                # geen bekende tekst: de Discogs-foto van deze release bepaalt de stand
+                # no known text: the Discogs photo of this release determines the orientation
                 orientation_source = cv2.imread(crop, cv2.IMREAD_UNCHANGED) if render_crop != crop else base
                 got = discogs_orientation(orientation_source, a.discogs, disc) if a.discogs else None
                 if got:
@@ -1772,14 +1789,14 @@ def main():
                     result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOED', 'read_upright': [f'Discogs photo ({nk} matching points)']}
                     result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo').strip()
                 elif upright.get('verdict') == 'LEESBAAR':
-                    # feit: andere tekst op dit onderdeel leest duidelijk in één stand
+                    # fact: other text on this part clearly reads in one orientation
                     if turned is not None:
                         img = turned
                         check_rotation = upright.get('rotate_clockwise')
                     result['upright'] = {'rotate_clockwise': upright.get('rotate_clockwise'), 'verdict': 'GOED', 'read_upright': upright.get('read_upright')}
                     result['applied'] = (result.get('applied', '') + ' upright from readable text').strip()
                 elif not disc and (turn := face_orientation(base)) is not None:
-                    # feit: een gezicht staat rechtop (GF boekje: een paginagroot gezicht, geen tekst, geen Discogs-foto)
+                    # fact: a face is upright (GF booklet: a full-page face, no text, no Discogs photo)
                     img = cv2.rotate(base, ROTATE[turn]) if turn else base
                     check_rotation = turn
                     result['upright'] = {'rotate_clockwise': turn, 'verdict': 'GOED', 'read_upright': ['face (upright)']}
@@ -1790,14 +1807,14 @@ def main():
                     else:
                         why.append('which way is up: no text could be read clearly' + (', and no Discogs photo matches clearly' if a.discogs else ''))
     elif decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
-        # geen tekst om te lezen, maar jij hebt gezegd hoe het moet: dat geldt (0.5.29 negeerde dit)
+        # no text to read, but you said how it must be: that applies (0.5.29 ignored this)
         if decision['rotate']:
             img = cv2.rotate(img, ROTATE[decision['rotate']])
             check_rotation = decision['rotate']
         result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
-    # kant op het label (feit) tegen het vak
+    # side on the label (fact) against the slot
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)
         result['side_on_label'] = letter
@@ -1813,7 +1830,7 @@ def main():
             result['applied'] = (result.get('applied', '') + ' vinyl rim inset 2 mm').strip()
             measured_radius = facts.get('precise_diameter_mm', 0) / 2
             cut_radius = facts.get('cut_diameter_mm', 0) / 2 - VINYL_INSET_MM
-            deviation = facts.get('precise_inward_mm', facts.get('precise_dev_mm'))   # Sleeve Transparant: alleen afwijking naar binnen telt
+            deviation = facts.get('precise_inward_mm', facts.get('precise_dev_mm'))   # only a deviation inwards counts
             if (deviation is not None and measured_radius > 0 and cut_radius > 0
                     and measured_radius - float(deviation) >= cut_radius + .2):
                 removed = [note for note in why if re.match(r'^\d+ directions more than .* off the circle:', note)]
@@ -1899,14 +1916,14 @@ def main():
             result['final_source_check'] = {'unavailable': str(error)}
     if why and decision.get('crop') == 'keep':
         result['applied'] = (result.get('applied', '') + ' kept as it is').strip()
-        why = []                                           # jouw beslissing 'zo laten' = klaar
+        why = []                                           # your decision 'leave as is' = done
     if why:
         result['verdict'] = 'TWIJFEL'; result['why'] = why; result['choices'] = choices_for(why)
         if any(w.startswith('not scanned:') for w in why):
-            result['verdict'] = 'FOUT'                     # Sleeve Transparant: een stuk ontbreekt op de scans: opnieuw scannen
+            result['verdict'] = 'FOUT'                     # a piece is missing on the scans: scan again
         if any(w.startswith('which way is up') for w in why):
             result['choices'] += ['rotate90', 'rotate180', 'rotate270']
-    # uitklap: in twee panelen splitsen (feit: twee gelijke helften naast elkaar)
+    # gatefold: split into two panels (fact: two equal halves side by side)
     panels = [(a.part, img)]
     if a.part == 'inside' and fmt == 'vinyl' and img.shape[1] > 1.7 * img.shape[0]:
         half = img.shape[1] // 2
@@ -1930,7 +1947,7 @@ def main():
             while os.path.exists(pth) and not a.decision:
                 pth = os.path.join(a.out, f'{nm}_{n}.png'); n += 1
             if disc and pimg.ndim == 3 and pimg.shape[2] == 4:
-                pimg = pimg.copy(); pimg[pimg[:, :, 3] == 0, :3] = 255     # doorzichtig = geen scan: geen kleur van het vel of deksel meedragen
+                pimg = pimg.copy(); pimg[pimg[:, :, 3] == 0, :3] = 255     # transparent = no scan: carry no colour of the sheet or lid along
             cv2.imwrite(pth, pimg)
             try:
                 from PIL import Image
@@ -1947,28 +1964,30 @@ def main():
             if os.path.exists(f):
                 os.remove(f)
         print(json.dumps(result, ensure_ascii=False)); return
-    # naam
+    # name
     name = None
     if a.discogs:
         try:
             import scan_naam as N
             name = N.naam(a.discogs, a.part, a.variant, a.year)
-        except Exception as e:                             # geen verbinding e.d.: neutrale naam
+        except Exception as e:                             # no connection or the like: neutral name
             result['name_note'] = str(e)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{a.part}'
     os.makedirs(a.out, exist_ok=True)
-    # Sleeve 0.5.53 - feit: het n-de deel met dezelfde naam in scanvolgorde krijgt _n. Twee delen lopen tegelijk; wie het
-    # eerst klaar was kreeg de naam zonder nummer (Queen For A Day 2021: _insert was het tekstvel van kant B, scans 35-38).
+    # Sleeve 0.5.53, fact: the n-th part with the same name in scan order gets _n. Two parts run at once; whichever
+    # finished first got the name without a number (Queen For A Day 2021: _insert was the lyric sheet of side B, scans
+    # 35-38).
     occ = max(1, a.occurrence)
     path = os.path.join(a.out, name + ('.png' if occ == 1 else f'_{occ}.png')); n = occ + 1
     while os.path.exists(path) and not a.decision:
         path = os.path.join(a.out, f'{name}_{n}.png'); n += 1
     if a.target:
-        # Feit: een beslissing geldt voor het bestand dat jij zag. Twee inserts hebben dezelfde naam
-        # (_insert en _insert_2); zonder dit overschreef de tweede de eerste (0.5.29).
+        # Fact: a decision applies to the file you saw. Two inserts have the same name (_insert and _insert_2);
+        # without this the second overwrote the first (0.5.29).
         path = a.target
     if a.level_vinyl and SF.SHAPES.get(fmt, SF.SHAPES['vinyl']).get(feit_part, ('rect',))[0] == 'disc':
-        # Optie (André 14 nov): lichte vlekken in effen vinyl ophelderen tot de helderheid rondom; gemeten, niets verzonnen
+        # Option (owner, 14 Nov): brighten light patches in plain vinyl to the brightness all around; measured,
+        # nothing invented
         import scan_vlak
         img, lv_ = scan_vlak.level(img, dpi)
         if lv_.get('levelled'):
@@ -1976,9 +1995,9 @@ def main():
         else:
             result['applied'] = (result.get('applied', '') + ' vinyl tone not levelled: ' + lv_.get('why', '')).strip()
     if disc and img.ndim == 3 and img.shape[2] == 4:
-        img = img.copy(); img[img[:, :, 3] == 0, :3] = 255                 # idem (na het rechtzetten kan de rand zwart zijn)
+        img = img.copy(); img[img[:, :, 3] == 0, :3] = 255                 # same (the edge can be black after straightening)
     cv2.imwrite(path, img)
-    try:                                                   # dpi in het bestand zetten
+    try:                                                   # set the dpi in the file
         from PIL import Image
         with Image.open(path) as im:
             im.load(); im.save(path, dpi=(dpi, dpi))
@@ -1988,7 +2007,7 @@ def main():
     if result.get('why_note'):
         result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()
     result['size_mm'] = [round(img.shape[1] / dpi * 25.4, 1), round(img.shape[0] / dpi * 25.4, 1)]
-    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up, render_crop):   # tussenbestanden opruimen (1200 dpi: ±1,5 GB)
+    for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.feiten.json', crop, crop + '.feiten.json', up, render_crop):   # clean up intermediate files (1200 dpi: about 1.5 GB)
         if os.path.exists(f):
             os.remove(f)
     note_fast_reading(result)
