@@ -25,7 +25,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>UTImportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>nl.anoukmusic.scan-project</string><key>UTTypeDescription</key><string>Legacy scan project</string><key>UTTypeConformsTo</key><array><string>com.apple.package</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>anoukproject</string></array></dict></dict></array>
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Sleeve-project</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSItemContentTypes</key><array><string>com.repriselabs.sleeve-project</string><string>nl.anoukmusic.scan-project</string></array><key>LSTypeIsPackage</key><true/></dict></array>
 <key>CFBundleVersion</key><string>86</string>
-<key>CFBundleShortVersionString</key><string>0.5.72</string>
+<key>CFBundleShortVersionString</key><string>0.5.73</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -33,5 +33,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHumanReadableCopyright</key><string>Sleeve</string>
 </dict></plist>
 PLIST
-/usr/bin/codesign --force --deep --sign - "$APP"
+# A fixed signature lets macOS remember folder permissions after an update. Without this keychain the app is signed ad hoc.
+sleeve_keychain="$HOME/Library/Keychains/sleeve-signing.keychain-db"
+if [[ -f "$sleeve_keychain" ]]; then
+  /usr/bin/security unlock-keychain -p "" "$sleeve_keychain"
+  /usr/bin/codesign --force --deep --keychain "$sleeve_keychain" --sign "Sleeve Signing" "$APP"
+else
+  /usr/bin/codesign --force --deep --sign - "$APP"
+fi
 printf '%s\n' "$APP"

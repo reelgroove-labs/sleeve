@@ -88,11 +88,20 @@ struct StudioView: View {
                     }.padding(22)
                     if let item=model.selected {
                         HStack {
-                            Button("Adjust Round Crop…"){model.openCrop(item)}
+                            Group {
+                            if mayBeRound(item.part) {Button("Adjust Round Crop…"){model.openCrop(item)}}
                             if model.showResults {Button("Reprocess This Part…"){model.openRetry(item)};Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([item.url])}.help("Show this file in its results folder")}
+                            }.disabled(model.busy || model.queueRunning)
                             if item.previousVersion != nil {Text("Before = previous attempt · After = new attempt").font(.caption).foregroundStyle(.secondary)}
                             Spacer()
-                        }.padding(.horizontal,22).disabled(model.busy || model.queueRunning)
+                            if model.mode != .colour,model.selectedInput != nil,!model.showResults {
+                                if model.mode == .scans {
+                                    Toggle("Reference only",isOn:Binding(get:{model.selectedInput?.reference ?? false},set:{model.updateReference($0)}))
+                                        .help("Label close-ups and other references are not processed as separate records. Known scan layouts are taken into account.")
+                                }
+                                Button("Remove from Selection",role:.destructive) {model.removeSelected()}
+                            }
+                        }.padding(.horizontal,22).padding(.bottom,10).disabled(model.busy)
                     }
                     preview.frame(maxWidth:.infinity,maxHeight:.infinity)
                     if !model.displayItems.isEmpty {filmstrip}
@@ -240,22 +249,21 @@ struct StudioView: View {
                         Text(model.releaseConfirmed ? "No Discogs release – choose the format and packaging below." : "No release confirmed yet.").font(.caption).foregroundStyle(model.releaseConfirmed ? Color.secondary : Color.orange)
                     }
                     Button(model.releaseInfo==nil ? "Choose Release…" : "Change Release…"){model.panel = .release}.disabled(model.busy || model.inputs.isEmpty)
-                    if !model.inputs.isEmpty {
+                    if !model.inputs.isEmpty && (model.discovering || !model.adviceCandidates.isEmpty) {
                         HStack(spacing:6) {
                             if model.discovering {ProgressView().controlSize(.small)}
-                            Text(model.discovering ? "Identifying the release…" : model.adviceCandidates.isEmpty ? "Not sure which release?" : "\(model.adviceCandidates.count) possible Discogs releases").font(.caption).foregroundStyle(.secondary)
+                            Text(model.discovering ? "Identifying the release…" : "\(model.adviceCandidates.count) possible Discogs releases").font(.caption).foregroundStyle(.secondary)
                         }
-                        Button("View Release Suggestions…"){model.panel = .advice}.font(.caption)
                     }
                 }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(studioAccent.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
             }
-            if model.mode == .scans && !model.inputs.isEmpty {
+            if model.mode == .scans {
                 sectionTitle("02", "Arrangement")
-                Text(model.arrangementSummary).font(.caption).foregroundStyle(.secondary)
-                Button("Arrange Scans…"){model.panel = .arrange}.help("Drag the scans into slots: Front, Back, Side A, Side B …")
+                Text(model.inputs.isEmpty ? "Choose images first." : model.arrangementSummary).font(.caption).foregroundStyle(.secondary)
+                Button("Arrange Scans…"){model.panel = .arrange}.disabled(model.inputs.isEmpty).help("Drag the scans into slots: Front, Back, Side A, Side B …")
             }
             if model.mode == .scans {
-                sectionTitle(model.inputs.isEmpty ? "02" : "03", "Settings")
+                sectionTitle("03", "Settings")
                 Text("Format").font(.system(size:12,weight:.semibold))
                 Picker("Format",selection:$model.mediaFormat){Text("Automatic").tag("auto");Text("CD").tag("cd");Text("Vinyl").tag("vinyl")}
                     .pickerStyle(.segmented).labelsHidden().disabled(model.busy)
@@ -298,36 +306,29 @@ struct StudioView: View {
                 }
             }
             if model.mode == .names {
+                sectionTitle("02","Part")
+                if let item=model.selectedInput,!model.showResults {
+                    Text(item.title).font(.caption).lineLimit(2)
+                    Picker("Part",selection:Binding(get:{model.selectedInput?.part ?? "front"},set:{model.updateSelectedPart($0)})) {ForEach(partChoices,id:\.self){Text(partLabel($0)).tag($0)}}.labelsHidden()
+                }
+                Text("Choose the part for each image.").font(.caption).foregroundStyle(.secondary)
+                sectionTitle("03","Names")
                 TextField("Extra variant (optional)",text:$model.variant).textFieldStyle(.roundedBorder).onChange(of:model.variant){ model.proposals=[]}
-                Text("Choose the part for each image below. Then fetch the names to check them.").font(.caption).foregroundStyle(.secondary)
                 Button("Fetch Suggested Names") {model.previewNames()}.disabled(model.busy || model.discogs.isEmpty || model.inputCount==0)
                 if !model.proposals.isEmpty {Label("\(model.proposals.count) names to review",systemImage:"checkmark.circle").font(.caption).foregroundStyle(studioAccent)}
             }
-            if let item=model.selectedInput,!model.showResults {
-                Divider();sectionTitle(model.mode == .scans ? (model.inputs.isEmpty ? "03" : "04") : "02","Selected image")
-                Text(item.title).font(.caption).lineLimit(2)
-                if model.mode == .names {
-                    Picker("Part",selection:Binding(get:{model.selectedInput?.part ?? "front"},set:{model.updateSelectedPart($0)})) {ForEach(partChoices,id:\.self){Text(partLabel($0)).tag($0)}}
-                }
-                if model.mode == .scans {
-                    Toggle("Use as reference only",isOn:Binding(get:{model.selectedInput?.reference ?? false},set:{model.updateReference($0)}))
-                    Text("Label close-ups and other references are not processed as separate records. Known scan layouts are taken into account.").font(.caption).foregroundStyle(.secondary)
-                }
-                Button("Remove from Selection",role:.destructive) {model.removeSelected()}.buttonStyle(.plain).font(.caption).disabled(model.busy)
-            }
-
         }.font(.system(size:12)).disabled(model.busy)
     }
     var saveControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            sectionTitle(model.mode == .scans ? String(format:"%02d",(model.inputs.isEmpty ? 2 : 3)+(model.selectedInput != nil && !model.showResults ? 2 : 1)) : "↗",model.mode == .colour ? "Save New Color" : "Save")
+            sectionTitle(model.mode == .colour ? "03" : "04",model.mode == .colour ? "Save New Color" : "Save")
             if model.mode == .colour {
                 Label("Next to the source images",systemImage:"folder")
             } else {
             Button {model.chooseOutput()} label:{HStack{Image(systemName:"folder");Text(model.outputFolder.map{$0.deletingLastPathComponent().lastPathComponent+" › "+$0.lastPathComponent} ?? "Choose an Output Folder…").lineLimit(1).truncationMode(.head);Spacer();Image(systemName:"chevron.down").font(.caption2)}}.help(model.outputFolder?.path ?? "").disabled(model.busy)
             }
             // Sleeve 0.5.60: more compact (the settings above fell off screen): one line of explanation, queue and project side by side
-            Text(model.mode == .colour ? "Next to the chosen images, with _color. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(model.mode == .colour ? "File names end in _color. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Button {model.start()} label:{Text(model.mode == .scans ? "Process Scans" : model.mode == .colour ? model.colourActionTitle : "Save with New Names").frame(maxWidth:.infinity).padding(.vertical,3)}.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canStart)
             HStack {
                 Button("Add to Queue"){model.enqueueCurrent()}.disabled(!model.canStart).help("Add this task to the queue")
@@ -336,10 +337,6 @@ struct StudioView: View {
             }.font(.caption)
             if model.demo {Text("These are reduced sample images for trying out the app.").font(.caption).foregroundStyle(.secondary)}
         }.font(.system(size:12)).disabled(model.busy)
-    }
-    func sectionTitle(_ number:String,_ title:String)->some View {
-        // empty number = heading without a number (Project)
-        HStack(spacing:8){if !number.isEmpty {Text(number).font(.system(size:10,weight:.semibold)).foregroundStyle(studioAccent)};Text(title).font(.system(size:13,weight:.semibold))}
     }
     var footer: some View {
         VStack(alignment:.leading,spacing:8) {
@@ -432,3 +429,10 @@ let nameTemplateTokens=["year","title","format","label","country","colour","vari
     if !parts.contains("part") {parts.append("part")}
     return parts.compactMap{sample[$0]}.filter{!$0.isEmpty}.joined(separator:"_")
 }
+
+/// Heading of a step in the right column; an empty number gives a heading without a number (Project).
+func sectionTitle(_ number:String,_ title:String)->some View {
+    HStack(spacing:8){if !number.isEmpty {Text(number).font(.system(size:10,weight:.semibold)).foregroundStyle(studioAccent)};Text(title).font(.system(size:13,weight:.semibold))}
+}
+/// Only a record or a disc has a round crop; a scan without a part can still be one.
+func mayBeRound(_ part:String)->Bool {part=="unknown" || part.hasPrefix("side") || part.hasPrefix("cd")}

@@ -3,6 +3,8 @@ set -eu
 cd "${0:A:h}/.."
 ROOT_DIR="$PWD"
 CHECK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sleeve-checks.XXXXXX")"
+# every check works in this folder; it is removed when all checks pass and kept when one fails
+mkdir "$CHECK_DIR/tmp"; export TMPDIR="$CHECK_DIR/tmp/"
 RUNTIME_PY="$HOME/Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3"
 if [[ ! -x "$RUNTIME_PY" ]]; then RUNTIME_PY=/usr/bin/python3; fi
 export PYTHONDONTWRITEBYTECODE=1
@@ -53,4 +55,5 @@ PLIST
 "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/colour-workflow"
 /usr/bin/swiftc -swift-version 5 -O -parse-as-library Source/StudioLegacy.swift Source/StudioModel.swift Source/StudioProjects.swift Source/StudioEditing.swift Source/StudioDiscovery.swift Source/StudioColour.swift Source/StudioArrange.swift Source/StudioRelease.swift Source/StudioDiscogsSettings.swift Tests/ModelChecks.swift -o "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" -framework SwiftUI -framework AppKit
 "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/model"
-print "Checks passed. Reports: $CHECK_DIR"
+rm -rf "$CHECK_DIR"
+print "Checks passed."
