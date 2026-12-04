@@ -4,7 +4,7 @@ struct StudioColourControls:View {
     @ObservedObject var model:StudioModel
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
-            Text("1 · Choose what to adjust").font(.headline)
+            sectionTitle("01","Choose what to adjust")
             Picker("Image type",selection:Binding(get:{model.colourScope},set:{model.chooseColourKind($0)})) {Text("Vinyl records").tag("vinyl");Text("Cover").tag("photo")}.pickerStyle(.segmented).labelsHidden()
             Text(model.colourScope=="vinyl" ? "Check the vinyl sides. The same color reference is used on all checked sides; labels are kept." : "Choose one cover and a photo of that same cover.").font(.caption).foregroundStyle(.secondary)
             if model.colourCandidates.isEmpty {Text("First add the cut-out records or a finished cover.").font(.caption).foregroundStyle(.secondary)}
@@ -22,7 +22,7 @@ struct StudioColourControls:View {
             if model.colourScope=="vinyl" && model.colourCandidates.count>1 {Button("Select All Vinyl Sides"){model.resetColourSelection()}.font(.caption)}
             Text(model.colourScope=="vinyl" ? "\(model.colourTargets.count) vinyl sides checked · covers are not adjusted" : "\(model.colourTargets.count) cover selected").font(.caption).fontWeight(.semibold).foregroundStyle(studioAccent)
             Divider()
-            Text("2 · Choose the desired color").font(.headline)
+            sectionTitle("02","Choose the desired color")
             TextField("Discogs link of this release",text:Binding(get:{model.discogs},set:{model.discogs=$0;model.references=[];if model.referenceFromDiscogs {model.referenceURL=nil}})).textFieldStyle(.roundedBorder)
             Button("Fetch Photos from Discogs"){model.loadReferences()}.disabled(model.discogs.isEmpty)
             Button("Choose Your Own Reference Photo…"){model.chooseReference()}
@@ -44,8 +44,6 @@ struct StudioColourControls:View {
                 Slider(value:$model.colourVividness,in:0.8...1.3,step:0.02).accessibilityLabel("Vividness of the new vinyl color")
                 Text("Brighter or more vivid than the photo when the record looks livelier in your hand. The label and centre hole stay unchanged.").font(.caption).foregroundStyle(.secondary)
             }
-            Text("3 · Make the new colors").font(.headline)
-            Text("Use the big button below. You'll then see the saved new color copies and can compare them with the originals.").font(.caption).foregroundStyle(.secondary)
         }.font(.system(size:12)).disabled(model.busy)
     }
 }

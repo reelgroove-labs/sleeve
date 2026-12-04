@@ -1,3 +1,11 @@
+# 0.5.73 — Layout
+
+The processing of scans is unchanged.
+- **Steps.** Every screen uses the same step numbers, and Save always has the same one.
+- **Release.** One button, "Choose Release…", for the link and the suggestions.
+- **Selected image.** "Reference only" and "Remove from Selection" are above the image. "Adjust Round Crop…" no longer shows for covers.
+- **Rename Files.** You choose the part first and fetch the names after that.
+
 # 0.5.72 — Text recognition
 
 - **Text recognition.** When macOS has thrown its text model away (disk nearly full), Sleeve now waits until it is ready again, 1 to 4 minutes. Before, it read less accurately for 10 minutes, and labels could end up to 0.4° differently.

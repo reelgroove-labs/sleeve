@@ -9,7 +9,8 @@ struct ReleaseConfirmSheet:View {
             HStack {
                 Text(model.releaseInfo==nil ? "Which release is this?" : "Are these details correct?").font(.system(size:24,weight:.semibold,design:.serif))
                 Spacer()
-                Button("Skip"){model.skipRelease()}.help("For a release that isn't on Discogs: choose CD or vinyl and the packaging yourself.")
+                Button("Close"){model.panel=nil}.keyboardShortcut(.cancelAction)
+                Button("Not on Discogs"){model.skipRelease()}.help("For a release that isn't on Discogs: choose CD or vinyl and the packaging yourself.")
             }.padding(22)
             Divider()
             ScrollView {
