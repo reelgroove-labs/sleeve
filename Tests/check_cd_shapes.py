@@ -173,3 +173,13 @@ assert abs(F.hole_cut_radius(_c, 400, 400, 180, _px) - 180 - .5 * _px) < 1
 _c[_np.abs(_rr - 180 - .7 * _px) < 1.5] = 60                             # braam op 0,7 mm buiten de norm
 assert .7 * _px < F.hole_cut_radius(_c, 400, 400, 180, _px) - 180 <= .9 * _px + .01
 print('Spilgat buiten de wand en de bramen uitgesneden.')
+
+# het gat zoals op de scan (4 dec): de snede ligt op de gemeten gatwand, ook 0,15 mm naast het midden; zonder wand geen cirkel
+_rng = _np.random.default_rng(1); _w = _np.full((_n, _n), 225, _np.float32)
+_rw = _np.hypot(_yy - 400, _xx - 400 - .15 * _px); _w[(_rw < 7.6 * _px) & (_yy > 480)] = 130
+_w = cv2.GaussianBlur(_w, (0, 0), 12) + _rng.normal(0, 1.5, _w.shape)
+assert F.wall_circle(_np.dstack([_w.clip(0, 255).astype(_np.uint8)] * 3), 400, 400, 180, _px) is None
+_w[_np.abs(_rw - 7.6 * _px) < 1.5] = 70
+_x, _y, _r = F.wall_circle(_np.dstack([_w.clip(0, 255).astype(_np.uint8)] * 3), 400, 400, 180, _px)
+assert abs(_x - 400 - .15 * _px) < 1 and abs(_y - 400) < 1 and abs(_r - 7.6 * _px) < 1.5, (_x, _y, _r)
+print('Spilgat op de gemeten gatwand.')

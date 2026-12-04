@@ -472,12 +472,13 @@ def swap_pixels(path, shape_full, crop, shape, result, disc, rect):
     return out
 
 
-def soft_disc(n, r):
+def soft_disc(n, r, cx=None, cy=None):
     """Een echte cirkel (straal r px, midden n/2) met een zachte rand van één pixel. cv2.circle tekent een
     grote cirkel als 72-hoek: tot 0,14 mm buiten de cirkel bij een lp (zichtbaar als knikjes, 14 nov)."""
-    out = np.empty((n, n), np.uint8); xx = (np.arange(n, dtype=np.float32) - n / 2) ** 2
+    cx = n / 2 if cx is None else cx; cy = n / 2 if cy is None else cy
+    out = np.empty((n, n), np.uint8); xx = (np.arange(n, dtype=np.float32) - cx) ** 2
     for y0 in range(0, n, 1024):
-        yy = (np.arange(y0, min(n, y0 + 1024), dtype=np.float32) - n / 2) ** 2
+        yy = (np.arange(y0, min(n, y0 + 1024), dtype=np.float32) - cy) ** 2
         d = np.sqrt(yy[:, None] + xx[None, :])
         out[y0:y0 + len(yy)] = (np.clip(r - d + 0.5, 0, 1) * 255 + .5).astype(np.uint8)
     return out
@@ -724,6 +725,8 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
 
 
 HOLE_BEVEL_MM = 0.5   # cd: de afgeronde en vaak beschadigde wand van het spilgat; die hoort niet bij de schijf
+WALL_KEEP_MM = 0.12   # cd: zoveel binnen de gemeten gatwand snijden: de hele wand blijft staan, de schaduw in het gat niet
+WALL_SHARPER = 1.25   # cd: zoveel scherper dan de omgeving moet de cirkel van de gatwand zijn
 HOLE_WALL_SEEN = 0.6  # cd: zoveel van de omtrek moet als scherpe gatwand te zien zijn
 
 
@@ -763,6 +766,33 @@ def spindle_wall(img, cx, cy, r, px_mm, reach_mm=1.4):
                 if sh > best[0]:
                     best = (sh, X + dx * 24, Y + dy * 24)
     return x0 + best[1] / k, y0 + best[2] / k, best[0]
+
+
+def wall_circle(img, cx, cy, r, px_mm):
+    """Cd: de echte gatwand als cirkel: (x, y, straal) in px, of None als hij niet te zien is. Feit (4 dec, 16 cd's): de wand
+    ligt op 7,53-7,66 mm en hooguit 0,25 mm naast het midden van de schijf. Gezocht wordt de cirkel met rondom de meeste fijne
+    scherpte; op deze fijne schaal valt de zachte schaduw van de scannerlamp weg."""
+    k = 24.0 / px_mm; s = int((r / px_mm + 2) * px_mm); x0, y0 = max(0, int(cx) - s), max(0, int(cy) - s)
+    v = cv2.resize(img[y0:int(cy) + s, x0:int(cx) + s, :3], None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    L = cv2.cvtColor(v, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    H = np.minimum(np.abs(cv2.GaussianBlur(L, (0, 0), .7) - cv2.GaussianBlur(L, (0, 0), 2)), 8)
+    X, Y = (cx - x0) * k, (cy - y0) * k; th = np.linspace(0, 2 * math.pi, 720, endpoint=False); cs, sn = np.cos(th), np.sin(th)
+    bx, by, br = 0.0, 0.0, r / px_mm + .1; seen = 0.0
+    for step, reach, blur in ((.08, .4, 2.5), (.03, .08, 1.5), (.01, .03, 1.2)):
+        G = cv2.GaussianBlur(H, (0, 0), blur); g = np.arange(-reach, reach + 1e-6, step); best = (0.0, bx, by, br)
+        rs = br + (np.arange(-.25, .26, .04) if step > .05 else g); q = rs[:, None] * 24; all_w = []
+        for dx in bx + g:
+            for dy in by + g:
+                w = cv2.remap(G, (X + dx * 24 + q * cs).astype(np.float32), (Y + dy * 24 + q * sn).astype(np.float32), cv2.INTER_LINEAR).mean(1)
+                i = int(w.argmax()); all_w.append(w)
+                if w[i] > best[0]:
+                    best = (float(w[i]), dx, dy, rs[i])
+        if step > .05:
+            seen = best[0] / max(1e-6, float(np.median(all_w)))
+        _, bx, by, br = best
+    if seen < WALL_SHARPER or math.hypot(bx, by) > HOLE_CENTRE_MM:
+        return None
+    return cx + bx * px_mm, cy + by * px_mm, br * px_mm
 
 
 def hole_cut_radius(img, cx, cy, r, px_mm, max_mm=.9):
@@ -1817,9 +1847,14 @@ def main():
             # cd-kopie (André 29 nov): standaard blijft de stapelring; alleen het spilgat (15 mm) wordt doorzichtig, op het
             # gemeten midden van dat gat. Keuze 'zonder stapelring' (SLEEVE_CD_STACK_RING=remove): het hele doorzichtige midden.
             if fmt.startswith('cd') and os.environ.get('SLEEVE_CD_STACK_RING', 'keep') != 'remove':
-                # Feit: een cd is concentrisch; het gat zit in het midden van de schijf.
-                hcx = hcy = n / 2
-                hr = hole_cut_radius(crop, hcx, hcy, hole_mm / 2 * px_mm, px_mm) - .1 * px_mm   # hieronder komt er 0,1 mm bij
+                # Feit (André 4 dec): het gat zoals het op de scan staat. Snijden op de gemeten gatwand zelf, die wand blijft staan.
+                # Is hij niet te zien: de norm in het midden (een cd is concentrisch). Hieronder komt er 0,1 mm bij.
+                # Meten op de volle scan: op de rekenresolutie (300 dpi) is de dunne wand weg (Places To Go en drie andere: 0,15 mm ernaast).
+                circle = wall_circle(full_bgr if F > 1.0 else bgr, (x0f + n / 2) * F, (y0f + n / 2) * F, hole_mm / 2 * px_mm * F, px_mm * F)
+                circle = circle and (circle[0] / F - x0f, circle[1] / F - y0f, circle[2] / F)
+                hcx, hcy, hr = circle or (n / 2, n / 2, hole_mm / 2 * px_mm)
+                hr -= (.1 + (WALL_KEEP_MM if circle else 0)) * px_mm
+                result['hole_on_wall'] = bool(circle)
                 result['stack_ring'] = 'kept'
             elif fmt.startswith('cd'):
                 hcx = hcy = n / 2                          # ook zonder stapelring: het midden is concentrisch
@@ -1828,7 +1863,7 @@ def main():
             hole = np.zeros((n, n), np.uint8)
             cv2.circle(hole, (int(round(hcx * 16)), int(round(hcy * 16))), int(round((hr + .1 * px_mm) * 16)), 255, -1, cv2.LINE_AA, 4)
             if fmt.startswith('cd'):
-                hole = soft_disc(n, hr + .1 * px_mm)       # echte cirkel in het midden; cv2.circle tekent een veelhoek (knikjes op 1:1)
+                hole = soft_disc(n, hr + .1 * px_mm, hcx, hcy)       # echte cirkel in het midden; cv2.circle tekent een veelhoek (knikjes op 1:1)
             hole_small = hole.copy()
             result['hole_diameter_mm'] = round(2 * math.sqrt(hole.sum() / 255 / math.pi) / px_mm, 2)
             crop[:, :, 3] = np.minimum(crop[:, :, 3], 255 - hole)   # zachte rand
@@ -1853,7 +1888,7 @@ def main():
                 Mh = np.float32([[F, 0, x0f * F - x0g], [0, F, y0f * F - y0g]])
                 hole2 = cv2.warpAffine(hole_small, Mh, (n2, n2), flags=cv2.INTER_LINEAR)
                 if fmt.startswith('cd'):
-                    hole2 = soft_disc(n2, (hr + .1 * px_mm) * F)
+                    hole2 = soft_disc(n2, (hr + .1 * px_mm) * F, (x0f + hcx) * F - x0g, (y0f + hcy) * F - y0g)
                 big[:, :, 3] = np.minimum(big[:, :, 3], 255 - hole2)
                 crop = big
         else:
