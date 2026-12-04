@@ -1,5 +1,5 @@
 """Local bounded OCR + explicit Discogs release suggestions. No source image upload."""
-import concurrent.futures,json,re,subprocess,urllib.error,urllib.parse,urllib.request
+import concurrent.futures,json,os,re,subprocess,urllib.error,urllib.parse,urllib.request
 from pathlib import Path
 
 UA='Sleeve/0.4.23 (+https://github.com/reprise-labs/sleeve)'
@@ -153,8 +153,12 @@ def recognize(rows,runner=None):
  return hints
 
 def api_get(url):
+ request=urllib.request.Request(url,headers={'User-Agent':UA})
+ token=os.environ.get('SLEEVE_DISCOGS_TOKEN','').strip();address=urllib.parse.urlsplit(url)
+ # Discogs refuses a search without a token; send it to Discogs only, also not along with a redirect.
+ if token and address.scheme=='https' and address.netloc=='api.discogs.com':request.add_unredirected_header('Authorization',f'Discogs token={token}')
  try:
-  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':UA}),timeout=8) as response:return json.load(response)
+  with urllib.request.urlopen(request,timeout=8) as response:return json.load(response)
  except urllib.error.HTTPError as error:
   if error.code==429:raise RuntimeError('Discogs is receiving too many searches right now. Try again later.') from None
   if error.code in (401,403):raise RuntimeError('Discogs doesn’t allow searching from the app right now. Use ‘Search on Discogs’ and paste the release link.') from None

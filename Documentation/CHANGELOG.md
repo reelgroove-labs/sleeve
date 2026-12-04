@@ -1,3 +1,7 @@
+# 0.5.68 — Release search on Discogs works again
+
+- **Release suggestions.** The search now sends the Discogs token from Settings. Discogs refused every search without it. Images are processed as before.
+
 # 0.5.67 — CD spindle hole, rims and levelling (vinyl unchanged)
 
 All in the CD files; vinyl uses the same files as before.

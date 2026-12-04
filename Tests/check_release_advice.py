@@ -68,6 +68,16 @@ calls.clear();A.search({'artist':'Anouk','title':'Fake It Till We Die'},'Vinyl',
 assert urllib.parse.parse_qs(urllib.parse.urlparse(calls[0]).query)['format']==['Vinyl']
 rows=[{'path':str(i),'part':'front','reference':i==0} for i in range(30)]
 chosen=A.sample_rows(rows);assert len(chosen)==6 and rows[0] not in chosen and rows[-1] in chosen
+# Discogs refuses a search without the token from Settings; the token goes to api.discogs.com only.
+import io,os
+def sent(url,token):
+ seen=[]
+ with patch.dict(os.environ,{'SLEEVE_DISCOGS_TOKEN':token}),patch('urllib.request.urlopen',lambda request,timeout=0:seen.append(request) or io.BytesIO(b'{}')):A.api_get(url)
+ return seen[0].get_header('Authorization')
+assert sent('https://api.discogs.com/database/search?q=x','abc')=='Discogs token=abc'
+assert sent('https://api.discogs.com/database/search?q=x','') is None
+assert sent('https://example.com/search','abc') is None
+assert sent('http://api.discogs.com/database/search','abc') is None
 # Feitenroute: zonder vakken gokt Sleeve de indeling niet, maar vraagt erom.
 sys.path.insert(0,str(root/'Resources'));import studio_bridge as B
 with tempfile.TemporaryDirectory(dir=work) as folder:
