@@ -8,23 +8,17 @@ release. With a queue, projects and a final review.
 
 ## Version 0.5.69
 
-New in 0.5.69: the queue and saved projects keep the release, format and packaging, stopping really stops, and Adjust Color gives every side of a record the same color. 0.5.68: searching for a release on Discogs works again. 0.5.67: the spindle hole of a CD is centred and cut to 16 mm without a dark edge, clean outer rims, and a tilted label or maxi insert is levelled on its print; vinyl is unchanged. 0.5.66: CD scans of the whole scanner glass, opened maxi-single cards on coloured paper, a disc centred on its print when the edge is unclear, and small or curved text that settles which way is up; vinyl is unchanged. 0.5.65: the Discogs token is kept in a private file instead of the Keychain (no more password prompts). 0.5.64: a Discogs personal access token (Sleeve › Settings); Discogs now refuses lookups without one. 0.5.63: CD labels levelled on their text lines, the stacking ring kept (option to remove it), maxi-single card, super jewel back with its flaps, the disc cut around its spindle hole, and the cover's orientation from other Discogs versions. 0.5.62: CDs are sorted and cut on their own facts (cover photo, codes on the card, both sides of one card, back card with barcode, super jewel cross shape, maxi-single flap, booklet pages), in separate CD files; vinyl is unchanged. 0.5.61: a tidier layout (vinyl options right under the format, file names with a live example, no repeated texts) and Show in Finder for results. 0.5.60: your own file name pattern in Settings (default unchanged), a warning when text could only be read in fast mode, and a compact Save block. 0.5.59: the right column follows the order of work (01 Release, 02 Arrangement, 03 Settings), vinyl options only for vinyl, and an iPhone photo (HEIC) works as colour reference. 0.5.58: a label is levelled on its tracklist only (rim text no longer counts), and side A and B of one record get one size. 0.5.57: side A and B stay the same size with light correction on, and white paper on the white scanner lid is reported. 0.5.56: the side of a record scan is also known from the tracklist on its label (Discogs positions), and side lettering is read from the scan itself. 0.5.55: a separate label cut from the merged side gets its own size (99 mm), not the 1 mm enlargement of the side. 0.5.54: side A and side B of one record are cut to the same size (within 0.1 mm), at a fixed distance inside the measured outer edge. 0.5.53: lyric sheets and other inserts are named without sleeve scans, and a failed barcode read is said with its reason. 0.5.52: a stitched or watermarked file (PTGui, Microsoft ICE, …) is recognised from its EXIF Software field and left out of the stacks. 0.5.51: the app puts a sticker on the shrink wrap, a nearly blank piece of a sheet and separately scanned booklets in the right slots itself. 0.5.50: on a label nearly the colour of the vinyl, the paper edge is also confirmed by texture.
+- **CDs:** a cleaner, centred spindle hole, clean edges and straight labels.
+- **Stacking ring:** can now be removed completely (optional).
+- **Queue and projects:** every task keeps its own release and format.
+- **Stop** really stops.
+- **Adjust Color:** all sides of a record get the same color.
+- **Discogs:** searching works again, with your own token in Settings.
 
-New in 0.5.48: the side of a separate label scan is read again when text recognition was still starting up, and an unread side is reported in the slot.
-
-New in 0.5.47: a faint darker edge along the cut of white paper (below 20 levels out of 255) is noted instead of giving doubt.
-
-New in 0.5.46, on top of 0.5.45:
-
-- **Transparent vinyl:** an optional light correction per scanner column (setting "Transparent vinyl" under Settings › Vinyl, also in the release window), set per release from Discogs or by you.
-- **Sharp labels:** the whole label is taken from the scan with the sharpest label and placed on the merged record side; optionally the paper label is enlarged by 1 mm. On soft label edges (metallic gold and silver vinyl) the paper edge is confirmed by a second, independent measurement.
-- **Sleeve edges:** a thin dark line along the cut (at least 90% of a side, at most 0.5 mm) is trimmed automatically.
-- **Colour panel:** colour from your own photo, also from a backlit photo, with Brightness and Vividness sliders; no more coloured band along the label.
-- **Archive output:** every new PNG carries an sRGB profile, also after the colours of side A and B are matched.
-- **Stickers:** dark stickers are set upright again when the macOS text recognition was still starting up.
+Vinyl scans are processed as before.
 
 Measurements and quality checks are in [TESTS.md](Documentation/TESTS.md);
-changes are in [CHANGELOG.md](Documentation/CHANGELOG.md).
+older changes are in [CHANGELOG.md](Documentation/CHANGELOG.md).
 This version is a preview; download the full app package from Releases.
 
 Apple Silicon, macOS 14 or later. The app is signed locally and not yet notarized by
