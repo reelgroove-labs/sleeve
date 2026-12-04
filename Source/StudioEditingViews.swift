@@ -88,7 +88,7 @@ struct StudioRetryView:View {
     var valid:Bool{!chosen.isEmpty && Set(chosen.map{$0.deletingLastPathComponent()}).count==1 && chosen.allSatisfy{FileManager.default.fileExists(atPath:$0.path)}}
     var body:some View {
         VStack(alignment:.leading,spacing:16) {
-            HStack{Text("\(partLabel(target.part)) reprocess").font(.title2);Spacer();Button("Cancel"){model.panel=nil}.keyboardShortcut(.cancelAction)}
+            HStack{Text("Reprocess \(partLabel(target.part))").font(.title2);Spacer();Button("Cancel"){model.panel=nil}.keyboardShortcut(.cancelAction)}
             Text("Check only the original scans of this part. This selection is merged into one part. Other results are kept; the previous attempt stays available in the comparison.").font(.callout)
             if chosen.isEmpty{Text("Choose the source images below. Sleeve doesn't guess which scans belong to this part.").font(.caption).foregroundStyle(.orange)}
             if Set(chosen.map{$0.deletingLastPathComponent()}).count>1{Text("Choose the source images of this part from one folder.").font(.caption).foregroundStyle(.orange)}

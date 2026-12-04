@@ -110,7 +110,7 @@ final class PipeReader: @unchecked Sendable {
     @Published var useNames = true
     // Sleeve 0.5.60: eigen naamsjabloon (onderdelen met _), bewaard tussen sessies; leeg of standaard = collectieschema
     static let defaultNameTemplate = "year_title_format_label_country_variant_part"
-    // cd: standaard blijft de stapelring (alleen het spilgat van 15 mm doorzichtig); aan = het hele doorzichtige midden weg (André 29 nov)
+    // cd: standaard blijft de stapelring (alleen het spilgat van 16 mm doorzichtig); aan = het hele doorzichtige midden weg (André 29 nov)
     @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}
     @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}
     @Published var useStand = true
@@ -262,6 +262,7 @@ final class PipeReader: @unchecked Sendable {
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
+        strength=1;colourLightness=0;colourVividness=1   // de kleurschuifjes horen bij één plaat
         outputFolder=Self.chosenOutputFolder   // niet de map van de vorige release
         mode = .scans   // een nieuwe release begint altijd bij Process Scans (bleef in Adjust Color hangen)
     }
@@ -301,7 +302,7 @@ final class PipeReader: @unchecked Sendable {
         }
         showResults=false;selectedID=inputs.first?.id;proposals=[];demo=false
         if outputFolder==nil {outputFolder=files[0].deletingLastPathComponent()}
-        stateText="\(inputCount) source images · \(inputs.filter{$0.reference}.count) references"
+        countSources()
         if mode == .colour {resetColourSelection()}
         if mode == .scans {offerReleaseConfirmation()}
         scheduleReleaseAdvice()
@@ -327,12 +328,13 @@ final class PipeReader: @unchecked Sendable {
     }
     func updateReference(_ value:Bool) {
         guard !busy,let item=selectedInput,let i=inputs.firstIndex(where:{$0.id==item.id}) else{return}
-        inputs[i].reference=value;proposals=[];cancelReleaseAdvice(clear:true)
+        inputs[i].reference=value;proposals=[];cancelReleaseAdvice(clear:true);countSources()
     }
     func removeSelected() {
         guard !busy,let item=selectedInput else{return}
-        inputs.removeAll{$0.id==item.id};selectedID=inputs.first?.id;proposals=[];cancelReleaseAdvice(clear:true)
+        inputs.removeAll{$0.id==item.id};selectedID=inputs.first?.id;proposals=[];cancelReleaseAdvice(clear:true);countSources()
     }
+    func countSources() {stateText="\(inputCount) source images · \(inputs.filter{$0.reference}.count) references"}
     func chooseOutput() {
         let p=NSOpenPanel();p.title="Choose where new results may go";p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
         if p.runModal() == .OK,let url=p.url{outputFolder=url;UserDefaults.standard.set(url.path,forKey:"outputFolder")}
@@ -500,7 +502,7 @@ final class PipeReader: @unchecked Sendable {
             stateText="Stopped on an error";showLog=true
         }
         if status==0 && !warnings.isEmpty {stateText += " · \(warnings.count) notes in the log";showLog=true}
-        if ["scan","colour","namesApply","manualCrop"].contains(activeAction) && !outputs.isEmpty {showResults=true;selectedID=outputs.first?.id;if status==0 && receivedComplete && !cancelled && activeAction != "colour" && activeQueueID==nil && panel != .queue{showReview=true}}
+        if ["scan","namesApply","manualCrop"].contains(activeAction) && !outputs.isEmpty {showResults=true;selectedID=outputs.first?.id;if status==0 && receivedComplete && !cancelled && activeQueueID==nil && panel != .queue{showReview=true}}
         if activeAction=="colour",!activeColourOutputPaths.isEmpty {
             showResults=true;selectedID=outputs.first(where:{activeColourOutputPaths.contains($0.url.path)})?.id;compare=0
         }

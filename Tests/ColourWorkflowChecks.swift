@@ -47,6 +47,21 @@ import SwiftUI
         try check(restored.colourTargets.map{$0.part}==["sideb"])
         restored.changeMode(.names)
         try check(restored.inputs.count==3 && restored.inputs.contains{colourKey($0.url)==colourKey(cover)} && restored.inputs.contains{colourKey($0.url)==colourKey(firstA)},"Volgende stap moet hoezen en nieuwe vinylkleuren samen bewaren")
+        // Een mislukte kleurstap voor de hoes (niets nieuws gemaakt) laat de hoes zien, niet een lege lijst met nieuwe kleuren
+        model.chooseColourKind("photo");model.referenceURL=resources.appendingPathComponent("Samples/Oranje-referentie.png")
+        let before=model.outputs.count
+        model.start();try? await wait(model)                                  // geeft een melding
+        if model.outputs.count==before {try check(!model.showResults && model.selected != nil,"Zonder nieuwe kleur blijft het origineel in beeld")}
+        else {throw NSError(domain:"De proef hoort geen nieuwe hoeskleur te maken",code:1)}
+        model.errorMessage=nil
+        model.newEdition()
+        try check(model.strength==1 && model.colourLightness==0 && model.colourVividness==1,"Een nieuwe release begint met de kleurschuifjes op de beginstand")
+        model.addURLs([a,b]);model.selectedID=model.inputs[0].id
+        model.updateReference(true);try check(model.stateText=="2 source images · 1 references" || model.stateText=="1 source images · 1 references","Telling na referentie: "+model.stateText)
+        model.removeSelected();try check(model.stateText=="1 source images · 0 references","Telling na verwijderen: "+model.stateText)
+        let project=root.appendingPathComponent("Zelfde.sleeveproject")
+        model.rememberProject(URL(fileURLWithPath:project.path,isDirectory:false));model.rememberProject(URL(fileURLWithPath:project.path,isDirectory:true))
+        try check(model.recentProjects.count==1,"Een project staat één keer in de lijst")
         print("Beide kanten tegelijk, hoezen uitgesloten, nieuwe kleuren direct zichtbaar, resultaten blijven samen en originelen zijn identiek.")
     }
 }

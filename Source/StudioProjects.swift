@@ -285,7 +285,7 @@ extension JSONEncoder {
             if missing>0 {errorMessage="\(missing) source files are no longer where they were saved. Results and settings are kept; add the sources again if you want to process them."}
         } catch {errorMessage="This project couldn't be opened: "+error.localizedDescription}
     }
-    func rememberProject(_ url:URL) {recentProjects.removeAll{$0==url};recentProjects.insert(url,at:0);recentProjects=Array(recentProjects.prefix(10));persistLibrary()}
+    func rememberProject(_ url:URL) {recentProjects.removeAll{$0.path==url.path};recentProjects.insert(url,at:0);recentProjects=Array(recentProjects.prefix(10));persistLibrary()}
     @discardableResult func persistLibrary() -> Bool {
         guard libraryWritable,let url=libraryURL else{return false}
         do {

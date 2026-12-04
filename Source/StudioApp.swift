@@ -273,7 +273,7 @@ struct StudioView: View {
                 }
                 if model.mediaFormat != "vinyl" {
                     Text("CD").font(.system(size:12,weight:.semibold))
-                    Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 15 mm centre hole is transparent and the clear ring stays as scanned. On: the whole clear centre is transparent.").font(.caption).foregroundStyle(.secondary)}}
+                    Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 16 mm centre hole is transparent and the clear ring stays as scanned. On: the clear centre is made transparent too, as far as its edge can be measured; on some discs part of the ring stays.").font(.caption).foregroundStyle(.secondary)}}
                 }
                 Text("Processing").font(.system(size:12,weight:.semibold))
                 Toggle("Rotate cover and record correctly",isOn:$model.useStand)

@@ -7,7 +7,9 @@ The processing of scans is unchanged.
 - **Sample images.** They are copied out of the app first, so the app itself stays unchanged.
 - **New Release** no longer keeps the folder of the previous release.
 - **Rename Files.** Separate labels keep their name (`…_sidea_label`) and their part.
-- **Smaller.** Opening a project uses the open window, "Clear" also clears the old message, and status messages and the check report are in English.
+- **New Release** also resets the color sliders.
+- **Adjust Color** keeps showing the original when no new color was made.
+- **Smaller.** A project is listed once under Project, the image count at the bottom follows your changes. Opening a project uses the open window, "Clear" also clears the old message, and status messages and the check report are in English.
 
 # 0.5.68 — Release search on Discogs works again
 
