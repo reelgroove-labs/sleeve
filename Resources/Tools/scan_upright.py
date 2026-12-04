@@ -4,7 +4,7 @@
 Facts: print (sleeve, label) is made to be read, and it is known which text is on it (artist, title, tracks, label
 of the release on Discogs). Read the part in all four orientations with the macOS text recognition; in the
 orientation where that known text can be read, it is upright. No clear winner: DOUBT, the user decides."""
-import argparse, difflib, json, math, os, re, subprocess, sys, tempfile, time
+import argparse, contextlib, difflib, fcntl, json, math, os, re, subprocess, sys, tempfile, time
 import numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -280,6 +280,34 @@ def mark_accurate_slow():
         pass
 
 
+PREPARE_LOCK = os.path.join(tempfile.gettempdir(), 'sleeve-accurate-ocr-prepare')
+PREPARE_WAIT = 480   # seconds; measured on a Mac mini: normally 53, up to 250 when macOS prepares its own models again first
+
+
+@contextlib.contextmanager
+def preparing():
+    """One program at a time lets macOS prepare its accurate text model; the others wait for it."""
+    with open(PREPARE_LOCK, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_after_preparing(path):
+    """Accurate reading gave no answer in time. Fact (4 Dec 2026): when the disk is nearly full, macOS throws its
+    prepared text model away, also during a job. The next read prepares it again (1 to 4 minutes), but only if it is
+    not stopped halfway. So read once with room for that, instead of reading everything in fast mode (labels then
+    ended up to 0.4 degrees differently). None: still no answer; then accurate reading is off for 10 minutes."""
+    print('SLEEVE_STEP waiting for macOS to prepare its text recognition (1 to 4 minutes)', file=sys.stderr, flush=True)
+    with preparing():
+        if accurate_is_slow():                             # another part already waited in vain
+            return None
+        try:
+            return subprocess.run([OCR, path, '--boxes'], capture_output=True, text=True, timeout=PREPARE_WAIT).stdout
+        except subprocess.TimeoutExpired:
+            mark_accurate_slow()
+            return None
+
+
 def ocr_lines(view):
     """Lines that were read, with their box in pixels (x0, y0, x1, y1), through sleeve_ocr --boxes."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -287,8 +315,8 @@ def ocr_lines(view):
         out = ''
         slow = accurate_is_slow()
         for attempt in range(3):                           # Vision sometimes (often the first time) returns nothing: again
-            # Accurate reading runs on the Neural Engine: normally 0.5 s, but it can hang for minutes if that is busy
-            # or still preparing its model (Mac mini: 4.5 min for one CD). So try briefly; if it hangs, read in fast
+            # Accurate reading runs on the Neural Engine: normally 0.5 s, but longer if macOS must prepare its model
+            # again. So try briefly, then wait for that once (read_after_preparing); if it really hangs, read in fast
             # mode (CPU) for 10 minutes.
             mode = '--fast-boxes' if (slow or attempt >= 1) else '--boxes'
             t0 = time.time()
@@ -296,7 +324,11 @@ def ocr_lines(view):
             # s)
             out = run_ocr([p, mode], float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) if mode == '--boxes' else 15)
             if mode == '--boxes' and not out.strip() and time.time() - t0 >= float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) - .5:
-                mark_accurate_slow(); slow = True
+                # with SLEEVE_OCR_ACCURATE_WAIT this already was the long wait
+                more = None if 'SLEEVE_OCR_ACCURATE_WAIT' in os.environ else read_after_preparing(p)
+                if more is None:
+                    mark_accurate_slow(); slow = True
+                out = more or ''
             if out.strip() or ocr_unavailable():
                 if out.strip() and mode == '--fast-boxes':
                     global FAST_READS

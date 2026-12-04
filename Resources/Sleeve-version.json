@@ -1,8 +1,8 @@
 {
   "test_build_date": "2026-12-04",
-  "type": "release 0.5.71",
+  "type": "release 0.5.72",
   "source_sha256": {
-    "studio_bridge.py": "dca15c68edb809db86e08b7432acc1238383b12745a25a4c1551066b5cee6493",
+    "studio_bridge.py": "b828cc9a60419c76ef627b10fd0e974b2da70f8575da323b4add735f774bb5bd",
     "Tools/scan_blend.py": "bef2426ba93ef2034753a4b8d4422855398edc182c600c779ec09fc2ee6a5832",
     "Tools/scan_colour.py": "37f8b00dec760e551babe0553c1a329ca57ba4e1879ea9f79dfd69de4e07459c",
     "Tools/scan_cutout.py": "f041dd7a37fc4866e55692a8a3f63f0b590eaa49ed448b0d933a52279abbe7ed",
@@ -10,7 +10,7 @@
     "Tools/scan_dpi.py": "3aff96cd6f13db147190b2bb78af7ceb1e8290ca90c19f0ee0b35b571155fc52",
     "Tools/scan_edges.py": "1c2522af401ca243d83755e2d6f42734d2a6034accefed723800ad4f546d31f3",
     "Tools/scan_facts.py": "e05c16f23b6068046545c33c2ad3cbecaf340d2d513436e4c50c38400519ba72",
-    "Tools/scan_facts_route.py": "de51d563924ca88315b917450a1b4befdccb2a03a4650e9307c4114a437d27e3",
+    "Tools/scan_facts_route.py": "a5bbfc4f965551de71ad9a4bbbd04e85f00e2c345123f0d9e85210149469e86c",
     "Tools/scan_fields.py": "df50c76e9f8bf638a42631726fa6bbcde07b3ae07bb54294e3eb8295d0a3f549",
     "Tools/scan_final_check.py": "feabce1dff66ff8a60ebe36f1565a97a035bf1cc3c729d631401926ad7dd952f",
     "Tools/scan_side_colours.py": "b2e5c6a0fa41ed5b807315aba9255076e2874d63b3fca7c16257808be54eefa2",
@@ -23,7 +23,7 @@
     "Tools/scan_paper_light.py": "605f1d8fd2a2bb22c6d8c61bf5d3aa69a8fa7e1676e0487927e80e196ba6700c",
     "Tools/scan_previews.py": "564018e8d76da837121f7d643a41faf17efa6fbb1d3c684dbcbc5a46c1246f66",
     "Tools/scan_progress.py": "3de2be4c5f2fc242da40e5c2c69c77481b217212e98f5902e5e3f837617e4585",
-    "Tools/scan_upright.py": "1df332a5a05aa0ade6df006e7c7e92ebe922b6d8b0df1844abd86d399d9cedfc",
+    "Tools/scan_upright.py": "410f17db1d6ae9b999f981c2b990d5a7a795228aeffb2c6c93f5c8c66d507ebe",
     "Tools/scan_release.py": "c2495ffffc915f76627b69fab57e2cc954924eda7db1898f820cc1135cbf78fe",
     "Tools/scan_release_advice.py": "f68540d79d3d6f31fec007c32d7e853e19ca0712edcfa8dee1baf949175a2cbd",
     "Tools/scan_rim.py": "c421475e94eba8fde74926f33658ae0609a93f720f7b6c9a61dc7a030aa7a61a",

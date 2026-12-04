@@ -464,7 +464,7 @@ def dark_sticker_upright(crop, words_path, work):
     bw = cv2.resize(bw, None, fx=.6, fy=.6, interpolation=cv2.INTER_AREA)
     path = os.path.join(work, 'sticker_blackwhite.png')
     cv2.imwrite(path, cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR))   # scan_upright reads three channels
-    ro = subprocess.run([PY, os.path.join(HERE, 'scan_upright.py'), path, '--words', words_path], capture_output=True, text=True)
+    ro = subprocess.run([PY, os.path.join(HERE, 'scan_upright.py'), path, '--words', words_path], stdout=subprocess.PIPE, text=True)
     try:
         got = json.loads(ro.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -522,7 +522,7 @@ def sticker_route(a, decision):
         if circle:
             args += ['--disc', '--dpi', str(dpi or 300.0)]
         def read_upright(env=None):
-            ro = subprocess.run(args, capture_output=True, text=True, env=env)
+            ro = subprocess.run(args, stdout=subprocess.PIPE, text=True, env=env)
             try:
                 return json.loads(ro.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
@@ -1749,7 +1749,7 @@ def main():
         import scan_upright as _R
         step('macOS text recognition is not answering: setting it upright with the Discogs photo' if _R.ocr_unavailable()
              else 'reading text to set it upright (macOS text recognition)' + (' and straightening the label' if disc else ''))
-        ro = subprocess.run(args, capture_output=True, text=True)
+        ro = subprocess.run(args, stdout=subprocess.PIPE, text=True)
         try:
             upright = json.loads(ro.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
