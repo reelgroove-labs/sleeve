@@ -207,7 +207,7 @@ extension JSONEncoder {
     }
     func captureProject() -> StudioProject {StudioProject(id:projectID,title:titleForEdition,workspace:captureWorkspace(),runs:runs)}
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
-        cancelReleaseAdvice(clear:true)
+        cancelReleaseAdvice(clear:true);cancelReleaseLoading()
         restoringProject=true;defer{restoringProject=false}
         let sameRelease = !snapshot.discogs.isEmpty && snapshot.discogs==discogs
         let sameScans = inputs.map{$0.id}==snapshot.inputs.map{$0.id}
@@ -217,7 +217,7 @@ extension JSONEncoder {
         colourScope=snapshot.colourScope;colourBatch=snapshot.colourBatch;colourSelection=snapshot.colourSelection ?? Set((colourScope=="vinyl" ? colourCandidates : Array(colourCandidates.prefix(1))).map{$0.id});proposals=snapshot.proposals;outputFolder=snapshot.outputFolder;lastJobFolder=snapshot.lastJobFolder
         enlargeLabel=snapshot.enlargeLabel ?? false
         lightCorrection=snapshot.lightCorrection ?? false
-        if !sameScans {suggestStatus="";slotNotes=[:]}
+        if !sameScans {cancelSuggestion();suggestStatus="";slotNotes=[:]}
         emptySlots=snapshot.emptySlots ?? (sameScans ? emptySlots : [])
         if let format=snapshot.mediaFormat {
             mediaFormat=format;releaseYear=snapshot.releaseYear ?? "";packaging=snapshot.packaging ?? "auto"
@@ -279,7 +279,7 @@ extension JSONEncoder {
             let document=try ProjectFiles.read(url)
             restoreWorkspace(document.workspace);restoringProject=true
             projectID=document.id;editionTitle=document.title;runs=document.runs;projectURL=url;projectSaveText="Project opened";restoringProject=false
-            rememberProject(url);showQueue=false
+            rememberProject(url);panel=nil   // a window that was open belongs to the previous work
             let missing=inputs.filter{!FileManager.default.fileExists(atPath:$0.url.path)}.count
             if missing>0 {errorMessage="\(missing) source files are no longer where they were saved. Results and settings are kept; add the sources again if you want to process them."}
         } catch {errorMessage="This project couldn't be opened: "+error.localizedDescription}

@@ -55,6 +55,24 @@ h=A.extract_hints(places);assert (h['artist'],h['title'])==('ANOUK','Places To G
 you=[{'lines':[line('You',.30),line('&I',.29)]},
      {'lines':[line('You &13..54',.03),line('Written by Anouk Teeuwe and N. Van De Wall',.02),line('Produced by Anouk Teeuwe',.02),line('For promotional use only - NOT FOR SALE',.02)]}]
 h=A.extract_hints(you);assert (h['artist'],h['title'])==('Anouk','You & I'),h
+# No barcode: the words are read accurately (fast mode made 'n o NVK' of ANOUK); without an answer the fast text stays.
+from PIL import Image
+import subprocess
+photo=work/'scan.png';Image.new('RGB',(300,200),'white').save(photo)
+fast=json.dumps({'barcodes':[],'lines':[{'text':'n o NVK','confidence':.5,'height':.1,'rotation':0}]})
+box='0.1,0.9;0.5,0.9;0.5,0.8;0.1,0.8'
+def reader(command):return fast if '--identify' in command else f'1.0\tANOUK • GRADUATED FOOL\t{box}\n1.0\tPublishing: Example Music B.V.\t0.1,0.9;0.5,0.9;0.5,0.5;0.1,0.5\n'
+h=A.recognize([{'path':str(photo),'part':'front'}],reader);assert (h['artist'],h['title'])==('ANOUK','GRADUATED FOOL'),h
+def cold(command):
+ if '--identify' in command:return fast
+ raise subprocess.TimeoutExpired(command,20)
+assert A.recognize([{'path':str(photo),'part':'front'}],cold)['text']==['n o NVK']
+# Small print: the barcode number, the number read most often, no label code (LC) and no logo in another alphabet.
+row=lambda text,height=.01,rotation=0:{'text':text,'confidence':1,'height':height,'rotation':rotation}
+h=A.extract_hints([{'lines':[row('Хпоик',.2),row('FOR BITTER OR WORSE',.03),row('SIDE A'),row('MADE IN THE E.U. LC 0542 • 50999 9660171 6')]}])
+assert (h['barcode'],h['catno'],h['artist'])==('5099996601716','','FOR BITTER OR WORSE'),h
+h=A.extract_hints([{'lines':[row('MOV/LP9287 • BIEM © 2014',.005),row('Made in the Netherlands. MOVLP1287'),row('Netherlands MOVLP1287 •',.02,90)]}])
+assert h['catno']=='MOVLP1287',h
 def offline(url):raise RuntimeError('No connection to Discogs.')
 failed=A.advice(req,[],get=offline);assert not failed['candidates'] and 'No connection' in failed['message']
 # A usable barcode stops recognition without decoding the rest of the batch.

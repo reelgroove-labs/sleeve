@@ -254,6 +254,13 @@ def run_facts(output):
  except (OSError,ValueError,TypeError):pass
  return None
 
+def earlier_facts(req):
+ """One part again: what the run of the earlier version knew. The part on its own does not show that the release is a
+ CD, and not which resolution the other scans have."""
+ known=next((k for k in (run_facts(Path(p).parent) for p in req.get('earlier') or []) if k),None)
+ if known and known[0].startswith('cd') and str(req.get('format') or 'auto')=='auto':req=dict(req,format='cd')
+ return req,(known[1] if known else 0.0)
+
 def label_grown(side_result):
  """How many mm the label on this side was enlarged all around (retouch of the side), 0 if not. A separate label from
  that side gets its own size back (scan_facts_route --label-enlarged-mm)."""
@@ -380,6 +387,13 @@ def warm_up_text_recognition(work):
  threading.Thread(target=run,daemon=True).start()
 
 
+def release_resolution(files):
+ """Fact: same release, same scanner. The middle stored resolution of these scans (0 if none has one), and whether one
+ of them has none."""
+ sys.path.insert(0,str(TOOLS));import scan_dpi as SD
+ dpis=[SD.read(f) for f in files];good=sorted(d for d in dpis if d)
+ return (good[len(good)//2] if good else 0.0),any(not d for d in dpis)
+
 def facts_scan(req,rows,layout,work):
  """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
@@ -410,11 +424,8 @@ def facts_scan(req,rows,layout,work):
  done=0;results=[]
  emit('progress',fraction=0,index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=0,activeParts=min(2,len(jobs)))
  # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
- import scan_dpi as SD
- dpis=[SD.read(f) for _,files in jobs for f in files]
- good=sorted(d for d in dpis if d)
- release_dpi=good[len(good)//2] if good else 0.0     # fact: same release, same scanner
- if any(not d for d in dpis) and release_dpi:emit('log',message=f'Some scans have no reliable resolution stored; using {release_dpi:.0f} dpi from the other scans of this release.')
+ release_dpi,unknown=release_resolution([f for _,files in jobs for f in files])
+ if unknown and release_dpi:emit('log',message=f'Some scans have no reliable resolution stored; using {release_dpi:.0f} dpi from the other scans of this release.')
  workers=1 if (release_dpi or 300)>=900 else 2
  with CF.ThreadPoolExecutor(max_workers=workers) as pool:
   fmt=release_format(req,[part for part,_ in jobs])
@@ -568,6 +579,30 @@ def facts_scan(req,rows,layout,work):
  for r in failed:emit('warning',message=f"NOT MADE: {r.get('part')} – {'; '.join(r.get('why') or ['no reason given'])}")
  emit('complete',message=f'{len(results)} parts processed: {good} good'+(f', {doubt} in doubt' if doubt else '')+(f', {len(failed)} not made' if failed else '')+('. Decide in the Final Check.' if doubt else '.')+fail_note+note,path=str(output))
 
+OTHER_SIDE={'sidea':'sideb','sideb':'sidea','sidec':'sided','sided':'sidec'}
+def other_side_file(part,path):
+ """The file of the other side of the same record, next to this one, or None."""
+ me=Path(path);mate=me.with_name(re.sub(r'_'+part+r'(?=(_\d+)?$)','_'+OTHER_SIDE[part],me.stem)+me.suffix)
+ return mate if mate!=me and mate.exists() else None
+
+def match_other_side(part,path,mate):
+ """This side gets the colour of its other side, which is already evened out and stays so."""
+ other=OTHER_SIDE[part]
+ try:
+  cp=subprocess.run([sys.executable,str(TOOLS/'scan_side_colours.py'),str(path),str(mate),'--first-only'],capture_output=True,text=True,timeout=600)
+  for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
+ except subprocess.TimeoutExpired:emit('warning',message=f'{part}: matching the colour to {other} took too long; kept as scanned.')
+
+def earlier_other_side(part,earlier):
+ """The other side in the run of the earlier version. Only in a folder of a scan run: elsewhere it can be a colour copy."""
+ for path in earlier:
+  if not run_facts(Path(path).parent):continue
+  mate=other_side_file(part,path)
+  if mate:return mate
+  kept=scan_legacy.load(Path(path).parent/'Studio-processing.json').get('other_side') or ''   # made again before
+  if kept and Path(kept).exists():return Path(kept)
+ return None
+
 def facts_decide(req,work):
  """Decision of the user for one part: remember it and make that part again."""
  part=req.get('part');files=req.get('scans') or []
@@ -588,20 +623,16 @@ def facts_decide(req,work):
  # Fact: a decision only changes what you choose. The part is made again with the same format, packaging and
  # resolution as the first time.
  fmt,release_dpi=run_facts(output) or (release_format(req,[part]),0.0)
+ if fmt.startswith('cd'):req=dict(req,format='cd')         # one part on its own does not show that the release is a CD
  grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label from the side
  result=facts_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)
  if old and result.get('path') and Path(result['path'])!=old and old.exists():
   shutil.move(result['path'],old);result['path']=str(old)
  # Fact: side A and B (C and D) are the same record. A side that is made again gets the colour of its other side again
  # (which is already evened out and stays so); without this they drifted apart after a decision.
- if result.get('path') and part in ('sidea','sideb','sidec','sided'):
-  other={'sidea':'sideb','sideb':'sidea','sidec':'sided','sided':'sidec'}[part]
-  me=Path(result['path']);mate=me.with_name(re.sub(r'_'+part+r'(?=(_\d+)?$)','_'+other,me.stem)+me.suffix)
-  if mate!=me and mate.exists():
-   try:
-    cp=subprocess.run([sys.executable,str(TOOLS/'scan_side_colours.py'),str(me),str(mate),'--first-only'],capture_output=True,text=True,timeout=600)
-    for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
-   except subprocess.TimeoutExpired:emit('warning',message=f'{part}: matching the colour to {other} took too long; kept as scanned.')
+ if result.get('path') and part in OTHER_SIDE:
+  mate=other_side_file(part,result['path'])
+  if mate:match_other_side(part,result['path'],mate)
  if result.get('path'):emit('outputs',files=[dict(facts_file(result),replace=True)])
  emit('complete',message=f'{part}: {verdict_word(result)}'+(f' ({result.get("applied")})' if result.get('applied') else ''))
 
@@ -616,11 +647,20 @@ def scan(req,rows,work):
   if part not in PARTS:raise ValueError('Choose a valid part.')
   if any(row.get('reference') for row in rows):raise ValueError('Choose only the source images for this part.')
   output=job_folder(req,'Scans');emit('destination',path=str(output))
-  result=facts_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,release_format(req,[part]))
+  # the same resolution as in the full run: a scan without one takes it from the other scans of the release
+  release_dpi=earlier_facts(req)[1] or release_resolution(req.get('releaseScans') or [row['path'] for row in rows])[0]
+  result=facts_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,release_format(req,[part]),release_dpi)
   if not result.get('path'):raise ValueError('This part could not be made: '+'; '.join(result.get('why',[])))
+  # Fact: side A and B (C and D) are the same record, so the same size and colour, as in the full run. The other side
+  # itself stays as it is.
+  mate=earlier_other_side(part,req.get('earlier') or []) if part in OTHER_SIDE else None
+  if mate:
+   there=side_result_for(mate.parent,mate)
+   if there and there.get('size_mm') and (result.get('size_mm') or [0])[0]>there['size_mm'][0]:same_record_size({part:[result],OTHER_SIDE[part]:[there]})
+   match_other_side(part,result['path'],mate)
   files=[facts_file(result)];JOB_OUTPUTS[files[0]['path']]=files[0]
   emit('outputs',files=files)
-  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':release_format(req,[part]),'release_dpi':0.0,'inputs':rows,'outputs':files,'results':[result],'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
+  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':release_format(req,[part]),'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':[result],'other_side':str(mate or ''),'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
   emit('complete',message=f'{part}: {verdict_word(result)}',path=str(output));return
  layout=layout_from_groups(rows)
  # Two 'front' slots, one of which is a single scan with a complete rectangular window: that is the detail scan of the
@@ -770,7 +810,7 @@ def names_preview(req,rows):
   if part not in PARTS:raise ValueError('First choose the part for each image before asking for file names.')
   # a separate label is called '…_sidea_label' during processing; renaming gives the same name
   side_part=re.fullmatch(r'label([abcd])',part)
-  name=(N.release_name(url,'side'+side_part[1],req.get('variant',''))+'_label' if side_part else N.release_name(url,part,req.get('variant','')))+p.suffix.lower()
+  name=(N.release_name(url,'side'+side_part[1],req.get('variant',''),req.get('year',''))+'_label' if side_part else N.release_name(url,part,req.get('variant',''),req.get('year','')))+p.suffix.lower()
   base=Path(name);i=2
   while name.casefold() in used:name=base.stem+'_'+str(i)+base.suffix;i+=1
   used.add(name.casefold());st=p.stat();proposals.append({'source':str(p),'newName':name,'part':part,'size':st.st_size,'mtime':st.st_mtime_ns})
@@ -956,6 +996,7 @@ def main():
   info['thumbs']=thumbs
   emit('releaseInfo',info=info);emit('complete',message='Release loaded. Check the details.');return
  if action=='references':reference_photos(req,work);emit('complete',message='Reference photos loaded. Choose the right photo.');return
+ if req.get('rerunPart'):req,_=earlier_facts(req)
  if is_cd(req) and action in ('scan','manualCrop'):
   use=cd_readable([str(Path(r['path']).expanduser().resolve()) for r in req.get('inputs',[])])
   req=dict(req,inputs=[dict(r,path=use[str(Path(r['path']).expanduser().resolve())]) for r in req.get('inputs',[])])

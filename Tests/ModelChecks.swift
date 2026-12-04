@@ -58,6 +58,27 @@ import SwiftUI
         arrange.clearArrangement()
         precondition(arrange.arrangedCount==0 && arrange.emptySlots.isEmpty && arrange.inputs[6].reference,"Clearing keeps references")
         print("Arrangement: slots, drag, suggestion without overwriting, clear.")
+        // Another link is another release: nothing of the old one may end up in names or sizes
+        func release(_ link:String)->StudioModel {
+            let m=StudioModel(libraryDirectory:FileManager.default.temporaryDirectory.appendingPathComponent("StudioReleaseChecks-"+UUID().uuidString))
+            m.discogs=link;m.releaseYear="2003";m.packaging="digipak";m.mediaFormat="cd";m.releaseConfirmed=true
+            m.releaseInfo=ReleaseInfo(id:1,url:link,artist:"A",title:"T",year:"2003",country:"",label:"",catno:"",format:"cd",formatText:"",qty:1,colour:"",packaging:"digipak",packagingLabel:"",packagingFromDiscogs:true,sides:[],slots:[])
+            return m
+        }
+        let other=release("https://www.discogs.com/release/1")
+        other.discogs="https://www.discogs.com/release/1-A-T"
+        precondition(other.releaseConfirmed && other.releaseYear=="2003","The same release written differently stays confirmed")
+        other.discogs="https://www.discogs.com/release/2"
+        precondition(other.releaseInfo==nil && !other.releaseConfirmed && other.releaseYear.isEmpty && other.mediaFormat=="auto" && other.packaging=="auto","Details of the old release stayed after another link")
+        let skipped=release("https://www.discogs.com/release/1");skipped.skipRelease()
+        precondition(skipped.releaseInfo==nil && skipped.discogs.isEmpty && skipped.releaseConfirmed,"Not on Discogs must not keep a release")
+        // Opening a project keeps what was saved, also the names that were fetched
+        let saved=release("https://www.discogs.com/release/1");saved.variant="promo"
+        saved.proposals=[NameProposal(source:"/tmp/a.png",newName:"b.png",part:"front",size:1,mtime:1)]
+        let snapshot=saved.captureWorkspace();let opened=release("https://www.discogs.com/release/9");opened.restoreWorkspace(snapshot)
+        precondition(opened.proposals.count==1 && opened.releaseConfirmed && opened.releaseYear=="2003","A restored project lost its names or release")
+        opened.suggesting=true;opened.newEdition()
+        precondition(!opened.suggesting,"A new release must not wait for the suggestion of the previous one")
         let generation=model.adviceGeneration
         model.adviceArtist="Anouk";model.adviceTitle="Set This Thing On Fire"
         precondition(model.discogsSearchURL?.host=="www.discogs.com")

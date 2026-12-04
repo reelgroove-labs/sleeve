@@ -32,6 +32,7 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_fast_reading_note.py
 "$RUNTIME_PY" Tests/check_prepare_reading.py
 "$RUNTIME_PY" Tests/check_name_template.py
+"$RUNTIME_PY" Tests/check_reprocess_cd.py
 "$RUNTIME_PY" Tests/check_colour_panel.py
 "$RUNTIME_PY" Tests/check_icc.py
 "$RUNTIME_PY" Tests/check_legacy.py

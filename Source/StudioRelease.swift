@@ -34,6 +34,23 @@ extension StudioModel {
         }
     }
 
+    /// Another link is another release: the confirmed details (year, packaging, format) of the old one no longer count.
+    func linkChanged(from old:String) {
+        cancelReleaseAdvice();proposals=[];references=[];if referenceFromDiscogs {referenceURL=nil}
+        func key(_ link:String)->String {link.range(of:#"/(release|master)/\d+"#,options:.regularExpression).map{String(link[$0])} ?? link.trimmingCharacters(in:.whitespacesAndNewlines)}
+        if key(old) != key(discogs) {forgetRelease()}
+    }
+    /// What you chose yourself without a Discogs release (format, packaging) stays.
+    func forgetRelease() {
+        cancelReleaseLoading()
+        if releaseInfo != nil || !releaseYear.isEmpty {releaseInfo=nil;releaseYear="";packaging="auto";mediaFormat="auto";lightCorrection=false}
+        releaseConfirmed=false;releaseStatus=""
+    }
+    func cancelReleaseLoading() {
+        let process=releaseProcess;releaseProcess=nil;releaseLoading=false
+        if let process,process.isRunning {process.terminate()}
+    }
+
     /// Fetches the release data (bridge: action releaseInfo).
     func loadReleaseInfo() {
         let link=discogs.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -50,23 +67,23 @@ extension StudioModel {
             var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";process.environment=env
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
-                guard let self else{return}
+                guard let self,self.releaseProcess===process else{return}
                 if let info=event.info {
-                    self.releaseInfo=info;self.releaseYear=info.year
+                    self.releaseConfirmed=false;self.releaseInfo=info;self.releaseYear=info.year
                     self.packaging=info.packaging=="unknown" ? "unknown" : info.packaging
                     self.lightCorrection=info.transparent=="yes"   // transparent according to Discogs: light correction on; in doubt off until you choose
                     self.releaseStatus=info.packagingFromDiscogs ? "Found on Discogs. Check the details." : "Discogs doesn't say how this release is packed. Choose the packaging."
                 }
                 if event.event=="error" {self.releaseStatus=event.message ?? "The release couldn't be loaded."}
             }}
-            releaseLoading=true;releaseStatus="Fetching the release from Discogs…"
+            cancelReleaseLoading();releaseProcess=process;releaseLoading=true;releaseStatus="Fetching the release from Discogs…"
             try process.run()
             DispatchQueue.global(qos:.utility).async {[weak self] in
                 while true {let data=pipe.fileHandleForReading.availableData;if data.isEmpty{break};reader.accept(data)}
                 reader.finish();process.waitUntilExit()
-                DispatchQueue.main.async {self?.releaseLoading=false}
+                DispatchQueue.main.async {if let self,self.releaseProcess===process {self.releaseLoading=false;self.releaseProcess=nil}}
             }
-        } catch {releaseLoading=false;releaseStatus="The release couldn't be loaded."}
+        } catch {releaseLoading=false;releaseProcess=nil;releaseStatus="The release couldn't be loaded."}
     }
 
     /// "Yes, this is right": record format, packaging and year, make slots, remember per folder.
@@ -99,8 +116,13 @@ extension StudioModel {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {[weak self] in if self?.panel==nil {self?.panel = .arrange}}
         }
     }
-    func rejectRelease() {releaseInfo=nil;discogs="";releaseStatus="Choose another release.";findReleaseAdvice(recognize:false)}
-    func skipRelease() {releaseConfirmed=true;panel=nil;releaseStatus="No Discogs release. Choose CD or vinyl and the packaging yourself."}
+    func rejectRelease() {
+        forgetRelease();discogs="";releaseStatus="Choose another release."
+        findReleaseAdvice(recognize:(adviceArtist+adviceTitle+adviceBarcode+adviceCatalog).isEmpty)   // nothing to search with yet: read the scans
+    }
+    func skipRelease() {
+        forgetRelease();discogs="";releaseConfirmed=true;panel=nil;releaseStatus="No Discogs release. Choose CD or vinyl and the packaging yourself."
+    }
 }
 
 /// Part from the file name (fact): 'front.png', '2015_hold_me_front.png', 'Deena cd.jpg' …

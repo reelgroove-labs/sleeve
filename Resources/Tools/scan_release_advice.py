@@ -1,5 +1,5 @@
 """Local bounded OCR + explicit Discogs release suggestions. No source image upload."""
-import concurrent.futures,json,os,re,subprocess,urllib.error,urllib.parse,urllib.request
+import collections,concurrent.futures,json,math,os,re,subprocess,tempfile,urllib.error,urllib.parse,urllib.request
 from pathlib import Path
 
 UA='Sleeve/0.4.23 (+https://github.com/reprise-labs/sleeve)'
@@ -37,10 +37,10 @@ DURATION=re.compile(r'\s*\d{1,2}[.:,]{1,2}\d{2}\s*$')   # "New Day 3.37" -> "New
 # ISRC of the recording (promos): "ISRC: NL-XA9-15-00002". Discogs cannot search for it, but often lists it with the
 # release; then it confirms a candidate.
 ISRC=re.compile(r'IS[RA]C\W*([A-Z]{2})\W?([A-Z0-9]{3})\W?(\d{2})\W?(\d{5})')
-CREDITS=re.compile(r'^\s*(?:[@©℗]|\([cp]\))|\bis[ra]c\b|\bupc\b|\bean\b|^ed\.?:|licen[cs]|promotional use|not for sale|\b(?:written|produced|mixed|published|engineered|recorded|mastered|arranged|programming|vocals|lyrics|music) by\b',re.I)
+CREDITS=re.compile(r'^\s*(?:[@©℗]|\([cp]\))|\bis[ra]c\b|\bupc\b|\bean\b|^ed\.?:|licen[cs]|\bpub\w{2,8}ing\b|\b(?:b\.?v|n\.?v|ltd|gmbh)\b\W*$|promotional use|not for sale|\b(?:written|produced|mixed|published|engineered|recorded|mastered|arranged|programming|vocals|lyrics|music) by\b',re.I)
 
 def extract_hints(documents):
- lines={};barcodes=[];seen_in={};isrcs=[];phrases=[];timed=[]
+ lines={};barcodes=[];seen_in={};isrcs=[];phrases=[];timed=[];turned=[]
  for document in documents:
   for value in document.get('barcodes',[]):
    code=valid_barcode(value)
@@ -60,6 +60,7 @@ def extract_hints(documents):
    junk=len(re.findall(r"\S*(?:[A-Za-z]\d|\d[A-Za-z]|[<>|\[\]{}\\])\S*",text))
    return words*30-junk*15+sum(min(35,len(r['text']))*float(r.get('confidence',0)) for r in rows)
   best=max(rotations.values(),key=reading_score)
+  turned+=[row for rows in rotations.values() if rows is not best for row in rows]
   # Read large loose words on one part together: "PLACES" + "TOGO", "You" + "&I".
   run=[]
   for row in best+[None]:
@@ -73,8 +74,10 @@ def extract_hints(documents):
    m=TRACK.match(text)
    if m and sum(c.isalpha() for c in m[1])>=3:timed.append(m[1].strip())
   for row in best:
-   text=row['text'];code=valid_barcode(text)
-   if code and code not in barcodes:barcodes.append(code)
+   text=row['text']
+   # The number below the barcode is often in the small print too: "LC 0542 • 50999 9660171 6".
+   for code in map(valid_barcode,[text]+re.findall(r'(?<!\d)\d{5} \d{7} \d(?!\d)',text)):
+    if code and code not in barcodes:barcodes.append(code)
    key=text.casefold()
    if key not in lines or row.get('height',0)>lines[key].get('height',0):lines[key]=row
    for found in ISRC.findall(text.upper()):
@@ -83,10 +86,15 @@ def extract_hints(documents):
  ordered=sorted(lines.values(),key=lambda r:float(r.get('height',0)),reverse=True)
  clean=[r['text'] for r in ordered if len(r['text'])>=3 and not re.search(r'copyright|reserved|manufactur|photograph|art direction|graphic design|exclusive license|www\.|https?:|made in|stereo|side [abcd]|rpm|\bbiem\b|\bsdrm\b',r['text'],re.I) and sum(c.isalpha() for c in r['text'])>=3]
  clean=[s for s in clean if len(s)<=100 and not re.match(r'^\d{1,2}[.)]\s',s) and not CREDITS.search(s)][:16]
+ # A drawn logo is read as letters of another alphabet (ANOUK -> "Хпоик"). On a sleeve in Latin letters that is no name.
+ other=lambda s:re.search(r'[\u0370-\u04ff]',s) is not None
+ if 2*sum(map(other,lines))<len(lines):clean=[s for s in clean if not other(s)]
  repeats=lambda s:len(seen_in.get(normalized(DURATION.sub('',s)),()))
  # Artist: the largest text that appears on more than one part (ANOUK on sleeve, back and CD), otherwise the largest;
  # loose edge text of a CD then does not count.
  artist=next((s for s in clean if repeats(s)>=2 and not DURATION.search(s)),clean[0] if clean else '')
+ # "ANOUK • GRADUATED FOOL" on one line: artist and title.
+ both=re.match(r'^(.{3,}?)\s+[•·–—-]\s+(.{3,})$',artist)
  # "& DOUWE BOB" / "feat. …" below the name belongs to the artist.
  partner=next((s for s in clean if re.match(r'^\s*(?:&|feat\.?|ft\.|with)\s',s,re.I) and normalized(s)!=normalized(artist)),'')
  if partner and normalized(partner) not in normalized(artist):artist=f'{artist} {partner.strip()}'
@@ -97,6 +105,7 @@ def extract_hints(documents):
  # A title usually appears on several parts (sleeve, back, CD); a copyright or credit line does not. So repeated text
  # goes first, then size.
  title=max(options,key=lambda s:(repeats(s)>=2,repeats(s)),default='') if options else ''
+ if both:artist,title=both[1].strip(),both[2].strip()
  # Title from the track line if it fits the large text on the sleeve (1 and I may be swapped): "PLACES TOGO" ~ "Places
  # To Go 3..47" -> "Places To Go".
  loose=lambda s:normalized(s).replace('1','i').replace('l','i')
@@ -121,15 +130,40 @@ def extract_hints(documents):
  # smallest text.
  context=re.compile(r'made|music|universal|rights|reserved|licen|manufactur|distribut|netherlands|\beu\b|records|vinyl|℗|©',re.I)
  found=[]
- for row in ordered:
+ # Text around a round label is read in every direction, so small print counts from all of them.
+ for row in ordered+[row for row in turned if context.search(row['text'])]:
   text=row['text']
   for expression in [r'\b[A-Z]{2,6}[ .-]?\d{3,9}(?:[-./]\d{1,3})?\b',r'\b\d{2,4}[ .-]\d{3,5}[ .-]\d{1,2}\b']:
    for candidate in re.findall(expression,text):
-    if not valid_barcode(candidate):found.append((context.search(text) is None,float(row.get('height',0)),candidate))
+    if not valid_barcode(candidate) and not re.match(r'LC\W?\d{4,5}$',candidate):found.append((context.search(text) is None,float(row.get('height',0)),candidate))
  catalogs=[]
- for _,_,candidate in sorted(found,key=lambda f:f[:2]):
+ # The number that was read most often: on a round label one reading can be wrong (MOVLP1287 -> LP9287).
+ times=collections.Counter(f[2] for f in found)
+ for _,_,candidate in sorted(found,key=lambda f:(f[0],-times[f[2]],f[1])):
   if candidate not in catalogs:catalogs.append(candidate)
  return {'artist':artist,'title':title,'barcode':barcodes[0] if barcodes else '', 'catno':catalogs[0] if catalogs else '', 'text':clean,'barcodes':barcodes[:4],'isrc':isrcs[:4],'promo':promo}
+
+def read_accurately(path,helper,runner):
+ """The text of one scan in all four directions, with the accurate text recognition; same rows as --identify. That one
+ reads in fast mode: spaced or small letters became 'n o NV' and 'loruusllc ver5ion' (Everything 2002, ANOUK and
+ EVERYTHING)."""
+ from PIL import Image
+ Image.MAX_IMAGE_PIXELS=None;lines=[]
+ with tempfile.TemporaryDirectory() as folder:
+  with Image.open(path) as source:
+   source.draft('RGB',(2200,2200));small=source.convert('RGB')
+  small.thumbnail((2200,2200))
+  for degree in (0,90,180,270):
+   turned=small.rotate(degree,expand=True) if degree else small
+   name=str(Path(folder)/f'{degree}.png');turned.save(name,compress_level=1)
+   width,height=turned.size
+   for line in runner([str(helper),name,'--boxes']).splitlines():
+    confidence,text,corners=line.split('\t')
+    top,_,_,bottom=[[float(v) for v in corner.split(',')] for corner in corners.split(';')]
+    # the height of the letters themselves: a line that stands on its side has a high box, but not large letters
+    size=math.hypot((top[0]-bottom[0])*width,(top[1]-bottom[1])*height)/small.height
+    lines.append({'text':text,'confidence':float(confidence),'height':size,'rotation':degree})
+ return lines
 
 def recognize(rows,runner=None):
  helper=Path(__file__).with_name('sleeve_ocr')
@@ -139,12 +173,22 @@ def recognize(rows,runner=None):
  # scan), but stop at the first usable barcode. Artist and title still come from the sample.
  sampled=sample_rows(rows)
  order=sampled+[r for r in rows if not r.get('reference') and r not in sampled]
- documents=[]
+ documents=[];found=False
  for row in order:
   try:document=json.loads(runner([str(helper),row['path'],'--identify']))
   except (ValueError,OSError,subprocess.SubprocessError):document=None
   documents.append(document)
-  if document and any(valid_barcode(value) for value in document.get('barcodes',[])):break
+  found=bool(document) and any(valid_barcode(value) for value in document.get('barcodes',[]))
+  if found:break
+ # No barcode: then the words decide, so read them accurately. If that does not answer (macOS is still preparing it),
+ # the fast text stays.
+ if not found:
+  for row,document in zip(sampled,documents):
+   if not document:continue
+   try:lines=read_accurately(row['path'],helper,runner)
+   except subprocess.TimeoutExpired:break
+   except (ValueError,OSError,subprocess.SubprocessError):continue
+   if lines:document['lines']=lines
  hints=extract_hints([d for d in documents[:len(sampled)] if d])
  everything=extract_hints([d for d in documents if d])
  hints['barcodes']=everything['barcodes'];hints['barcode']=everything['barcode'];hints['isrc']=everything['isrc'];hints['promo']=everything['promo']

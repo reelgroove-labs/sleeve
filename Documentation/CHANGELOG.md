@@ -1,3 +1,15 @@
+# 0.5.74 — Release and projects
+
+A full run gives the same images as before. Only reprocessing one part changed.
+- **Finding the release.** Without a barcode, Sleeve now reads the artist and title accurately. It also ignores credits, label codes and misread catalog numbers.
+- **Another release.** When you change the Discogs link, the year, packaging and format of the previous release no longer stay.
+- **Choose Release.** "Other Release" really searches again, and "Not on Discogs" no longer keeps a release that was loaded.
+- **New Release.** A search or sorting that was still running no longer ends up in the new release.
+- **Projects.** Suggested names are kept when you open a project.
+- **Rename Files.** A year you corrected is used in the names.
+- **Final Check.** What Sleeve measured is no longer called "your decision".
+- **Reprocess Part.** One part now uses the format and resolution of the original run, and a record side keeps the size and color of its other side.
+
 # 0.5.73 — Layout
 
 The processing of scans is unchanged.
