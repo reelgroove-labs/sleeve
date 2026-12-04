@@ -198,6 +198,54 @@ def widen_hole(img, px_mm):
     return out
 
 
+def clear_ring(img, px_mm):
+    """Cd, keuze 'zonder stapelring': het heldere plastic rond het spilgat doorzichtig maken. Feit: vlak naast het gat is elke cd
+    onbedrukt, dus die kleur is het plastic. De bedrukking begint waar de kleur daar blijvend (1 mm) van afwijkt; de snede ligt op de
+    rand van de bedrukking zelf. Loopt er drukwerk door tot op het heldere plastic (Girl), of is er geen rand te meten, dan blijft het
+    beeld zoals het is: nooit drukwerk weghalen."""
+    n = img.shape[0]; st = .05; k = int(25 * px_mm); c = n // 2
+    if img.shape != (n, n, 4) or px_mm <= 0 or 2 * k > n:
+        return img
+    part = img[c - k:c + k, c - k:c + k]; o = k + (n / 2 - c)
+    lab = cv2.GaussianBlur(cv2.cvtColor(part[:, :, :3].astype(np.float32) / 255, cv2.COLOR_BGR2LAB), (0, 0), .05 * px_mm)
+    r = np.arange(HOLE_CUT_MM / 2 + .3, 23.5, st); th = np.radians(np.arange(0, 360, .5)); mm = lambda v: int(round(v / st))
+    u = cv2.remap(lab, (o + np.outer(np.cos(th), r * px_mm)).astype(np.float32), (o + np.outer(np.sin(th), r * px_mm)).astype(np.float32), cv2.INTER_LINEAR)
+    w = np.float32([1 / 6, 1, 1]); m = np.median(u, 0); ref = np.median(m[:mm(.6)], 0)                    # licht en schaduw tellen minder dan kleur
+
+    def plastic(a, ink):                                   # kleur ligt dichter bij het plastic dan bij de inkt, of is een glans/schaduw van de rand
+        v = (ref - ink) * w
+        return (((a - ink) * w * v).sum(-1) > .5 * (v * v).sum(-1)) | (np.abs(a - ink)[..., 0] > np.maximum(12, .5 * np.abs(ref - ink)[..., 0]))
+
+    far = np.linalg.norm((m - ref) * w, axis=1) > 1.8
+    start = next((i for i in range(len(r) - mm(2)) if far[i:i + mm(1)].all()), None)
+    if start is None:
+        return img
+    off = np.nonzero(plastic(m[:start + mm(1.8)], np.median(m[start + mm(.8):start + mm(1.8)], 0)))[0]
+    cut = float(r[off[-1]] + st)
+    # de bedrukking ligt soms iets naast het midden van de schijf: de rand per hoek meten en er een cirkel door leggen
+    su = cv2.blur(np.vstack([u[-8:], u, u[:8]]), (1, 9))[8:-8]; i = mm(cut - r[0]); j = np.nonzero(np.abs(r - cut) < 1.6)[0]
+    on = plastic(su[:, j], np.median(su[:, i + mm(.8):i + mm(1.8)], 1)[:, None])                         # drukkleur per hoek: een opdruk van meer kleuren
+    edge = np.array([r[j[v[-1]]] + st if len(v) else np.nan for v in map(np.flatnonzero, on)])
+    ok = np.isfinite(edge) & (edge < r[j[-1]] - .1); A = np.c_[np.ones(len(th)), np.cos(th), np.sin(th)]; sx = sy = 0.; fit = None
+    for _ in range(12):
+        if ok.sum() < .4 * len(th):
+            break
+        fit = np.linalg.lstsq(A[ok], edge[ok], rcond=None)[0]; res = np.abs(edge - A @ fit)
+        ok = np.isfinite(edge) & (res < max(.12, 2 * np.median(res[ok])))
+    if fit is not None and ok.mean() >= .5 and np.median(np.abs(edge[ok] - A[ok] @ fit)) < .12 and np.hypot(fit[1], fit[2]) < 1:
+        cut, sx, sy = map(float, fit)
+    yy, xx = np.mgrid[:2 * k, :2 * k]; d = np.hypot(xx + .5 - o - sx * px_mm, yy + .5 - o - sy * px_mm) / px_mm
+    hit = ((d < cut) & (part[:, :, 3] > 0) & (lab[:, :, 0] < ref[0] - 25)).astype(np.uint8)
+    cnt, lb, box, _ = cv2.connectedComponentsWithStats(hit)
+    ext = [float(np.ptp(d[lb == q])) for q in range(1, cnt) if box[q, 4] > px_mm ** 2]
+    if max(ext, default=0) >= 2.5:                         # een geperst randje is smal en loopt rond; drukwerk loopt naar binnen
+        return img
+    out = img.copy(); a = out[c - k:c + k, c - k:c + k, 3]
+    np.minimum(a, np.uint8(np.clip((d - cut) * px_mm + .5, 0, 1) * 255), out=a)
+    out[out[:, :, 3] == 0, :3] = 255                       # doorzichtig = geen scan
+    return out
+
+
 def inset_vinyl(img, dpi, diameter_mm):
     """Apply a radial cut at native scale to the already-centred disc."""
     import scan_cd_feiten as SF
@@ -2466,6 +2514,8 @@ def main():
         img[img[:, :, 3] == 0, :3] = 255                   # doorzichtig = geen scan
     if disc and fmt.startswith('cd') and isinstance(facts, dict) and facts.get('stack_ring') == 'kept' and img is not None:
         img = widen_hole(img, float(dpi) / 25.4)           # pas hier: een ander gat verstoort de tekstherkenning en dus het waterpas zetten
+        if os.environ.get('SLEEVE_CD_STACK_RING', 'keep') == 'remove':
+            img = clear_ring(img, float(dpi) / 25.4)
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)

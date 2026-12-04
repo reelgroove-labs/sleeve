@@ -89,11 +89,6 @@ if ta.exists():
     res = json.load(open(os.path.join(d, 'crop.png') + '.feiten.json'))
     # test_stack_ring_kept: standaard alleen het spilgat van 15 mm doorzichtig; de stapelring blijft (André 29 nov)
     assert abs(res.get('hole_diameter_mm', 0) - 15.2) < .6, res.get('hole_diameter_mm')
-    r2 = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_cd_feiten.py'), raw, 'cd', '--format', 'cd',
-                         '--out', os.path.join(d, 'crop2.png')], capture_output=True, text=True,
-                        env=dict(os.environ, SLEEVE_CD_STACK_RING='remove'))
-    res2 = json.load(open(os.path.join(d, 'crop2.png') + '.feiten.json'))
-    assert res2.get('hole_diameter_mm', 0) > 19, res2.get('hole_diameter_mm')      # keuze: hele doorzichtige midden weg
     assert (res.get('recentred_on_hole_mm') or 0) > .5, {k: res.get(k) for k in ('hole_offset_mm', 'recentred_on_hole_mm', 'why')}
     assert not any('directions more than' in w_ for w_ in res.get('why') or []), res.get('why')
 
@@ -166,13 +161,7 @@ _big = F.corner_notches(_img, _lid, 10.0); _small = F.corner_notches(_img, _lid,
 assert _small.sum() < _big.sum() and not _small[100:, :].any(), (_big.sum(), _small.sum())
 print('Licht kader blijft staan zonder flapje.')
 
-# het spilgat wordt buiten de geronde wand uitgesneden, en verder als daar bramen buiten steken (André 2 dec: stapelrand te donker)
-_n = 800; _px = 24.0; _yy, _xx = _np.mgrid[:_n, :_n]; _rr = _np.hypot(_yy - 400, _xx - 400)
-_c = _np.full((_n, _n, 3), 225, _np.uint8)
-assert abs(F.hole_cut_radius(_c, 400, 400, 180, _px) - 180 - .5 * _px) < 1
-_c[_np.abs(_rr - 180 - .7 * _px) < 1.5] = 60                             # braam op 0,7 mm buiten de norm
-assert .7 * _px < F.hole_cut_radius(_c, 400, 400, 180, _px) - 180 <= .9 * _px + .01
-print('Spilgat buiten de wand en de bramen uitgesneden.')
+_n = 800; _px = 24.0; _yy, _xx = _np.mgrid[:_n, :_n]
 
 # het gat zoals op de scan (4 dec): de snede ligt op de gemeten gatwand, ook 0,15 mm naast het midden; zonder wand geen cirkel
 _rng = _np.random.default_rng(1); _w = _np.full((_n, _n), 225, _np.float32)

@@ -724,7 +724,6 @@ def precise_edges(img, alpha, L, T, R, B, reach, segments=False, candidates=Fals
     return (edge(False, L, T, B, +1), edge(True, T, L, R, +1), edge(False, R, T, B, -1), edge(True, B, L, R, -1))
 
 
-HOLE_BEVEL_MM = 0.5   # cd: de afgeronde en vaak beschadigde wand van het spilgat; die hoort niet bij de schijf
 WALL_KEEP_MM = 0.05   # cd: zoveel binnen de gemeten gatwand snijden: de wand blijft staan, het witte deksel ernaast niet (0,12 gaf een licht randje op donker)
 WALL_SHARPER = 1.5    # cd: zoveel scherper dan de omgeving moet de cirkel van de gatwand zijn
 HOLE_WALL_SEEN = 0.6  # cd: zoveel van de omtrek moet als scherpe gatwand te zien zijn
@@ -793,14 +792,6 @@ def wall_circle(img, cx, cy, r, px_mm):
     if seen < WALL_SHARPER or math.hypot(bx, by) > HOLE_CENTRE_MM:
         return None
     return cx + bx * px_mm, cy + by * px_mm, br * px_mm
-
-
-def hole_cut_radius(img, cx, cy, r, px_mm, max_mm=.9):
-    """Cd: de straal (px) waarmee het spilgat rond het midden van de schijf wordt uitgesneden: de norm plus de geronde wand,
-    en verder als daar nog scherpe bramen buiten steken (hooguit max_mm boven de norm)."""
-    th, q, hp = hole_polar(img, cx, cy, r, px_mm, max_mm)
-    out = q >= r; far = np.where((hp[:, out] > 6).any(1), out.sum() - 1 - np.argmax(hp[:, out][:, ::-1] > 6, axis=1), 0)
-    return float(min(r + max_mm * px_mm, max(r + HOLE_BEVEL_MM * px_mm, q[out][int(np.percentile(far, 98))] + .05 * px_mm)))
 
 
 TURN_MARGIN_PX = 4
@@ -1845,8 +1836,8 @@ def main():
             if fmt.startswith('cd') and not real_edge:
                 hcx = hcy = n / 2
             # cd-kopie (André 29 nov): standaard blijft de stapelring; alleen het spilgat (15 mm) wordt doorzichtig, op het
-            # gemeten midden van dat gat. Keuze 'zonder stapelring' (SLEEVE_CD_STACK_RING=remove): het hele doorzichtige midden.
-            if fmt.startswith('cd') and os.environ.get('SLEEVE_CD_STACK_RING', 'keep') != 'remove':
+            # gemeten midden van dat gat. Keuze 'zonder stapelring': scan_cd_route.clear_ring haalt daarna de ring weg.
+            if fmt.startswith('cd'):
                 # Feit (André 4 dec): het gat zoals het op de scan staat. Snijden op de gemeten gatwand zelf, die wand blijft staan.
                 # Is hij niet te zien: de norm in het midden (een cd is concentrisch). Hieronder komt er 0,1 mm bij.
                 # Meten op de volle scan: op de rekenresolutie (300 dpi) is de dunne wand weg (Places To Go en drie andere: 0,15 mm ernaast).
@@ -1856,9 +1847,6 @@ def main():
                 hr -= (.1 + (WALL_KEEP_MM if circle else 0)) * px_mm
                 result['hole_on_wall'] = bool(circle)
                 result['stack_ring'] = 'kept'
-            elif fmt.startswith('cd'):
-                hcx = hcy = n / 2                          # ook zonder stapelring: het midden is concentrisch
-                hr = max(hr, hole_cut_radius(crop, hcx, hcy, hole_mm / 2 * px_mm, px_mm) - .1 * px_mm)
             outline = np.float32([[hcx + hr * math.cos(t), hcy + hr * math.sin(t)] for t in np.linspace(0, 2 * math.pi, 180, endpoint=False)])
             hole = np.zeros((n, n), np.uint8)
             cv2.circle(hole, (int(round(hcx * 16)), int(round(hcy * 16))), int(round((hr + .1 * px_mm) * 16)), 255, -1, cv2.LINE_AA, 4)

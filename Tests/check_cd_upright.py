@@ -91,6 +91,16 @@ _o = R.widen_hole(_d, 10.0); _ys, _xs = _np.nonzero(_o[:, :, 3] < 128)
 assert abs(2 * (len(_xs) / _np.pi) ** .5 - 160) < 1 and abs(_xs.mean() - 603) < 1, (len(_xs), _xs.mean())
 assert (_o[:500] == _d[:500]).all()
 assert (R.widen_hole(_np.full((1200, 1200, 4), 255, _np.uint8), 10.0) == 255).all()       # geen gat: niets doen
+# test_clear_ring: het heldere plastic weg tot aan de bedrukking (hier 0,3 mm naast het midden); drukwerk op het plastic: niets doen
+_yy, _xx = _np.mgrid[:1200, :1200]; _q = _np.hypot(_xx - 599.5, _yy - 599.5)
+_d = _np.full((1200, 1200, 4), 225, _np.uint8); _d[:, :, 3] = 255 - _SF.soft_disc(1200, 80)
+_d[_np.hypot(_xx - 602.5, _yy - 599.5) > 120, :3] = (120, 60, 40)
+_d[_np.abs(_q - 100) < 3, :3] = 170                                                        # geperst randje in het plastic: geen drukwerk
+_o = R.clear_ring(_d, 10.0); _h = _o[:, :, 3] < 128; _ys, _xs = _np.nonzero(_h)
+assert abs(2 * (_h.sum() / _np.pi) ** .5 - 240) < 4 and abs(_xs.mean() - 602.5) < 1.5, (2 * (_h.sum() / _np.pi) ** .5, _xs.mean())
+assert (_o[~_h & (_q > 135)] == _d[~_h & (_q > 135)]).all()
+_d[580:620, 690:800, :3] = 10                                                              # drukwerk loopt door op het plastic (Girl)
+assert (R.clear_ring(_d, 10.0) == _d).all()
 # test_levelling_allowed: waterpas zetten mag als de stand vaststaat, of als alleen het waterpas zetten twijfel gaf
 # (geen trackregels; of alleen op de titel gezet: Together Alone IT/EMI)
 assert R.levelling_allowed({'verdict': 'GOED'}, [])

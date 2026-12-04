@@ -1,6 +1,7 @@
 # 0.5.69 — Queue, projects, stopping and Adjust Color
 
-The processing of scans is unchanged.
+The processing of scans is unchanged, except for "Remove stacking ring" (off by default).
+- **Remove stacking ring.** The clear plastic is now cut away up to the print, on every disc. A disc with print on that clear plastic keeps its ring.
 - **Queue and projects.** A task in the queue and a saved project keep their own release, format, packaging and year. Before, a CD could be processed as vinyl when another release was loaded in between.
 - **Stopping.** "Stop" no longer starts the parts that were still waiting.
 - **Adjust Color.** A label that was not really recognised in the photo no longer gives the color (a side turned white). All checked sides get the same color. A cover with too little color to compare gives a message instead of an unchanged copy.
