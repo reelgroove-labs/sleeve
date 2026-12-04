@@ -84,6 +84,13 @@ for _x in range(300, 2700, 60):                                                 
     _y = 300 - (_x - 1500) * _np.tan(_np.radians(.4))
     _cv.rectangle(_im, (_x, int(round(_y)) - 30), (_x + 35, int(round(_y)) + 30), 0, -1)
 assert abs(R.line_slope(_cv.GaussianBlur(_im, (0, 0), 2), (300, 255, 2700, 345)) - .4) < .05
+# test_widen_hole: het gat wordt 16,0 mm rond het eigen midden; de rest blijft gelijk
+import scan_cd_feiten as _SF
+_d = _np.full((1200, 1200, 4), 120, _np.uint8); _d[:, :, 3] = 255 - _SF.soft_disc(1200, 75, 603, 600)
+_o = R.widen_hole(_d, 10.0); _ys, _xs = _np.nonzero(_o[:, :, 3] < 128)
+assert abs(2 * (len(_xs) / _np.pi) ** .5 - 160) < 1 and abs(_xs.mean() - 603) < 1, (len(_xs), _xs.mean())
+assert (_o[:500] == _d[:500]).all()
+assert (R.widen_hole(_np.full((1200, 1200, 4), 255, _np.uint8), 10.0) == 255).all()       # geen gat: niets doen
 # test_levelling_allowed: waterpas zetten mag als de stand vaststaat, of als alleen het waterpas zetten twijfel gaf
 # (geen trackregels; of alleen op de titel gezet: Together Alone IT/EMI)
 assert R.levelling_allowed({'verdict': 'GOED'}, [])

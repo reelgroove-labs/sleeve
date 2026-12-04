@@ -177,6 +177,27 @@ def already_cut(path, spec, release_dpi=0.0, inset_mm=0.0):
     return (img, {'mm': [round(w_mm, 1), round(h_mm, 1)], 'dpi': dpi, 'dpi_from_size': inferred, 'transparent': bool(cut_out)}) if ok else None
 
 
+HOLE_CUT_MM = 16.0    # cd: middellijn van het uitgesneden spilgat (keuze André 4 dec uit vier maten)
+
+
+def widen_hole(img, px_mm):
+    """Cd: het spilgat tot HOLE_CUT_MM uitsnijden, rond het midden van het gat dat op de gatwand is gesneden. Direct buiten de
+    wand ligt de donkere schaduw van de scannerlamp. Zonder duidelijk gat in het midden blijft het beeld zoals het is."""
+    import scan_cd_feiten as SF
+    n = img.shape[0]
+    if img.shape != (n, n, 4) or px_mm <= 0:
+        return img
+    k = int(10 * px_mm); c = n // 2
+    ys, xs = np.nonzero(img[c - k:c + k, c - k:c + k, 3] < 128)
+    if len(xs) < 100 * px_mm ** 2:                         # een spilgat van 15 mm is 177 mm2
+        return img
+    cx, cy = c - k + xs.mean() + .5, c - k + ys.mean() + .5
+    out = img.copy()
+    np.minimum(out[:, :, 3], 255 - SF.soft_disc(n, HOLE_CUT_MM / 2 * px_mm, cx, cy), out=out[:, :, 3])
+    out[out[:, :, 3] == 0, :3] = 255                       # doorzichtig = geen scan
+    return out
+
+
 def inset_vinyl(img, dpi, diameter_mm):
     """Apply a radial cut at native scale to the already-centred disc."""
     import scan_cd_feiten as SF
@@ -2443,6 +2464,8 @@ def main():
         m_ = int(facts['turn_margin_px'])                  # de marge van het rechtzetten weer weg (scan_cd_feiten.turn_margin)
         img = np.ascontiguousarray(img[m_:img.shape[0] - m_, m_:img.shape[1] - m_])
         img[img[:, :, 3] == 0, :3] = 255                   # doorzichtig = geen scan
+    if disc and fmt.startswith('cd') and isinstance(facts, dict) and facts.get('stack_ring') == 'kept' and img is not None:
+        img = widen_hole(img, float(dpi) / 25.4)           # pas hier: een ander gat verstoort de tekstherkenning en dus het waterpas zetten
     # kant op het label (feit) tegen het vak
     if disc and feit_part.startswith('side'):
         letter = side_on_label(img, dpi)
