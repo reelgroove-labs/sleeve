@@ -47,6 +47,8 @@ Also in the app:
 - **Queue** processes several releases one after another.
 - **Project** saves your work for later. Leave the scan folders where they are.
 
+Tips for good scans are in [SCANNING.md](Documentation/SCANNING.md).
+
 ## Privacy
 
 Your scans stay on your Mac. Only Discogs is contacted, for release details and photos.
