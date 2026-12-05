@@ -10,8 +10,6 @@ from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Resources/Tools'))
 import scan_cd_opencv
-import scan_cd_route
-import scan_upright
 
 raw = (np.arange(24*20*4,dtype=np.uint16).reshape(24,20,4)*61)
 raw[:4,:,3] = 0
@@ -34,19 +32,10 @@ with patch.object(cv2,'imread',side_effect=AssertionError('unexpected crop attem
     assert scan_cd_opencv.crop('never-opened.tif','front','vinyl',600) is None
     assert scan_cd_opencv.crop('never-opened.tif','front','cd-digipak',600) is None
 
-img = np.arange(60*80*3,dtype=np.uint8).reshape(60,80,3)
-with patch.object(scan_upright,'read_image',return_value={0:['ANOUK'],90:[],180:[],270:[]}):
-    actual, stats = scan_cd_route.opencv_orientation(img,'scan.png','cardsleeve',{},[],600)
-    assert stats['verdict']=='DOUBT' and np.array_equal(img,actual)
-with patch.object(scan_upright,'read_image',return_value={
-        0:['Readable words running along the edge in another direction'],
-        90:['This track list contains several readable words','A second line confirms the direction'],
-        180:[],270:[]}):
-    actual, stats = scan_cd_route.opencv_orientation(img,'scan.png','cardsleeve',{},[],600)
-    assert stats['verdict']=='DOUBT' and np.array_equal(img,actual)
-actual, stats = scan_cd_route.opencv_orientation(img,'scan.png','cardsleeve',{'rotate':90},[],600)
-assert stats['verdict']=='GOOD' and np.array_equal(actual,cv2.rotate(img,cv2.ROTATE_90_CLOCKWISE))
-with patch.object(scan_upright,'read_image',side_effect=AssertionError('rotation already chosen')):
-    actual, stats = scan_cd_route.opencv_orientation(img,'scan.png','cardsleeve',{'rotate':0},[],600)
-    assert stats['verdict']=='GOOD' and np.array_equal(img,actual)
-print('CD crop handoff: native pixels and DPI, vinyl isolation, conservative orientation and exact quarter turns.')
+card = np.zeros((1200,1200,3), np.uint8)
+with patch.object(cv2,'imread',return_value=card), \
+     patch('kartonnen_single.crop_card',return_value=(card,{})) as cut:
+    result, kind = scan_cd_opencv.crop('card.tif','insert','cd-cardsleeve',254)
+    assert result is card and kind == 'cardsleeve'
+    cut.assert_called_once_with(card,254,.5)
+print('CD crop handoff: native pixels and DPI, vinyl isolation and the cardsleeve insert slot.')

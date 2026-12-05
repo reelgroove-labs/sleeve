@@ -1828,49 +1828,6 @@ def shape_part(part):
     return m.group(1) if m else part
 
 
-def opencv_orientation(img, crop, kind, decision, words, dpi):
-    """Reuse Sleeve's text evidence without running the old crop finishing steps."""
-    import scan_upright
-
-    if decision.get('rotate') == 0 or decision.get('rotate') in ROTATE:
-        turn = decision['rotate']
-        return (cv2.rotate(img, ROTATE[turn]) if turn else img,
-                {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': []})
-    if decision.get('crop') == 'keep' or kind.startswith('maxi '):
-        # The folds and spine locate the upright orientation of a maxi cut.
-        return img, {'rotate_clockwise': 0, 'verdict': 'GOOD', 'read_upright': []}
-    if kind == 'disc':
-        best, votes, hits = scan_upright.disc_angle(crop, words, dpi/25.4)
-        angles = [v for k,v in votes.items() if abs((k-best+180)%360-180) >= 30]
-        top = max(votes.values(),default=0)
-        second = max(angles,default=0)
-        confident = (top >= scan_upright.READABLE_MIN and second < scan_upright.READABLE_MIN
-                     and top >= scan_upright.CLEAR*max(1,second)
-                     and not {'title only','level: none'}.intersection(hits))
-        if confident:
-            turn = round(best,1)%360
-            if turn == 0 or turn in ROTATE:
-                upright = cv2.rotate(img,ROTATE[turn]) if turn else img
-            else:
-                from scan_cd_opencv import rotate_disc
-                upright = rotate_disc(img,turn)
-            return upright, {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': hits}
-        return img, {'rotate_clockwise': 0, 'verdict': 'DOUBT', 'read_upright': hits[:8]}
-
-    view = img if img.dtype == np.uint8 else (img/257).astype(np.uint8)
-    scale = min(1.,2200/max(view.shape[:2]))
-    if scale < 1:
-        view = cv2.resize(view,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
-    scores, hits = scan_upright.readable_text_score(scan_upright.read_image(view))
-    best, second = sorted(scores,key=scores.get,reverse=True)[:2]
-    confident = (scores[best] >= scan_upright.READABLE_MIN and scores[second] < scan_upright.READABLE_MIN
-                 and scores[best] >= scan_upright.CLEAR*max(1,scores[second]) and len(hits[best]) >= 2)
-    if not confident:
-        return img, {'rotate_clockwise': 0, 'verdict': 'DOUBT', 'read_upright': hits[best][:8]}
-    return (cv2.rotate(img,ROTATE[best]) if best else img,
-            {'rotate_clockwise': best, 'verdict': 'GOOD', 'read_upright': hits[best][:8]})
-
-
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--window-detail', help='complete detail scan of a framed cover opening, at the same dpi')
@@ -2390,10 +2347,13 @@ def main():
         words = release_words(a.discogs, disc=disc) if a.discogs else []
     except Exception as e:                                 # cutting is done: we do not throw that away because of a faltering connection
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
-    if opencv_kind:
-        img, result['upright'] = opencv_orientation(img,crop,opencv_kind,decision,words,dpi)
-        if result['upright']['verdict'] == 'DOUBT':
-            why.append('which way is up: too little clear text or text in more than one direction; choose a thumbnail')
+    fixed_opencv_turn = opencv_kind and (decision.get('rotate') in (0, *ROTATE)
+                                         or decision.get('crop') == 'keep'
+                                         or opencv_kind.startswith('maxi '))
+    if fixed_opencv_turn:
+        turn = decision.get('rotate') or 0
+        img = cv2.rotate(img, ROTATE[turn]) if turn else img
+        result['upright'] = {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': []}
     elif True:                                             # also without Discogs text: then the text Sleeve reads itself determines the orientation
         args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
@@ -2524,7 +2484,7 @@ def main():
     # cd), the edges of a frame. Also if the orientation of the text was read but could not be levelled.
     up_ = result.get('upright') or {}
     level_failed = any(k in w_ for w_ in why for k in LEVEL_ONLY_DOUBTS)
-    if not opencv_kind and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why):
+    if not fixed_opencv_turn and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why):
         flat_ = img[:, :, :3] if img.ndim == 3 and img.shape[2] == 4 else img
         if img.ndim == 3 and img.shape[2] == 4:
             a_ = img[:, :, 3:4] / 255.0
@@ -2551,7 +2511,7 @@ def main():
             if level_failed:
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOOD'
-    elif not opencv_kind and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
+    elif not fixed_opencv_turn and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
         # Orientation not certain (text not clearly read), but two equal printed dots with parallel edges do give the
         # horizontal axis (GF CDX cd; owner, 2 Dec). Level only (at most 45 degrees, never turn over); the doubt about
         # the orientation remains.
@@ -2569,7 +2529,7 @@ def main():
     # Hard-to-read text (owner, 3 Dec: 'the number is readable, so upright'; 'can it not zoom in?'): only if the
     # orientation is not known yet. Card: a number of this release between printed lines. CD: artist and title in an
     # arc.
-    if (not opencv_kind and fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
+    if (not fixed_opencv_turn and fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
             and any(w_.startswith('which way is up: no text') for w_ in why)):
         import scan_cd_read
         flat_ = img
@@ -2599,6 +2559,16 @@ def main():
             result['applied'] = (result.get('applied', '') + (' upright from the artist and title printed in an arc' if disc
                                  else f' upright from the release number {read_[0]}')).strip()
     # level the card on its text lines (owner, 2 Dec: inserts 0.4 degrees skewed)
+    if opencv_kind and not fixed_opencv_turn:
+        # Keep the crop's native pixels. The orientation pipeline's intermediate
+        # renders are used to read text and measure tilt only.
+        upright = result['upright']
+        turn = ((upright.get('rotate_clockwise') or 0) + (upright.get('text_tilt_deg') or 0)) % 360
+        base = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        if turn in (0, *ROTATE):
+            img = cv2.rotate(base, ROTATE[turn]) if turn else base
+        elif disc:
+            img = scan_cd_opencv.rotate_disc(base, turn)
     if not opencv_kind and not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
             (result.get('upright') or {}).get('verdict') == 'GOOD':
         flat_ = img

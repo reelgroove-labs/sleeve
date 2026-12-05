@@ -12,7 +12,8 @@ def crop(path, part, fmt, dpi):
         import cd_uitsnijden
         cut = lambda source: cd_uitsnijden.crop_disc(source, dpi)[0]
         kind = 'disc'
-    elif fmt == 'cd-cardsleeve' and part in ('front', 'back'):
+    elif fmt == 'cd-cardsleeve' and part in ('front', 'back', 'insert'):
+        # Grouping identifies the second card face as the insert slot.
         import kartonnen_single
         cut = lambda source: kartonnen_single.crop_card(source, dpi, .5)[0]
         kind = 'cardsleeve'
