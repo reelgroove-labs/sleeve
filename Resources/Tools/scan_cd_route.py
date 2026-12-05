@@ -466,6 +466,7 @@ def print_outside(raw, facts):
 
 GLASS_MIN_MM = 175          # short side larger than any CD part: the whole glass plate was scanned
 GLASS_MARGIN_MM = 6         # lid that stays around the card (like a separate scan of the card)
+CHROMA_PAPER = 8.0          # OpenCV Lab: coloured paper behind the card (as scan_cd_sheet.CHROMA_MIN); the lid has no colour
 
 
 def facts_log(fe, part, crop):
@@ -518,6 +519,8 @@ def colour_extent(raw, dpi, cut, fmt, part):
     L = lab[:, :, 0] * 100 / 255; C = np.hypot(lab[:, :, 1] - 128, lab[:, :, 2] - 128)
     mask = (C > 18) | (L < 60)                                      # clearly coloured or dark
     back = backing_mask(L, lab, pm)
+    if back is not None and np.hypot(back[1][1], back[1][2]) >= CHROMA_PAPER:
+        return None                                                 # fact: on coloured paper the paper is coloured too
     if back is not None and back[1][0] < 45 and np.hypot(back[1][1], back[1][2]) < 15:
         mask &= ~back[0]                                            # fact: a dark sheet behind the part is not a card
     mask = mask.astype(np.uint8)
@@ -2363,10 +2366,12 @@ def main():
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
-            if not disc and fact_part == 'front' and a.discogs and fmt.startswith('cd-maxi'):
+            if not disc and fact_part == 'front' and a.discogs and fmt.startswith('cd'):
                 # fact: a maxi front card has a flap with its own text (tracklist, barcode) that can be perpendicular
                 # to the front; the text then followed the flap (Hail, Everything: faces on their side). The Discogs
                 # photo of this front shows how it stands: with a clear match (>= 40 points) that counts.
+                # The same on any CD front: artist and title can run along the side (R U Kiddin' Me single, 5 Dec
+                # 2026: the text read level and put the photo on its side; Discogs, 693 points, said a quarter turn).
                 base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
                 got = orient_by_photos(base_, release_photos(a.discogs)) if base_ is not None else None
                 if got and int(got[0]) % 360 != int(upright.get('rotate_clockwise') or 0) % 360:

@@ -845,6 +845,15 @@ def lid_outline(full, L, T, R, B, px_mm, out_mm=3.0, in_mm=4.0, min_mm=0.25):
         return None                                       # no lid measured around it: nothing to say
     ref_n, lo = int(1.5 * px_mm), int(min_mm * px_mm)
     pad = max(1, int(round(0.2 * px_mm)))                 # the cut itself (dark rim) does not belong to it either
+    # Fact (owner, 5 Dec, R U Kiddin' Me maxi front on purple paper): on coloured paper the cut is a sharp step from
+    # paper colour to card; the slope of a white lid (below) does not exist there. Lid colour from the strip around
+    # the box.
+    lab_ = cv2.cvtColor(full[:, :, :3], cv2.COLOR_BGR2LAB).astype(np.float32)
+    ring_ = np.concatenate([lab_[T - o:T - o + ref_n, L:R].reshape(-1, 3), lab_[B + o - ref_n:B + o, L:R].reshape(-1, 3),
+                            lab_[T:B, L - o:L - o + ref_n].reshape(-1, 3), lab_[T:B, R + o - ref_n:R + o].reshape(-1, 3)])
+    med_ = np.median(ring_, 0) if len(ring_) else np.array([0, 128, 128], np.float32)
+    coloured = float(np.hypot(med_[1] - 128, med_[2] - 128)) >= 8.0
+    lab_ = ring_ = None
     def walk(prof, grad):                                 # prof: grey from the lid inwards (grad is no longer used)
         # fact: the lid is plain. The first spot that lastingly (3 px) deviates from the lid is paper: lighter, darker
         # or the shadow line of the cut. Along a flap the lid gradually becomes paper (Hail: 247 to 254 over 1 mm, no
@@ -870,6 +879,24 @@ def lid_outline(full, L, T, R, B, px_mm, out_mm=3.0, in_mm=4.0, min_mm=0.25):
                 d_ = np.diff(w2_[:int(np.argmin(w2_)) + 1]) if w2_.size else w2_
                 if d_.size:
                     h0 += int(np.argmin(d_))
+        elif coloured:
+            # light card on coloured paper: the cut lies halfway the step from the paper to the card. Only a clear step
+            # counts; a spot in the paper (lighter fibre, dent) is passed by, the next deviation is tried.
+            hs_ = [int(x) + ref_n for x in hit]; j0_, step_ = 0, max(10.0, 2 * tol); h1_ = None
+            while j0_ < len(hs_):
+                h_ = hs_[j0_]; w_ = prof[h_:h_ + int(1.5 * px_mm)]
+                if w_.size > int(0.5 * px_mm) + 1:
+                    card_ = float(np.median(w_[int(0.5 * px_mm):]))
+                    if abs(card_ - lid_v) >= step_:
+                        h1_ = h_ + (int(np.argmax(w_ >= lid_v + .5 * (card_ - lid_v))) if card_ > lid_v else 0)
+                        break
+                nxt_ = [q for q, x in enumerate(hs_) if x > h_ + int(0.5 * px_mm)]
+                if not nxt_:
+                    break
+                j0_ = nxt_[0]
+            if h1_ is None:
+                return 0
+            h0 = h1_
         else:
             # light: the lid slopes up to the cut (Everything inside, flap: lid 247, slope to 254, paper 251; on the
             # main panel the glass measurement also puts the box after that slope). The paper starts where the slope
@@ -1402,7 +1429,64 @@ def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False, pa
         return k
     t = side(lab); bt = side(lab[::-1])
     l = side(lab.transpose(1, 0, 2)); r = side(lab.transpose(1, 0, 2)[::-1])
-    if cd:
+    if cd and coloured:
+        # Fact (owner, 5 Dec, R U Kiddin' Me on purple paper): on coloured paper the card and the paper clearly differ
+        # in colour, so the measurement above (only real paper colour, per eighth of a side) is the edge. The rounds
+        # below are for the white lid; on coloured paper they took dark print along the edge for an edge line and cut
+        # 0.6-1.6 mm off each side. What still has the hue of the paper along the edge is paper or its shadow
+        # (darker paper, 0.4 mm on R U Kiddin' Me): per side (the middle of its eighths), the outer rows whose colour lies closer to
+        # the paper than to the card 1-1.5 mm inwards go, and then a narrow line darker than the paper and than the
+        # card right after it (the cut edge of the cardboard: 0.4 mm), at most CD_EDGE_MAX_MM. Print keeps its own
+        # colour; dark print up to the edge runs on and stays (R U Kiddin' Me maxi front: the photo from the edge).
+        kmax = max(2, int(CD_EDGE_MAX_MM * px_mm)); i0, i1 = int(1.0 * px_mm), max(int(1.5 * px_mm), int(1.0 * px_mm) + 2)
+        seg_ = max(3, int(CD_EDGE_SEG_MM * px_mm))
+        def hue_k(rows):
+            if len(rows) < max(i1, kmax + seg_) + 1:
+                return 0
+            card = np.median(rows[i0:i1, 1:], 0); dv = lid_lab[1:] - card; nd = float(dv @ dv)
+            if nd < 25:
+                return 0                                   # the card has the colour of the paper: nothing to tell
+            k = 0
+            while k < kmax and float((rows[k, 1:] - card) @ dv) / nd > .5:
+                k += 1
+            # a narrow dark line with lighter card right after it (not dark print that runs on)
+            for j in range(kmax, k, -1):
+                ref = float(np.median(rows[j:j + seg_, 0]))
+                if (rows[k:j, 0] < min(ref, float(lid_lab[0])) - 12).all():
+                    return j
+            return k
+        lc = lab[t:lab.shape[0] - bt, l:lab.shape[1] - r]
+        def hue_side(view):
+            # the middle of 8 pieces: a notch (paper in the recess next to a flap, R U Kiddin' Me maxi front) is one
+            # piece and does not move the whole side
+            ks = [hue_k(view[:, q].mean(1)) for q in np.array_split(np.arange(view.shape[1]), 8) if len(q) > 20]
+            return int(np.median(ks)) if ks else hue_k(view.mean(1))
+        t, bt = t + hue_side(lc), bt + hue_side(lc[::-1])
+        l, r = l + hue_side(lc.transpose(1, 0, 2)), r + hue_side(lc.transpose(1, 0, 2)[::-1])
+        # Fact (owner, 5 Dec, R U Kiddin' Me single: "nog randje"): print is screened, its dots are visible along the
+        # edge at this resolution; the cut edge of the cardboard is smooth (a light strip of 0.25-0.55 mm on the lit
+        # sides). Per eighth of a side with clear dots 0.6-0.85 mm inwards, the smooth outer rows go, at most
+        # CD_EDGE_MAX_MM. Eighths without dots (white or black print) say nothing; the middle of the others counts.
+        lc = lab[t:lab.shape[0] - bt, l:lab.shape[1] - r]
+        def dots_k(view):
+            v = view[:kmax + seg_ + 2, :, 0]
+            if v.shape[0] < kmax + seg_ + 1:
+                return 0
+            tex = np.abs(v - cv2.blur(v, (9, 1)))          # dots along the edge
+            ks = []
+            for q in np.array_split(np.arange(v.shape[1]), 8):
+                if len(q) <= 20:
+                    continue
+                p = tex[:, q].mean(1); ref = float(np.median(p[kmax:kmax + seg_]))
+                if ref < 4:
+                    continue                                # no dots in this piece
+                j = int(np.argmax(p >= .5 * ref))
+                if p[j] >= .5 * ref:
+                    ks.append(min(j, kmax))
+            return int(np.median(ks)) if len(ks) >= 3 else 0
+        t, bt = t + dots_k(lc), bt + dots_k(lc[::-1])
+        l, r = l + dots_k(lc.transpose(1, 0, 2)), r + dots_k(lc.transpose(1, 0, 2)[::-1])
+    elif cd:
         # Fact (CD): along the edge of a card lies a narrow piece (at most CD_EDGE_MAX_MM) that deviates from the
         # paper right next to it: lid shining through, the shadow of the edge, the last mixed rows on a slanted cut.
         # That is not print. Per side, and per eighth of that side (the line is often only on a piece, also in a
@@ -2115,6 +2199,17 @@ def main():
                         z_ = int((40.0 if (fmt.startswith('cd-maxi') and long_) else 6.0) * pf_)
                         if n_ > 2 * z_:
                             v_[z_:n_ - z_] = 0
+                            if fmt.startswith('cd-maxi') and long_:
+                                # Fact (owner, 5 Dec, R U Kiddin' Me maxi front): the slanted end of the recess can run
+                                # just past 40 mm (there to about 41.5 mm; cut off at 40 mm it became a straight end on
+                                # one side). As measured, as long as the edge keeps getting shallower, at most 5 mm on.
+                                r0_ = ins0_[k_]; ext_ = int(5.0 * pf_)
+                                for i_, s_ in ((z_, 1), (n_ - z_ - 1, -1)):
+                                    if r0_[i_ - s_] < 1.0 * pf_:
+                                        continue
+                                    j_ = i_
+                                    while abs(j_ - i_) < ext_ and 0 <= j_ < n_ and 1 <= r0_[j_] <= r0_[j_ - s_] + 2:
+                                        v_[j_] = r0_[j_]; j_ += s_
                         if fmt == 'cd-maxi' and a.part == 'front' and long_ and n_ > 2 * z_:
                             # Fact: the cut of the narrower flap is one straight line (owner, 3 Dec, example Hail). On
                             # white paper that cut cannot be seen on the lid (lid 248, light transition 254, paper

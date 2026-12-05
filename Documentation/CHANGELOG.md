@@ -1,3 +1,13 @@
+# 0.5.75 — CD cards on coloured paper
+
+Vinyl, and CD scans on the white lid, give the same images as before. One earlier CD part (Everything promo insert) is levelled 0.02° differently.
+- **Coloured paper.** A CD card on a coloured sheet smaller than the glass is measured, not the sheet. The white lid around it and a flaw in the paper don't count.
+- **Maxi single front.** A front card with its tracklist flap is recognized as the front.
+- **Opened maxi card.** The free panel is found at the fold, also when the print has no step there.
+- **Edges.** No paper, shadow or smooth cardboard edge left along the card. Dark print up to the edge stays.
+- **Notches.** Both slanted ends of the flap recess are cut as scanned.
+- **Upright.** A CD front whose artist and title run along the side is set upright from its Discogs photo.
+
 # 0.5.74 — Release and projects
 
 A full run gives the same images as before. Only reprocessing one part changed.

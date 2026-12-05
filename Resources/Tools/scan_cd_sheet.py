@@ -17,6 +17,8 @@ CHROMA_MIN = 8.0       # OpenCV Lab: paper has colour, the lid does not
 RING_MIN = .25         # part of the scan edge that the paper covers
 LEAF_MM = ((115, 142), (112, 130))   # size of one CD panel
 FOLD_MM = 1.5          # how far from the edge of the sleeve photo the fold is searched
+CREASE_MM = 4.0        # without a step in the print: how far from that edge the crease of the fold is searched
+CREASE_WIDTH_MM = .34  # the crease is a dark line narrower than this on each side (R U Kiddin' Me: 2 mm from the photo edge)
 
 
 def sheet_colour(small):
@@ -89,6 +91,9 @@ def outline(lab, ct, bg, fa, fb):
     hit = np.linalg.norm(P - ins[:, None], axis=2) > .4 * np.linalg.norm(bg - ins, axis=1)[:, None]
     hit[:, :14] = False
     d = np.where(hit.any(1), off[np.argmax(hit, 1)], np.nan)
+    # a change right where the search starts is the print changing inside the card, not the edge (R U Kiddin' Me
+    # insert: dark print up to the left side, there half the points 13 px inwards): no measurement there
+    d[d <= off[14]] = np.nan
     e = p + nr * np.nan_to_num(d)[:, None]
     ok = np.isfinite(d)
     fold = np.abs(p[:, 1] - (fa * p[:, 0] + fb)) < 8
@@ -131,6 +136,12 @@ def outline(lab, ct, bg, fa, fb):
         # comes from the middle of the slanted side; the rounding is the one that fits the measured edge best.
         idx = (b - 20 + np.arange(gap + 40)) % n; z = e[idx][ok[idx]]
         l1 = (out[-1][-1], ax + np.polyval(np.polyder(c), L) * ay); l2 = (c2 + np.polyval(d2, 0.0) * ay2, ax2 + np.polyval(np.polyder(d2), 0.0) * ay2)
+        if abs(float(l1[1] @ l2[1])) / (np.hypot(*l1[1]) * np.hypot(*l2[1])) < .5:
+            got = corner_notch(z, l1, l2, out)
+            if got is None:
+                return None
+            out += got
+            continue
         h1 = np.abs((z - l1[0]) @ ay); h2 = np.abs((z - l2[0]) @ ay)
         mid = z[(h1 > .25 * (h1 + h2)) & (h2 > .25 * (h1 + h2))]
         if len(mid) < 15:
@@ -150,6 +161,54 @@ def outline(lab, ct, bg, fa, fb):
             out[-1] = out[-1][:-1]
         out += [arc(q1, n1, un, r_), arc(q2, un, n2, r_)]
     return np.vstack(out), [round(s_[7], 2) for s_ in sides], sides
+
+
+def corner_notch(z, l1, l2, out):
+    """Fact (owner, 5 Dec, R U Kiddin' Me maxi insert): a notch can sit in a square corner. From one side a slanted cut
+    goes inwards, then a short piece runs parallel to that side (about 5 mm: shorter than a measured straight side),
+    then the square corner to the other side. On the outline that is either side 1 - notch - corner - side 2 or side 1
+    - corner - notch - side 2. z: the measured edge between both sides; l1, l2: (point, direction) of both sides.
+    Returns the pieces of the outline (the end of side 1 in out is trimmed), or None."""
+    t1 = l1[1] / np.hypot(*l1[1]); t2 = l2[1] / np.hypot(*l2[1])
+    p1 = np.array([-t1[1], t1[0]]); p1 = p1 if t2 @ p1 > 0 else -p1      # inwards from side 1: where side 2 goes
+    p2 = np.array([-t2[1], t2[0]]); p2 = p2 if -t1 @ p2 > 0 else -p2     # inwards from side 2: where side 1 comes from
+    d1, d2 = (z - l1[0]) @ p1, (z - l2[0]) @ p2
+    on1, on2 = np.abs(d1) < 3, np.abs(d2) < 3
+    if not on1.any() or not on2.any():
+        return None
+    first = d2[on1].min() > d1[on2].min()                  # the notch at side 1: its line runs on far from side 2
+
+    def cross(p, t, q, u):
+        A = np.array([t, -u]).T
+        if abs(np.linalg.det(A)) < .05:
+            return None
+        return p + np.linalg.solve(A, q - p)[0] * t
+    lp, lt, lp_, dn, do = (l1[0], t1, p1, d1, d2) if first else (l2[0], t2, p2, d2, d1)
+    cand = do > 3                                          # not on the other side's line
+    if cand.sum() < 15 or dn[cand].max() < 3:
+        return None
+    D = float(np.median(dn[cand][dn[cand] > .8 * dn[cand].max()]))      # depth: the short parallel piece
+    mid = z[cand & (dn > .25 * D) & (dn < .75 * D)]
+    if len(mid) < 15:
+        return None
+    u_ = np.linalg.svd(mid - mid.mean(0), full_matrices=False)[2][0]; c_ = np.median(mid, 0)
+    qa = cross(lp, lt, c_, u_); qb = cross(lp + D * lp_, lt, c_, u_)    # on the side, on the short piece
+    k_ = cross(lp + D * lp_, lt, l2[0], t2) if first else cross(lp + D * lp_, lt, l1[0], t1)
+    if qa is None or qb is None or k_ is None:
+        return None
+    w = np.linspace(0, 1, 9)[:, None]
+    arc = lambda q_, i_, o_, r_: (1 - w) ** 2 * (q_ - r_ * i_) + 2 * w * (1 - w) * q_ + w ** 2 * (q_ + r_ * o_)
+    if first:                                              # side 1 - qa - qb - corner - side 2
+        un = (qb - qa) / max(np.hypot(*(qb - qa)), 1e-6); bends = ((qa, t1, un), (qb, un, t1))
+    else:                                                  # side 1 - corner - qb - qa - side 2
+        un = (qa - qb) / max(np.hypot(*(qa - qb)), 1e-6); bends = ((qb, t2, un), (qa, un, t2))
+    miss = lambda r_: sum(np.linalg.norm(arc(q_, i_, o_, r_)[:, None] - z[None], axis=2).min(1).mean() for q_, i_, o_ in bends)
+    r_ = min(range(2, 25), key=miss)
+    end = bends[0][0] - r_ * t1 if first else k_
+    while len(out[-1]) > 1 and (out[-1][-1] - end) @ t1 > 0:
+        out[-1] = out[-1][:-1]
+    pieces = [arc(q_, i_, o_, r_) for q_, i_, o_ in bends]
+    return pieces + [k_[None]] if first else [k_[None]] + pieces
 
 
 def print_tilt(img, alpha, pm):
@@ -224,6 +283,19 @@ def panel(path, photos, dpi):
         col = g[y - r:y + r + 1, x - 6:x + 7].mean(1); dd = np.abs(col[4:] - col[:-4]); j = int(dd.argmax())
         if dd[j] > 25:
             fx.append(x); fy.append(y - r + j + 2)
+    if len(fx) < 100:
+        # Fact (owner, 5 Dec, R U Kiddin' Me maxi): the photo can run on over the fold. Then the print has no step
+        # there and the photo ends about 2 mm from the fold; the fold is the crease: a thin dark line across the card.
+        rc, s_ = int(CREASE_MM * pm), max(2, int(round(CREASE_WIDTH_MM * pm)))
+        fx, fy = [], []
+        for x in range(int(max(x0, 0)) + 3 * r, int(min(x1, W)) - 3 * r, 4):
+            y = int(a * x + b)
+            if y - rc - s_ < 0 or y + rc + s_ >= H:
+                continue
+            col = g[y - rc - s_:y + rc + s_ + 1, x - 6:x + 7].mean(1)
+            dip = (col[:-2 * s_] + col[2 * s_:]) / 2 - col[s_:-s_]; j = int(dip.argmax())
+            if dip[j] > 25:
+                fx.append(x); fy.append(y - rc + j)
     if len(fx) < 100:
         return None
     (a, b), res = fit(fx, fy)

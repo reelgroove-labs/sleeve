@@ -41,6 +41,7 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_cd_sorting.py
 "$RUNTIME_PY" Tests/check_cd_shapes.py
 "$RUNTIME_PY" Tests/check_cd_upright.py
+"$RUNTIME_PY" Tests/check_cd_coloured_paper.py
 for check in bridge audits progress cancel circle_edit memory scratch scratch_work release_advice blend fields handoff preview_cache workers facts_fixes source_checks label_material label_orientation paper_detail; do
  "$RUNTIME_PY" "Tests/check_${check}.py" "$CHECK_DIR/$check"
 done
