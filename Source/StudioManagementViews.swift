@@ -135,8 +135,25 @@ struct StudioVerdictView:View {
                     ForEach(item.why ?? [],id:\.self){reason in Text("• "+reason).font(.caption).foregroundStyle(.secondary);HelpForReason(reason:reason)}
                     if let message=item.message {Text(message).font(.caption).foregroundStyle(.secondary)}
                     if let choices=item.choices,!choices.isEmpty {
-                        HStack {ForEach(choices,id:\.self){choice in Button(choiceLabel(choice)){model.decide(item,choice)}.font(.caption)}}
-                            .disabled(model.busy || model.queueRunning)
+                        if choices.contains("rotate0") {
+                            HStack {
+                                ForEach([0,90,180,270],id:\.self) { degrees in
+                                    Button {
+                                        model.decide(item,"rotate\(degrees)")
+                                    } label: {
+                                        VStack(spacing:4) {
+                                            StudioThumbnail(url:item.url,maxPixel:160)
+                                                .frame(width:68,height:68)
+                                                .rotationEffect(.degrees(Double(degrees)))
+                                            Text("\(degrees)°").font(.caption)
+                                        }
+                                    }.accessibilityLabel(degrees == 0 ? "Keep scan orientation" : choiceLabel("rotate\(degrees)"))
+                                }
+                            }.disabled(model.busy || model.queueRunning)
+                        } else {
+                            HStack {ForEach(choices,id:\.self){choice in Button(choiceLabel(choice)){model.decide(item,choice)}.font(.caption)}}
+                                .disabled(model.busy || model.queueRunning)
+                        }
                     }
                 }
             }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background((verdict=="GOOD" ? studioAccent : Color.orange).opacity(0.08),in:RoundedRectangle(cornerRadius:8))

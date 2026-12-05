@@ -1828,6 +1828,49 @@ def shape_part(part):
     return m.group(1) if m else part
 
 
+def opencv_orientation(img, crop, kind, decision, words, dpi):
+    """Reuse Sleeve's text evidence without running the old crop finishing steps."""
+    import scan_upright
+
+    if decision.get('rotate') == 0 or decision.get('rotate') in ROTATE:
+        turn = decision['rotate']
+        return (cv2.rotate(img, ROTATE[turn]) if turn else img,
+                {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': []})
+    if decision.get('crop') == 'keep' or kind.startswith('maxi '):
+        # The folds and spine locate the upright orientation of a maxi cut.
+        return img, {'rotate_clockwise': 0, 'verdict': 'GOOD', 'read_upright': []}
+    if kind == 'disc':
+        best, votes, hits = scan_upright.disc_angle(crop, words, dpi/25.4)
+        angles = [v for k,v in votes.items() if abs((k-best+180)%360-180) >= 30]
+        top = max(votes.values(),default=0)
+        second = max(angles,default=0)
+        confident = (top >= scan_upright.READABLE_MIN and second < scan_upright.READABLE_MIN
+                     and top >= scan_upright.CLEAR*max(1,second)
+                     and not {'title only','level: none'}.intersection(hits))
+        if confident:
+            turn = round(best,1)%360
+            if turn == 0 or turn in ROTATE:
+                upright = cv2.rotate(img,ROTATE[turn]) if turn else img
+            else:
+                from scan_cd_opencv import rotate_disc
+                upright = rotate_disc(img,turn)
+            return upright, {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': hits}
+        return img, {'rotate_clockwise': 0, 'verdict': 'DOUBT', 'read_upright': hits[:8]}
+
+    view = img if img.dtype == np.uint8 else (img/257).astype(np.uint8)
+    scale = min(1.,2200/max(view.shape[:2]))
+    if scale < 1:
+        view = cv2.resize(view,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+    scores, hits = scan_upright.readable_text_score(scan_upright.read_image(view))
+    best, second = sorted(scores,key=scores.get,reverse=True)[:2]
+    confident = (scores[best] >= scan_upright.READABLE_MIN and scores[second] < scan_upright.READABLE_MIN
+                 and scores[best] >= scan_upright.CLEAR*max(1,scores[second]) and len(hits[best]) >= 2)
+    if not confident:
+        return img, {'rotate_clockwise': 0, 'verdict': 'DOUBT', 'read_upright': hits[best][:8]}
+    return (cv2.rotate(img,ROTATE[best]) if best else img,
+            {'rotate_clockwise': best, 'verdict': 'GOOD', 'read_upright': hits[best][:8]})
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--window-detail', help='complete detail scan of a framed cover opening, at the same dpi')
@@ -1842,9 +1885,10 @@ def main():
     p.add_argument('--target', default='')                 # decision: replace exactly this file (not another part with the same name)
     a = p.parse_args()
     folder = os.path.dirname(os.path.abspath(a.scans[0]))
-    decision = json.loads(a.decision) if a.decision else remembered(folder, a.scans)
-    if a.decision:
-        save_decision(folder, a.scans, a.part, decision)
+    stored = remembered(a.out,a.scans) or remembered(folder,a.scans)
+    decision = json.loads(a.decision) if a.decision else stored
+    if a.decision and (a.part == 'sticker' or a.part in ('labela', 'labelb', 'labelc', 'labeld')):
+        save_decision(folder,a.scans,a.part,decision)
     if a.part == 'sticker':
         sticker_route(a, decision); return
     if a.part in ('labela', 'labelb', 'labelc', 'labeld'):
@@ -1879,6 +1923,25 @@ def main():
     label_pick = None                                       # scan with the sharpest label (searched once)
     if already and not already[1].get('transparent'):
         opaque_fallback, already = already, None
+    opencv_kind = None
+    if not already and len(a.scans) == 1 and fmt.startswith('cd'):
+        import scan_cd_opencv
+        dpi0 = scan_resolution(a.scans[0], a.release_dpi)
+        try:
+            opencv = scan_cd_opencv.crop(a.scans[0], a.part, fmt, dpi0)
+        except (ValueError, cv2.error, IndexError, np.linalg.LinAlgError) as error:
+            print(f'OpenCV crop unavailable: {error}',file=sys.stderr)
+            opencv = None
+        if opencv is not None:
+            image, opencv_kind = opencv
+            already = (image, {'mm': [round(p*25.4/dpi0,1) for p in image.shape[1::-1]],
+                               'dpi': dpi0, 'dpi_from_size': False})
+            opaque_fallback = None
+            if opencv_kind.startswith('maxi '):
+                fmt = 'cd-maxi'
+            result['crop_backend'] = opencv_kind
+    if a.decision:
+        save_decision(a.out if opencv_kind else folder,a.scans,a.part,decision)
     if not already and fmt == 'cd' and fact_part == 'insert' and len(a.scans) == 1 and a.discogs:
         # Fact (owner, 3 Dec): a maxi single opened on coloured paper. The free panel, with its notches, is the
         # insert.
@@ -1894,6 +1957,8 @@ def main():
         cv2.imwrite(crop, img0)
         json.dump({'verdict': 'GOOD', 'why': [], 'dpi': note['dpi'], 'already_cut': note}, open(crop + '.facts.json', 'w'))
         result['applied'] = f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts); not cropped again' + (' (no resolution in the file: taken from the known size)' if note.get('dpi_from_size') else '')
+        if opencv_kind:
+            result['applied'] = f'OpenCV cut: {opencv_kind}'
         if note.get('open_card'):
             result['applied'] = (f'opened card on coloured paper: the free panel ({note["mm"][0]} x {note["mm"][1]} mm) cut on its measured edge, '
                                  'the front beyond the fold left out')
@@ -2325,7 +2390,11 @@ def main():
         words = release_words(a.discogs, disc=disc) if a.discogs else []
     except Exception as e:                                 # cutting is done: we do not throw that away because of a faltering connection
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
-    if True:                                               # also without Discogs text: then the text Sleeve reads itself determines the orientation
+    if opencv_kind:
+        img, result['upright'] = opencv_orientation(img,crop,opencv_kind,decision,words,dpi)
+        if result['upright']['verdict'] == 'DOUBT':
+            why.append('which way is up: too little clear text or text in more than one direction; choose a thumbnail')
+    elif True:                                             # also without Discogs text: then the text Sleeve reads itself determines the orientation
         args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
@@ -2455,7 +2524,7 @@ def main():
     # cd), the edges of a frame. Also if the orientation of the text was read but could not be levelled.
     up_ = result.get('upright') or {}
     level_failed = any(k in w_ for w_ in why for k in LEVEL_ONLY_DOUBTS)
-    if disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why):
+    if not opencv_kind and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why):
         flat_ = img[:, :, :3] if img.ndim == 3 and img.shape[2] == 4 else img
         if img.ndim == 3 and img.shape[2] == 4:
             a_ = img[:, :, 3:4] / 255.0
@@ -2482,7 +2551,7 @@ def main():
             if level_failed:
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOOD'
-    elif disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
+    elif not opencv_kind and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
         # Orientation not certain (text not clearly read), but two equal printed dots with parallel edges do give the
         # horizontal axis (GF CDX cd; owner, 2 Dec). Level only (at most 45 degrees, never turn over); the doubt about
         # the orientation remains.
@@ -2500,7 +2569,7 @@ def main():
     # Hard-to-read text (owner, 3 Dec: 'the number is readable, so upright'; 'can it not zoom in?'): only if the
     # orientation is not known yet. Card: a number of this release between printed lines. CD: artist and title in an
     # arc.
-    if (fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
+    if (not opencv_kind and fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
             and any(w_.startswith('which way is up: no text') for w_ in why)):
         import scan_cd_read
         flat_ = img
@@ -2530,7 +2599,7 @@ def main():
             result['applied'] = (result.get('applied', '') + (' upright from the artist and title printed in an arc' if disc
                                  else f' upright from the release number {read_[0]}')).strip()
     # level the card on its text lines (owner, 2 Dec: inserts 0.4 degrees skewed)
-    if not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
+    if not opencv_kind and not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
             (result.get('upright') or {}).get('verdict') == 'GOOD':
         flat_ = img
         if img.ndim == 3 and img.shape[2] == 4:
@@ -2547,11 +2616,11 @@ def main():
                 img = img2
                 result['upright']['card_tilt_deg'] = ftilt
                 result['applied'] = (result.get('applied', '') + f' card levelled on the straight lines of its print ({ftilt:+.2f}°)').strip()
-    if disc and isinstance(facts, dict) and facts.get('turn_margin_px') and img is not None:
+    if not opencv_kind and disc and isinstance(facts, dict) and facts.get('turn_margin_px') and img is not None:
         m_ = int(facts['turn_margin_px'])                  # remove the margin for straightening again (scan_cd_facts.turn_margin)
         img = np.ascontiguousarray(img[m_:img.shape[0] - m_, m_:img.shape[1] - m_])
         img[img[:, :, 3] == 0, :3] = 255                   # transparent = no scan
-    if disc and fmt.startswith('cd') and isinstance(facts, dict) and facts.get('stack_ring') == 'kept' and img is not None:
+    if not opencv_kind and disc and fmt.startswith('cd') and isinstance(facts, dict) and facts.get('stack_ring') == 'kept' and img is not None:
         img = widen_hole(img, float(dpi) / 25.4)           # only here: another hole disturbs text recognition and so the levelling
         if os.environ.get('SLEEVE_CD_STACK_RING', 'keep') == 'remove':
             img = clear_ring(img, float(dpi) / 25.4)
@@ -2663,7 +2732,10 @@ def main():
         if any(w.startswith('not scanned:') for w in why):
             result['verdict'] = 'FAILED'                     # a piece is missing on the scans: scan again
         if any(w.startswith('which way is up') for w in why):
-            result['choices'] += ['rotate90', 'rotate180', 'rotate270']
+            if opencv_kind:
+                result['choices'] = ['rotate0', 'rotate90', 'rotate180', 'rotate270']
+            else:
+                result['choices'] += ['rotate90', 'rotate180', 'rotate270']
     # gatefold: split into two panels (fact: two equal halves side by side)
     panels = [(a.part, img)]
     if a.part == 'inside' and fmt == 'vinyl' and img.shape[1] > 1.7 * img.shape[0]:
@@ -2735,15 +2807,18 @@ def main():
             result['applied'] = (result.get('applied', '') + f" vinyl tone levelled (up to {lv_['max_L']} L lighter)").strip()
         else:
             result['applied'] = (result.get('applied', '') + ' vinyl tone not levelled: ' + lv_.get('why', '')).strip()
-    if disc and img.ndim == 3 and img.shape[2] == 4:
-        img = img.copy(); img[img[:, :, 3] == 0, :3] = 255                 # same (the edge can be black after straightening)
-    cv2.imwrite(path, img)
-    try:                                                   # set the dpi in the file
-        from PIL import Image
-        with Image.open(path) as im:
-            im.load(); im.save(path, dpi=(dpi, dpi))
-    except Exception:
-        pass
+    if opencv_kind:
+        scan_cd_opencv.write_png(path,img,dpi)
+    else:
+        if disc and img.ndim == 3 and img.shape[2] == 4:
+            img = img.copy(); img[img[:, :, 3] == 0, :3] = 255                 # same (the edge can be black after straightening)
+        cv2.imwrite(path, img)
+        try:                                                   # set the dpi in the file
+            from PIL import Image
+            with Image.open(path) as im:
+                im.load(); im.save(path, dpi=(dpi, dpi))
+        except Exception:
+            pass
     result['path'] = path; result['dpi'] = dpi
     if result.get('why_note'):
         result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()

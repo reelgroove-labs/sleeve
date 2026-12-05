@@ -1,0 +1,393 @@
+"""Snijd gecentreerde cd-scans op een lichtpaarse of witte achtergrond uit met OpenCV."""
+
+import argparse
+import re
+import subprocess
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+
+def fit_label_circle(points, seed, radius):
+    """Fit the printed edge, with broad angular support and outlier rejection."""
+    rng = np.random.default_rng(42)
+    trials = points[rng.integers(len(points), size=(2048, 3))]
+    origin = trials[:, 0]
+    u = trials[:, 1]-origin
+    v = trials[:, 2]-origin
+    twice_area = 2*(u[:,0]*v[:,1]-u[:,1]*v[:,0])
+    keep = abs(twice_area) > .25*radius**2
+    origin, u, v, twice_area = origin[keep], u[keep], v[keep], twice_area[keep]
+    uu = np.einsum("ij,ij->i", u, u)
+    vv = np.einsum("ij,ij->i", v, v)
+    centers = origin+np.column_stack((uu*v[:,1]-vv*u[:,1], vv*u[:,0]-uu*v[:,0]))/twice_area[:,None]
+    sizes = np.linalg.norm(centers-origin,axis=1)
+    keep = (np.linalg.norm(centers-seed,axis=1) < .045*radius) & (abs(sizes-radius) < .06*radius)
+    centers, sizes = centers[keep], sizes[keep]
+    if not len(sizes):
+        raise ValueError("Geen betrouwbare cirkel rond de bedrukking gevonden")
+    residual = np.linalg.norm(points[None,:,:]-centers[:,None,:],axis=2)-sizes[:,None]
+    # Reject large positive deviations, especially the outer plastic rim.
+    tolerance = .004*radius
+    votes = (residual >= -tolerance) & (residual <= tolerance)
+    sectors = (np.arctan2(points[:,1]-seed[1],points[:,0]-seed[0])+np.pi)*12/np.pi
+    sectors = sectors.astype(int)%24
+    support = np.column_stack([votes[:,sectors==i].sum(axis=1) for i in range(24)])
+    scores = support.clip(0, 20).sum(axis=1)
+    best = np.argmax(scores)
+    circle = np.r_[centers[best],sizes[best]]
+    for _ in range(5):
+        vectors = points-circle[:2]
+        norms = np.linalg.norm(vectors,axis=1)
+        error = norms-circle[2]
+        inliers = (error > -tolerance) & (error < .85*tolerance)
+        if inliers.sum() < .38*len(points) or len(np.unique(sectors[inliers])) < 12:
+            raise ValueError("Onvoldoende steun rond de bedrukte cirkel")
+        jacobian = np.column_stack((-vectors/norms[:,None], -np.ones(len(norms))))
+        circle += np.linalg.lstsq(jacobian[inliers], -error[inliers], rcond=None)[0]
+    return circle
+
+
+def align_to_printed_text(scan, circle, observed, scale):
+    """Use a well-supported arc of dark rim text when one is present."""
+    center = circle[:2]/scale
+    radius = circle[2]/scale
+    angles = np.arange(4320)*(2*np.pi/4320)
+    directions = np.column_stack((np.cos(angles),np.sin(angles)))
+    depths = np.arange(round(.012*radius),round(.066*radius))
+    radii = radius-depths
+    x = (center[0]+radii[:,None]*directions[:,0]).astype(np.float32)
+    y = (center[1]+radii[:,None]*directions[:,1]).astype(np.float32)
+    gray = cv.cvtColor(scan,cv.COLOR_BGR2GRAY)
+    samples = cv.remap(gray,x,y,cv.INTER_LINEAR).astype(np.float32)*(255/np.iinfo(scan.dtype).max)
+    ink = (samples < 112) & (np.percentile(samples,75,axis=0)>200)
+    trace = np.where(ink.any(axis=0),depths[ink.argmax(axis=0)],0)
+    measurements = []
+    for index, sector in enumerate(np.array_split(trace,48)):
+        sector = sector[sector > 0]
+        if len(sector) >= 18:
+            depth = np.percentile(sector,13)
+            if depths[0]+2 < depth < depths[-1]-5:
+                measurements.append(((index+.5)*2*np.pi/48,depth))
+    if len(measurements) < 20:
+        return circle
+    angles, gap = np.asarray(measurements).T
+    design = np.column_stack((np.cos(angles), np.sin(angles), np.ones(len(gap))))
+    if np.linalg.cond(design)>5:
+        return circle
+    fit = np.linalg.lstsq(design,gap,rcond=None)[0]
+    supported = abs(gap-design@fit) < .0025*radius
+    if supported.sum() < max(20,.8*len(gap)):
+        return circle
+    fit = np.linalg.lstsq(design[supported],gap[supported],rcond=None)[0]
+    shift = -fit[:2]*scale
+    if np.linalg.norm(shift) > .010*circle[2]:
+        return circle
+    measured = abs(np.linalg.norm(observed-circle[:2],axis=1)-circle[2]) < .004*circle[2]
+    centered = circle[:2]+shift
+    # Keep a concentric crop inside the reliable points of the label edge.
+    inside = min(circle[2], np.quantile(np.linalg.norm(observed[measured]-centered,axis=1),.08))
+    if circle[2]-inside > .012*circle[2] or (fit[2]*scale)-(circle[2]-inside) < .008*circle[2]:
+        return circle
+    return np.r_[centered,inside]
+
+
+def trim_reflective_ring(scan, circle, scale):
+    """Measure a remaining pale rim and keep the outside cut circular."""
+    center = circle[:2]/scale
+    radius = circle[2]/scale
+    angles = np.arange(1440)*(2*np.pi/1440)
+    width = max(4, round(radius*.006))
+    distances = radius-np.arange(1,3*width+1)
+    x = (center[0]+distances[:,None]*np.cos(angles)).astype(np.float32)
+    y = (center[1]+distances[:,None]*np.sin(angles)).astype(np.float32)
+    gray = cv.cvtColor(scan,cv.COLOR_BGR2GRAY)
+    samples = cv.remap(gray,x,y,cv.INTER_LINEAR).astype(np.float32)*(255/np.iinfo(scan.dtype).max)
+    profiles = np.median(samples.reshape(len(distances),24,-1),axis=2)
+    inner = np.median(profiles[2*width:],axis=0)
+    difference = profiles-inner
+    bands = difference[:width] > 7
+    depth = np.where(bands,np.arange(1,width+1)[:,None],0).max(axis=0)
+    depth[depth == width] = 0  # broad tonal changes are not a rim
+    adjacent = (depth > 0) & ((np.roll(depth,1)>0) | (np.roll(depth,-1)>0))
+    reflective_peak = difference[:width].max(axis=0)-difference[0] > 5
+    if adjacent.sum() < 3 or (reflective_peak & adjacent).sum() < 2:
+        return 0
+    return (np.max(depth[adjacent])+1)*scale
+
+
+def read_dpi(path):
+    try:
+        info = subprocess.run(["sips", "-g", "dpiWidth", "-g", "dpiHeight", str(path.resolve())],
+                              capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("Scanresolutie onbekend; geef --dpi op") from error
+    values = re.findall(r"dpi(?:Width|Height):\s*([0-9.]+)", info)
+    if len(values) != 2:
+        raise ValueError("Scanresolutie onbekend; geef --dpi op")
+    x, y = map(float, values)
+    if min(x,y) <= 0 or abs(x-y) > .5:
+        raise ValueError("Verwacht dezelfde positieve dpi voor beide scanassen")
+    return (x+y)/2
+
+
+def fit_center_hole(gray, seed, label_radius, dpi_at_preview, directions):
+    """Fit the inner plastic lip independently of the printed label circle."""
+    minimum = 14.4*dpi_at_preview/50.8
+    maximum = 15.5*dpi_at_preview/50.8
+    extent = round(label_radius*.28)
+    left, top = np.rint(seed).astype(int)-extent
+    window = gray[top:top+2*extent,left:left+2*extent]
+    candidates = cv.HoughCircles(
+        cv.GaussianBlur(window,(5,5),1), cv.HOUGH_GRADIENT,
+        1, 6, param1=42, param2=9,
+        minRadius=max(1,int(np.floor(minimum))),
+        maxRadius=int(np.ceil(maximum)),
+    )
+    if candidates is None:
+        raise ValueError("Geen duidelijk middengat binnen 15,5 mm gevonden")
+    hx, hy, radius = min(candidates[0],key=lambda v: np.hypot(*(v[:2]-extent)))
+    if np.hypot(hx-extent,hy-extent) > label_radius*.045:
+        raise ValueError("Middengat ligt te ver uit het centrum")
+    center = np.array([hx+left,hy+top])
+    offsets = np.arange(-4,4.1,.5)
+    dcx, dcy = np.meshgrid(offsets,offsets)
+    centers = center + np.column_stack((dcx.ravel(),dcy.ravel()))
+    sizes = np.linspace(minimum,maximum,13)
+    probe = directions[::15]
+    trials = centers[:,None,None,:]+sizes[None,:,None,None]*probe[None,None,:,:]
+    coords = trials.reshape(-1,len(probe),2)
+    blurred = cv.GaussianBlur(gray,(3,3),.65)
+    pixels = cv.remap(blurred,coords[:,:,0].astype(np.float32),coords[:,:,1].astype(np.float32),
+                      cv.INTER_LINEAR).reshape(len(centers),len(sizes),len(probe)).astype(np.float32)
+    # The paper-facing lip is a narrow dark trough. Use the same
+    # radial evidence around the entire hole to correct the rough seed.
+    interior = centers[:,None,:]+probe[None,:,:]*(minimum*.77)
+    baseline = cv.remap(blurred,interior[:,:,0].astype(np.float32),interior[:,:,1].astype(np.float32),
+                        cv.INTER_LINEAR).astype(np.float32)
+    evidence = np.mean(np.clip(baseline[:,None,:]-pixels,-12,60),axis=2)
+    evidence -= .45*np.linalg.norm(centers-center,axis=1)[:,None]
+    i,j = np.unravel_index(evidence.argmax(),evidence.shape)
+    center, radius = centers[i], sizes[j]
+    radii = np.linspace(radius-1.6,radius+1.6,80)
+    samples = center + directions[None,:,:]*radii[:,None,None]
+    levels = cv.remap(gray,samples[:,:,0].astype(np.float32),samples[:,:,1].astype(np.float32),
+                      cv.INTER_LINEAR).astype(np.float32)
+    levels = cv.GaussianBlur(levels,(9,5),1.25,borderType=cv.BORDER_REFLECT_101)
+    minima = np.argmin(levels+2*np.abs(radii[:,None]-radius),axis=0)
+    points = center+directions*radii[minima,None]
+    circle = np.r_[center,np.clip(radius,minimum,maximum)]
+    for _ in range(6):
+        vectors = points-circle[:2]
+        length = np.linalg.norm(vectors,axis=1)
+        error = length-circle[2]
+        inliers = (abs(error) < max(.6,maximum*.048)) & (minima > 1) & (minima < len(radii)-2)
+        if inliers.sum() < .24*len(points):
+            raise ValueError("Binnenrand van het middengat onvoldoende zichtbaar")
+        jacobian = np.column_stack((-vectors/length[:,None],-np.ones(len(length))))
+        circle += np.linalg.lstsq(jacobian[inliers],-error[inliers],rcond=None)[0]
+        circle[2] = np.clip(circle[2],minimum,maximum)
+    return circle
+
+
+def clean_thin_rim(result, alpha, center, radius, dpi):
+    """Remove scan spill at affected angles without changing the outer mask."""
+    maximum = np.iinfo(result.dtype).max
+    strip = max(2,round(.18*dpi/25.4))
+    angles = np.arange(3600)*2*np.pi/3600
+    directions = np.column_stack((np.cos(angles),np.sin(angles)))
+    distances = radius-np.linspace(0,2.5*strip,2*strip+1)
+    path = center+distances[:,None,None]*directions
+    gray = cv.cvtColor(result,cv.COLOR_BGRA2GRAY)
+    sampled = cv.remap(gray,path[:,:,0].astype(np.float32),path[:,:,1].astype(np.float32),
+                       cv.INTER_LINEAR).astype(np.float32)*(255/maximum)
+    profiles = np.median(sampled.reshape(len(distances),72,-1),axis=2)
+    inner = np.median(profiles[-3:],axis=0)
+    outer = profiles[:2].mean(axis=0)-inner
+    signs = np.where(abs(outer)>5,np.sign(outer),0)
+    # A thin optical line repeats across angles, unlike a printed detail.
+    run_length = 14
+    starts = signs != 0
+    for step in range(1,run_length):
+        starts &= signs == np.roll(signs,-step)
+    if not starts.any():
+        return
+    active = np.logical_or.reduce([np.roll(starts,step) for step in range(run_length)])
+    ring = alpha.copy()
+    cv.circle(ring,tuple(np.rint(center*16).astype(int)),round((radius-strip)*16),0,-1,shift=4)
+    locations = cv.findNonZero(ring)
+    if locations is None:
+        return
+    xy = locations.reshape(-1,2)
+    vectors = xy-center
+    radii = np.linalg.norm(vectors,axis=1)
+    sectors = (np.arctan2(vectors[:,1],vectors[:,0])*(72/(2*np.pi))).astype(float)
+    indexes = np.floor(sectors).astype(int)%72
+    selected = active[indexes]
+    if not selected.any():
+        return
+    xy, vectors, radii, indexes = xy[selected], vectors[selected], radii[selected], indexes[selected]
+    target = center+vectors*((radii-1.6*strip)/radii)[:,None]
+    batches = np.array_split(target, (len(target)+15999)//16000)
+    sampled = np.vstack([
+        cv.remap(result,chunk[:,0,None].astype(np.float32),chunk[:,1,None].astype(np.float32),
+                 cv.INTER_LINEAR).reshape(-1,4)
+        for chunk in batches
+    ])
+    x,y = xy.T
+    new_gray = cv.cvtColor(sampled[:,None,:],cv.COLOR_BGRA2GRAY)[:,0].astype(np.float32)
+    difference = (gray[y,x].astype(np.float32)-new_gray)*(255/maximum)
+    change = difference*signs[indexes] > 4
+    result[y[change],x[change],:3] = sampled[change,:3]
+
+
+def crop_disc(scan,dpi):
+    height, width = scan.shape[:2]
+    maximum = np.iinfo(scan.dtype).max
+    scale = 1080 / height
+    preview = cv.resize(scan, (round(width * scale), 1080), interpolation=cv.INTER_AREA)
+    preview = np.rint(preview.astype(np.float32) * (255/maximum)).astype(np.uint8)
+    gray = cv.cvtColor(preview, cv.COLOR_BGR2GRAY)
+    circles = cv.HoughCircles(
+        cv.GaussianBlur(gray, (7, 7), 2), cv.HOUGH_GRADIENT,
+        1, 80, param1=65, param2=45, minRadius=round(min(gray.shape) * .19),
+        maxRadius=round(min(gray.shape) * .44),
+    )
+    if circles is None:
+        raise ValueError("Geen duidelijke ronde cd gevonden")
+    cx, cy, radius = circles[0, 0]
+
+    # Sample the transition along each ray. Requiring several purple pixels
+    # in succession keeps isolated colored print from defining the cut.
+    angles = np.arange(1440) * (2 * np.pi / 1440)
+    distances = radius * np.linspace(.90, 1.12, 180)
+    sample_x = (cx + np.cos(angles[:, None]) * distances).astype(np.float32)
+    sample_y = (cy + np.sin(angles[:, None]) * distances).astype(np.float32)
+    colors = cv.remap(preview, sample_x, sample_y, cv.INTER_LINEAR)
+    blue, green, red = np.moveaxis(colors.astype(np.int16), 2, 0)
+    purple = (red - green > 2) & (blue - red > 8)
+    white_background = np.median(np.min(colors[:, -16:], axis=2)) > 235
+    if white_background:
+        paper = np.median(colors[:, -16:], axis=(0, 1))
+        background = np.max(np.abs(colors.astype(np.float32) - paper), axis=2) < 23
+    else:
+        background = purple
+    runs = np.lib.stride_tricks.sliding_window_view(background, 5, axis=1)
+    sustained = runs.all(axis=2)
+    found = sustained.any(axis=1)
+    if found.mean() < .90:
+        raise ValueError("Buitenrand onvoldoende zichtbaar")
+    background_start = np.argmax(sustained, axis=1)
+    if white_background:
+        # Search inward from the exposed backing. Light label artwork can
+        # match the paper color, so the first white sample is not an edge.
+        dark_run = np.lib.stride_tricks.sliding_window_view(~background, 5, axis=1).all(axis=2)
+        last_dark = np.max(np.where(dark_run, np.arange(dark_run.shape[1]), -1), axis=1)
+        valid = (last_dark >= 0) & (last_dark + 15 < len(distances))
+        if valid.mean() < .90:
+            raise ValueError("Overgang naar de witte achtergrond onvoldoende zichtbaar")
+        intensity = colors.astype(np.float32).mean(axis=2)
+        gradient = np.gradient(intensity, axis=1)
+        offsets = np.arange(len(distances))[None, :] - (last_dark + 5)[:,None]
+        near_paper = (offsets >= -9) & (offsets <= 5)
+        edge_samples = np.argmax(np.where(near_paper, gradient, -np.inf), axis=1)
+
+        # The printed surface and its reflective plastic rim leave a second
+        # transition, just inside the physical disc boundary.
+        offsets = distances[None, :] - distances[edge_samples,None]
+        baseline = np.nanmedian(np.where((offsets > -14) & (offsets < -9), intensity, np.nan), axis=1)
+        baseline = np.median(
+            np.lib.stride_tricks.sliding_window_view(np.pad(baseline, 18, mode="wrap"), 37),
+            axis=1,
+        )
+        rim = (np.abs(intensity - baseline[:,None]) > 17) & (offsets > -10) & (offsets < 0)
+        stable = np.lib.stride_tricks.sliding_window_view(rim, 5, axis=1).all(axis=2)
+        has_rim = stable.any(axis=1)
+        edge_samples = np.argmax(stable, axis=1)
+        valid &= has_rim
+    else:
+        # Locate the bright label just inside the unprinted purple rim.
+        offsets = np.arange(len(distances))[None, :] - background_start[:, None]
+        bright = (green > 205) & (offsets <= 0) & (offsets >= -24)
+        edge_samples = np.max(np.where(bright, np.arange(len(distances)), -1), axis=1)
+        valid = found & (edge_samples >= 0)
+        if valid.mean() < .90:
+            raise ValueError("Lichte labelrand onvoldoende zichtbaar")
+    if valid.mean() < .55:
+        raise ValueError("Bedrukte buitenrand onvoldoende zichtbaar")
+    directions = np.column_stack((np.cos(angles),np.sin(angles)))
+    seed = np.array([cx,cy])
+    observed = seed+directions[valid]*distances[edge_samples[valid],None]
+    label = fit_label_circle(observed, seed, radius)
+    if white_background:
+        label = align_to_printed_text(scan, label, observed, scale)
+    label_x, label_y, label_radius = label
+    inset = trim_reflective_ring(scan, label, scale) if white_background else 0
+    outline = (np.array([label_x,label_y])+directions*(label_radius-.15-inset))/scale
+
+    # The physical hole must not share the label center or its fit.
+    hole = fit_center_hole(gray, seed, radius, dpi*scale, directions)
+
+    x, y, w, h = cv.boundingRect(outline.astype(np.float32))
+    padding = 2
+    if min(x, y, width-x-w, height-y-h) < padding:
+        raise ValueError("Cd raakt de rand van de scan")
+    x, y = x-padding, y-padding
+    w, h = w+2*padding, h+2*padding
+    result = cv.cvtColor(scan[y:y+h, x:x+w], cv.COLOR_BGR2BGRA)
+    alpha = np.zeros((h, w), np.uint8)
+    polygon = np.rint((outline - (x, y)) * 16).astype(np.int32)
+    cv.fillPoly(alpha, [polygon], 255, cv.LINE_AA, shift=4)
+    # Remove residual purple color spill from mixed pixels at the outer edge.
+    # Preserve their luminance and leave the center and printed label alone.
+    if white_background:
+        center = np.array([label_x,label_y])/scale-(x,y)
+        clean_thin_rim(result,alpha,center,(label_radius-.15-inset)/scale,dpi)
+    else:
+        edge_distance = cv.distanceTransform(alpha, cv.DIST_L2, 5)
+        colors = result[:, :, :3].astype(np.float32) * (255/maximum)
+        b, g, r = np.moveaxis(colors, 2, 0)
+        fringe = (edge_distance <= 2 / scale) & (alpha > 0) & (r - g > 2) & (b - r > 8)
+        neutral = cv.cvtColor(result, cv.COLOR_BGRA2GRAY)
+        result[fringe, :3] = neutral[fringe, None]
+
+    hole_center = tuple(np.rint((hole[:2]/scale-(x,y))*16).astype(int))
+    cv.circle(alpha, hole_center, round(hole[2]/scale*16), 0, -1, cv.LINE_AA, shift=4)
+    result[:, :, 3] = (alpha.astype(np.uint32)*maximum//255).astype(scan.dtype)
+    contours, _ = cv.findContours((alpha >= 128).astype(np.uint8), cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)
+    edges = [np.rint((contour+(x,y))*scale).astype(np.int32) for contour in contours]
+    cv.polylines(preview, edges, True, (65,220,35), 1, cv.LINE_AA)
+    return result, preview
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uitvoer", required=True, type=Path)
+    parser.add_argument("--dpi", type=float, help="Overschrijf de dpi uit de TIFF")
+    parser.add_argument("scans", nargs="+", type=Path)
+    args = parser.parse_args()
+    if args.dpi is not None and (not np.isfinite(args.dpi) or args.dpi <= 0):
+        parser.error("--dpi moet positief zijn")
+    args.uitvoer.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for path in args.scans:
+        try:
+            scan = cv.imread(str(path), cv.IMREAD_UNCHANGED)
+            if scan is None or scan.ndim != 3 or scan.shape[2] != 3 or scan.dtype not in (np.uint8,np.uint16):
+                raise ValueError("Een RGB-scan van 8 of 16 bits per kanaal is vereist")
+            result, preview = crop_disc(scan,args.dpi if args.dpi is not None else read_dpi(path))
+            output = args.uitvoer / f"{path.stem}-uitsnede.png"
+            if not cv.imwrite(str(output), result):
+                raise ValueError("PNG kon niet worden opgeslagen")
+            if not cv.imwrite(str(args.uitvoer / f"{path.stem}-controle.png"), preview):
+                raise ValueError("Controlebeeld kon niet worden opgeslagen")
+            print(output)
+        except (ValueError, cv.error) as error:
+            failed = True
+            print(f"{path.name}: {error}")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

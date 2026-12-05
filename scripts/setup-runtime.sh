@@ -14,4 +14,8 @@ print 'Sleeve: installing the image components…'
 "$PYTHON_BIN" -m venv "$RUNTIME_DIR"
 "$RUNTIME_DIR/bin/python3" -m pip install --disable-pip-version-check -r requirements.txt
 "$RUNTIME_DIR/bin/python3" -c 'import cv2,numpy,PIL; print("Image components ready:",cv2.__version__,numpy.__version__,PIL.__version__)'
+CD_RUNTIME_DIR="${RUNTIME_DIR:h}/Runtime-CD"
+"$PYTHON_BIN" -m venv "$CD_RUNTIME_DIR"
+"$CD_RUNTIME_DIR/bin/python3" -m pip install --disable-pip-version-check 'opencv-python-headless==5.0.0.93' 'Pillow==10.4.0' 'numpy==2.0.1'
+"$CD_RUNTIME_DIR/bin/python3" -c 'import cv2; print("CD image components ready:",cv2.__version__)'
 print 'Done. You can open Sleeve now.'
