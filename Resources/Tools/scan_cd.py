@@ -10,7 +10,8 @@ Facts, in this order:
 2. front: matches the Discogs sleeve photo; without a photo: of the two sides of one card, the side with a code
 (barcode, ISRC, UPC) is not the front -> front
 3. the other side of the front card (same size) -> insert
-3b. maxi single (front card with flap): the card of about 128 mm with a strip is the inside -> insert
+3b. maxi single (front card with flap): the card of about 128 mm with a strip, or a confirmed insert outline
+when the full glass was measured instead of the card -> insert
 4. back card (about 150 x 118 with spines, or the cross shape of a super jewel, about 155 x 133): the side with the
 barcode of the release, otherwise with most titles of the tracklist -> back; the other side -> inlay
 5. a loose card that is not the other side of the front card, in a jewel case without a back card -> back
@@ -189,6 +190,12 @@ def classify(scans, release):
         inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1] and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
         if len(inside) == 1:
             put(inside[0], 'insert', 'the inside of the maxi-single front card (flap on the front, narrow strip inside)')
+        elif not inside:
+            # When the generic edge finder misses the card, its size is still
+            # that of the glass. Check the insert outline before assigning it.
+            outlines = [s for s in free() if s.short > GLASS_MIN and has_maxi_insert_outline(s.path)]
+            if len(outlines) == 1:
+                put(outlines[0], 'insert', 'the fold and notch outline match a maxi-single insert on the scanner glass')
     # 4. back card
     cards = [s for s in free() if s.shape in ('back_card', 'cross')]
     back = next((s for s in cards if has_barcode(s, release)), None)
@@ -223,6 +230,16 @@ def classify(scans, release):
 
 
 # ---------- measurements on real scans ----------
+
+def has_maxi_insert_outline(path):
+    import cv2, numpy as np
+    import scan_cd_opencv, scan_dpi
+
+    try:
+        return scan_cd_opencv.crop(path, 'insert', 'cd-maxi', scan_dpi.read(path)) is not None
+    except (ValueError, cv2.error, IndexError, np.linalg.LinAlgError):
+        return False
+
 
 def release_facts(url, images=True):
     """Barcodes, packaging, track titles and the Discogs sleeve photo of the release."""
