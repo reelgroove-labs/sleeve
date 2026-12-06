@@ -38,4 +38,21 @@ with patch.object(cv2,'imread',return_value=card), \
     result, kind = scan_cd_opencv.crop('card.tif','insert','cd-cardsleeve',254)
     assert result is card and kind == 'cardsleeve'
     cut.assert_called_once_with(card,254,.5)
+# A failed or dimensionally invalid maxi guess must still allow jewelcase
+# paper, and an ambiguous paper edge must remain on the existing route.
+for part in ('front', 'insert', 'back', 'inlay', 'booklet_01'):
+    with patch.object(cv2,'imread',return_value=card), \
+         patch.object(scan_cd_opencv,'crop_maxi',side_effect=ValueError('not a maxi')), \
+         patch('jewelcase_uitsnijden.crop_paper',return_value=card) as cut:
+        assert scan_cd_opencv.crop('jewel.tif',part,'cd',254)[1] == 'jewelcase paper'
+        cut.assert_called_once_with(card,254,.5)
+with patch.object(cv2,'imread',return_value=card), \
+     patch.object(scan_cd_opencv,'crop_maxi',return_value=(card,'maxi front')), \
+     patch('jewelcase_uitsnijden.crop_paper') as cut:
+    assert scan_cd_opencv.crop('maxi.tif','front','cd',254)[1] == 'maxi front'
+    cut.assert_not_called()
+with patch.object(cv2,'imread',return_value=card), \
+     patch.object(scan_cd_opencv,'crop_maxi',return_value=None), \
+     patch('jewelcase_uitsnijden.crop_paper',side_effect=ValueError('no reliable edge')):
+    assert scan_cd_opencv.crop('promo.tif','front','cd',254) is None
 print('CD crop handoff: native pixels and DPI, vinyl isolation and the cardsleeve insert slot.')

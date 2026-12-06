@@ -2322,7 +2322,9 @@ def main():
     # Fact: the measured size must fit the packaging (the edges can still move inwards after the coarse search). If it
     # does not fit, the choice of packaging or the edge is wrong.
     spec = SF.SHAPES[fmt][fact_part]
-    if spec[0] == 'rect' and img is not None:
+    # The jewelcase cutter has already checked the dimensions of the
+    # measured paper. A slot can also hold the other face of a tray card.
+    if spec[0] == 'rect' and img is not None and opencv_kind != 'jewelcase paper':
         wm, hm = img.shape[1] / dpi * 25.4, img.shape[0] / dpi * 25.4
         (wl, wh), (hl, hh) = spec[1], spec[2]
         fits = lambda W, H: wl - 1 <= W <= wh + 1 and hl - 1 <= H <= hh + 1
