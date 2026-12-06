@@ -2157,6 +2157,19 @@ def main():
             else:
                 crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'),
                                            paper_known=bool(result.get('outer_paper_edge')))   # paper edge measured on the glass (scan_cd_route)
+            if (fmt == 'cd' and result.get('outer_paper_edge') and lid_lab is not None
+                    and np.linalg.norm(lid_lab[1:] - 128) < 8 and F > 1
+                    and not NOTCH_MM and not any((t0, r0, b0, l0))):
+                from scan_cd_paper_edge import recover_print_margin
+                bounds = tuple(int(round(v * F)) for v in (L, T, Rr, B))
+                recovered = recover_print_margin(big_rot, bounds, trimmed, px_mm * F)
+                if recovered is not None:
+                    trimmed, offsets = recovered
+                    l_, t_, r_, b_ = bounds
+                    dt, dr, db, dl = trimmed
+                    crop = big_rot[t_+dt:b_-db, l_+dl:r_-dr]
+                    result['paper_edge_inset_mm'] = 0.5
+                    print('full-resolution paper edge offsets (top, right, bottom, left px):', offsets)
             ac_ = acrop[t0:acrop.shape[0] - b0, l0:acrop.shape[1] - r0]
             MISSING['full'] = ~ac_[trimmed[0]:ac_.shape[0] - trimmed[2], trimmed[3]:ac_.shape[1] - trimmed[1]]   # not scanned, on the cut
             trimmed = tuple(x + y for x, y in zip(trimmed, (t0, r0, b0, l0)))
