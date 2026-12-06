@@ -1326,6 +1326,7 @@ def label_route(a, decision):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument('--packaging', default='')
     p.add_argument('--window-detail', help='complete detail scan of a framed cover opening, at the same dpi')
     p.add_argument('scans', nargs='+'); p.add_argument('--part', required=True)
     p.add_argument('--discogs', default=''); p.add_argument('--out', required=True); p.add_argument('--work', required=True)
@@ -1566,8 +1567,32 @@ def main():
                              + ' exposure of the partial scans kept as scanned (transparent vinyl)').strip()
     if not already:
         step('finding the edges and cutting out')
-    fe = subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), raw, fact_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
-                        + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else []), capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
+    jacket_cut = False
+    if (not already and fmt == 'vinyl' and a.packaging == 'sleeve' and a.part in ('front', 'back')
+            and not a.window_detail and decision.get('crop') not in ('keep', 'square')):
+        try:
+            from scan_vinyl_jacket import crop_jacket
+            jacket, jacket_dpi = crop_jacket(raw, scans_in if len(a.scans) > 1 else a.scans,
+                                            level_raw if levelled else None)
+            if not cv2.imwrite(crop, jacket):
+                raise OSError('Could not write the jacket crop')
+            del jacket
+            with open(crop + '.facts.json', 'w') as stream:
+                json.dump({'verdict': 'GOOD', 'why': [], 'dpi': jacket_dpi}, stream)
+            jacket_cut = True
+            result['crop_backend'] = 'opencv_vinyl_jacket'
+        except Exception as error:
+            for unfinished in (crop, crop + '.facts.json'):
+                try:
+                    os.unlink(unfinished)
+                except OSError:
+                    pass
+            print(f'Vinyl jacket cutter fell back: {error}', file=sys.stderr, flush=True)
+    if jacket_cut:
+        fe = subprocess.CompletedProcess([], 0, '', '')
+    else:
+        fe = subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), raw, fact_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
+                            + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else []), capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
     if levelled and facts_levelled(crop):
         result['applied'] = (result.get('applied', '') + ' tone levelled across the seams').strip()
     try:
@@ -1739,7 +1764,7 @@ def main():
         words = release_words(a.discogs, disc=disc) if a.discogs else []
     except Exception as e:                                 # cutting is done: we do not throw that away because of a faltering connection
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
-    if True:                                               # also without Discogs text: then the text Sleeve reads itself determines the orientation
+    if not (jacket_cut and decision.get('rotate') in (0, *ROTATE)):
         args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
@@ -1815,6 +1840,8 @@ def main():
         if decision['rotate']:
             img = cv2.rotate(img, ROTATE[decision['rotate']])
             check_rotation = decision['rotate']
+        if jacket_cut:
+            result['upright'] = {'rotate_clockwise': check_rotation, 'verdict': 'GOOD', 'read_upright': []}
         result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
@@ -1876,7 +1903,7 @@ def main():
         why.extend(paper_audit['why'])
         if paper_audit.get('applied'):
             result['applied'] = (result.get('applied', '') + ' ' + paper_audit['applied']).strip()
-    if (fmt == 'vinyl' and a.part == 'front' and img is not None
+    if (not jacket_cut and fmt == 'vinyl' and a.part == 'front' and img is not None
             and not already and not facts.get('already_cut') and decision.get('crop') != 'keep'
             and os.environ.get('SLEEVE_COVER_SIDE_SHADOW', '1') == '1'):
         img, side_cut = SF.trim_cover_sides(img, dpi / 25.4)
@@ -1884,7 +1911,7 @@ def main():
         if any(side_cut):
             result['cover_side_trimmed_px'] = list(side_cut)
             result['applied'] = (result.get('applied', '') + ' trimmed measured strips along the cover sides').strip()
-    if (fmt == 'vinyl' and a.part in ('front', 'back') and img is not None and img.ndim == 3
+    if (not jacket_cut and fmt == 'vinyl' and a.part in ('front', 'back') and img is not None and img.ndim == 3
             and not already and not facts.get('already_cut') and decision.get('crop') != 'keep'
             and os.environ.get('SLEEVE_EDGE_LINE', '1') == '1'):
         img, line_cut = SF.trim_dark_edge_lines(img, dpi / 25.4)
