@@ -10,7 +10,8 @@ Facts, in this order:
 2. front: matches the Discogs sleeve photo; without a photo: of the two sides of one card, the side with a code
 (barcode, ISRC, UPC) is not the front -> front
 3. the other side of the front card (same size) -> insert
-3b. maxi single (front card with flap): the card of about 128 mm with a strip is the inside -> insert
+3b. maxi single (front card with flap): the card of about 128 mm with a strip, or a confirmed insert outline
+when the full glass was measured instead of the card -> insert
 4. back card (about 150 x 118 with spines, or the cross shape of a super jewel, about 155 x 133): the side with the
 barcode of the release, otherwise with most titles of the tracklist -> back; the other side -> inlay
 5. a loose card that is not the other side of the front card, in a jewel case without a back card -> back
@@ -32,6 +33,7 @@ SMALL = 100
 SAME_CARD_MM = 8.0
 MAXI_FRONT = ((150, 172), (115, 132))   # maxi single: front card with flap (Together Alone IT: 166 x 128 on the scan)
 MAXI_INSIDE = ((124, 138), (115, 128))  # inside of that card: square + narrow strip (Together Alone IT: 132 x 126)
+MAXI_FLAP_MAX = 40                # the flap of that front card beyond the sleeve photo (Everything, Hail: about 36 mm)
 COVER_MIN = 40                    # matches with the Discogs sleeve photo (as in scan_slots)
 COVER_SIZE = 0.10                 # the sleeve photo covers the size of the card to within 10%
 GLASS_MIN = 175                   # short side (mm) larger than any CD part: a scan of the whole glass plate
@@ -92,7 +94,12 @@ def cover_fits(s):
     if not s.cover_mm or not s.long:
         return True                                   # no size: no counter-evidence
     cl, cs = s.cover_mm
-    return abs(cl - s.long) <= COVER_SIZE * s.long and abs(cs - s.short) <= COVER_SIZE * s.short
+    if abs(cl - s.long) <= COVER_SIZE * s.long and abs(cs - s.short) <= COVER_SIZE * s.short:
+        return True
+    # Fact: a maxi-single front card has a flap beyond the sleeve photo (R U Kiddin' Me: photo 135 of a 159 mm card;
+    # the flap about 36 mm at most, see MAXI_FRONT). The photo covers the full width and the card up to the flap.
+    return (s.on_glass and MAXI_FRONT[0][0] <= s.long <= MAXI_FRONT[0][1] and MAXI_FRONT[1][0] <= s.short <= MAXI_FRONT[1][1]
+            and abs(cs - s.short) <= COVER_SIZE * s.short and 0 <= s.long - cl <= MAXI_FLAP_MAX)
 
 
 def _digits_equal(a, b):
@@ -183,6 +190,12 @@ def classify(scans, release):
         inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1] and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
         if len(inside) == 1:
             put(inside[0], 'insert', 'the inside of the maxi-single front card (flap on the front, narrow strip inside)')
+        elif not inside:
+            # When the generic edge finder misses the card, its size is still
+            # that of the glass. Check the insert outline before assigning it.
+            outlines = [s for s in free() if s.short > GLASS_MIN and has_maxi_insert_outline(s.path)]
+            if len(outlines) == 1:
+                put(outlines[0], 'insert', 'the fold and notch outline match a maxi-single insert on the scanner glass')
     # 4. back card
     cards = [s for s in free() if s.shape in ('back_card', 'cross')]
     back = next((s for s in cards if has_barcode(s, release)), None)
@@ -217,6 +230,16 @@ def classify(scans, release):
 
 
 # ---------- measurements on real scans ----------
+
+def has_maxi_insert_outline(path):
+    import cv2, numpy as np
+    import scan_cd_opencv, scan_dpi
+
+    try:
+        return scan_cd_opencv.crop(path, 'insert', 'cd-maxi', scan_dpi.read(path)) is not None
+    except (ValueError, cv2.error, IndexError, np.linalg.LinAlgError):
+        return False
+
 
 def release_facts(url, images=True):
     """Barcodes, packaging, track titles and the Discogs sleeve photo of the release."""
@@ -264,6 +287,13 @@ def card_box_on_glass(a, ppm, angle=None):
     h, w = a.shape[:2]; b = max(3, int(.02 * min(h, w)))
     ring = np.concatenate([lab[:b].reshape(-1, 3), lab[-b:].reshape(-1, 3), lab[:, :b].reshape(-1, 3), lab[:, -b:].reshape(-1, 3)])
     lid = np.median(ring, 0)
+    # Fact (owner, 5 Dec, R U Kiddin' Me): a card can lie on coloured paper that is smaller than the glass, with lid
+    # around it. Then the paper is the background, not the lid: the card is what lies on the paper, and the lid
+    # outside the paper is not part of it. Without coloured paper (white lid) nothing changes.
+    import scan_cd_sheet
+    paper_bg = scan_cd_sheet.sheet_colour(a)
+    if paper_bg is not None:
+        lid = paper_bg
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32); xn, yn = xx / w - .5, yy / h - .5
     A = np.stack([np.ones_like(xn), xn, yn, xn * xn, yn * yn, xn * yn], -1).reshape(-1, 6)
     sel = (np.linalg.norm(lab - lid, axis=2) < 25).reshape(-1)
@@ -282,6 +312,17 @@ def card_box_on_glass(a, ppm, angle=None):
     obj[:b] = obj[-b:] = 0; obj[:, :b] = obj[:, -b:] = 0
     n, lbl, st, _ = cv2.connectedComponentsWithStats(obj, 8)
     keep = [k for k in range(1, n) if st[k, 4] >= 4 * ppm * ppm]
+    if paper_bg is not None:
+        # on the paper: inside its outline (the paper with the holes the cards make in it filled)
+        paper = (np.linalg.norm(lab - paper_bg, axis=2) < 12).astype(np.uint8)
+        paper = cv2.morphologyEx(paper, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        out_ = np.pad(1 - paper, 1, constant_values=1)
+        cv2.floodFill(out_, None, (0, 0), 2)
+        on_paper = out_[1:-1, 1:-1] != 2
+        keep = [k for k in keep if on_paper[lbl == k].mean() > .5]
+        # the whole card differs from the coloured paper (white paper too), so it is one piece: the largest. Small
+        # pieces are flaws in the paper (R U Kiddin' Me single back: a dent at the paper edge, 4 x 6 mm).
+        keep = [max(keep, key=lambda k: st[k, 4])] if keep else keep
     if not keep:
         return None
     inside = np.isin(lbl, keep)
@@ -299,7 +340,8 @@ def card_box_on_glass(a, ppm, angle=None):
     gb = cv2.GaussianBlur(g, (0, 0), 1.0)
     colp = np.abs(cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3))[y0:y1 + 1].mean(0)
     rowp = np.abs(cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3))[:, x0:x1 + 1].mean(1)
-    reach, inset = int(30 * ppm), -3
+    # on coloured paper the content is the card itself: its own boundary is the edge, so start just inside it
+    reach, inset = int(30 * ppm), (3 if paper_bg is not None else -3)
 
     def edge(prof, start, stop, step, fallback):
         band = [i for i in range(start, stop, step) if b <= i < len(prof) - b]

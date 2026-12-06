@@ -297,7 +297,13 @@ def same_record_size(by_part):
 
 def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
  """One part through the facts route (scan_facts_route.py); returns the result."""
- cmd=[sys.executable,str(tool('scan_facts_route.py',req)),'--part',part,'--out',str(output),'--work',str(work),*files]
+ route=Path(tool('scan_facts_route.py',req))
+ python=sys.executable
+ if route.name=='scan_cd_route.py':
+  # The CD reference crops use OpenCV 5.0. Keep the vinyl runtime pinned separately.
+  cd_python=Path.home()/'Library/Application Support/com.repriselabs.Sleeve/Runtime-CD/bin/python3'
+  if os.access(cd_python,os.X_OK):python=str(cd_python)
+ cmd=[python,str(route),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
  if not req.get('useNames',True):cmd+=['--own-names']
  if req.get('variant'):cmd+=['--variant',req['variant']]

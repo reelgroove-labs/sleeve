@@ -1,6 +1,7 @@
 """Sorting CD scans on facts (scan_cd.classify), with synthetic scans."""
 import sys
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
 import scan_cd as C
 
@@ -27,6 +28,19 @@ assert parts([S('a', 130, 126), S('b', 133, 130, codes={'NLXA91400001'}), S('c',
 # scan), inside the credits with a narrow strip (about 132 mm). No separate back card.
 assert parts([S('f', 166, 128, cover=646), S('b', 132, 126), S('c', 120, 120, disc=120)]) == \
     {'f': 'front', 'b': 'insert', 'c': 'cd'}
+
+# When the edge measurement returns the whole glass, only a confirmed insert outline is accepted.
+front = S('front', 156, 121, cover=390)
+unknown_size = S('panel', 216, 297)
+with patch.object(C, 'has_maxi_insert_outline', return_value=True) as outline:
+    assert parts([front, unknown_size, S('disc', 216, 297, disc=120)])['panel'] == 'insert'
+    outline.assert_called_once_with('panel')
+with patch.object(C, 'has_maxi_insert_outline', return_value=False):
+    assert parts([front, unknown_size])['panel'] == 'unknown'
+with patch.object(C, 'has_maxi_insert_outline', return_value=True):
+    assert parts([front, unknown_size, S('other', 216, 297)])['panel'] == 'unknown'
+with patch.object(C, 'has_maxi_insert_outline', side_effect=AssertionError('no maxi front')):
+    assert parts([S('square-front', 121, 121, cover=400), unknown_size])['panel'] == 'unknown'
 
 # test_superjewel_cross: two cross-shaped back cards, one with the barcode -> back, the other inlay
 rel = {'packaging': 'superjewel', 'barcodes': ['724358117028']}
