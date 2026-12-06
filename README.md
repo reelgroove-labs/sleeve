@@ -5,6 +5,14 @@ joins partial scans and names the files from Discogs.
 
 ![Sleeve](Artwork/Sleeve.png)
 
+## New in 0.5.76
+
+- **CD cutting:** CDs, maxi singles, card sleeves and jewel case print are cut more precisely, 0.5 mm inside the paper edge.
+- **Jewel case print:** front, insert, booklet, back and inlay each cut along their own measured edges.
+- **Coloured paper:** a CD card on a coloured sheet is measured, not the sheet.
+- **Upright:** when Sleeve can't tell which way is up, it asks with four thumbnails.
+- Vinyl gives the same images as before.
+
 ## New in 0.5.74
 
 - **Choose Release:** finds the right release much more often when there is no barcode.

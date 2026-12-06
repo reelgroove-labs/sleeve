@@ -1,3 +1,12 @@
+# 0.5.76 — OpenCV CD cutting
+
+Vinyl gives the same images as before.
+- **OpenCV cutting.** CDs, maxi single fronts and inserts, card sleeves and jewel case print are cut by OpenCV, 0.5 mm inside the measured paper edge.
+- **Jewel case print.** Front, insert, booklet, back and inlay are cut along four edges measured at full resolution. When an edge is unclear, the earlier cut is used.
+- **Upright.** Sleeve still turns every part upright. When it can't tell, it asks with four thumbnails.
+- **Maxi insert.** An insert on the scanner glass is recognized by its fold and notch outline.
+- **Printed edges.** Colour print near a card edge is no longer cut away as shadow.
+
 # 0.5.75 — CD cards on coloured paper
 
 Vinyl, and CD scans on the white lid, give the same images as before. One earlier CD part (Everything promo insert) is levelled 0.02° differently.
