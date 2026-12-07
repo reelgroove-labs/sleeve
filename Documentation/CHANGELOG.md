@@ -1,3 +1,10 @@
+# 0.5.77 — OpenCV cover cutting
+
+Records, labels and CDs give the same images as before.
+- **Record covers.** The front and back of a record cover are cut by OpenCV, 0.5 mm inside the measured cover edge. Joining the partial scans, restoring cover lines and turning upright work as before.
+- **Coloured background.** A white cover on a coloured sheet is cut where the colour ends, not in the middle of the blend.
+- **Fallback.** When an edge can't be measured reliably, the earlier cut is used.
+
 # 0.5.76 — OpenCV CD cutting
 
 Vinyl gives the same images as before.

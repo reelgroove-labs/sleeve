@@ -5,6 +5,13 @@ joins partial scans and names the files from Discogs.
 
 ![Sleeve](Artwork/Sleeve.png)
 
+## New in 0.5.77
+
+- **Record covers:** the front and back of a cover are cut more precisely, 0.5 mm inside the cover edge.
+- **Coloured background:** a white cover on a coloured sheet is cut at the paper, not in the colour.
+- When an edge is unclear, the earlier cut is used.
+- Records and labels give the same images as before.
+
 ## New in 0.5.76
 
 - **CD cutting:** CDs, maxi singles, card sleeves and jewel case print are cut more precisely, 0.5 mm inside the paper edge.
@@ -53,7 +60,7 @@ Older changes are in the [changelog](Documentation/CHANGELOG.md).
 You need a Mac with Apple Silicon and macOS 14 or later. Sleeve is a preview and has been
 tested on one Mac.
 
-1. Download `Sleeve-0.5.76.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
+1. Download `Sleeve-0.5.77.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
    unzip it and move Sleeve to your Applications folder.
 2. Install [Python 3.11](https://www.python.org/downloads/macos/).
 3. Install the image components once: choose **Code › Download ZIP** on this page, unzip it,
