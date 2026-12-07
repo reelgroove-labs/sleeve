@@ -233,16 +233,19 @@ def part_time_limit(files):
  except Exception:pass
  return 900+1.5*mpx
 
-def release_format(req,parts):
- """Fact: all parts of one release have the same format (one CD slot = a CD), and the packaging (Discogs or your
- choice) determines the sizes for a CD."""
- fmt=req.get('format') if req.get('format') in ('cd','vinyl') else ('cd' if any(part.startswith('cd') for part in parts) else '')
+def release_packaging(req):
  pk=req.get('packaging') or ''
  if pk in ('','auto') and req.get('discogs'):
   try:
-   if is_cd(req):import scan_cd;pk=scan_cd.release_packaging(release_url(req['discogs']))   # CD: own packaging facts
+   if is_cd(req):import scan_cd;pk=scan_cd.release_packaging(release_url(req['discogs']))
    else:import scan_release as RI;pk=RI.info(release_url(req['discogs'])).get('packaging','')
   except Exception as e:emit('log',message=f'Packaging not read from Discogs: {e}')
+ return pk
+
+def release_format(req,parts):
+ """Determine the format and the size family for CD parts."""
+ fmt=req.get('format') if req.get('format') in ('cd','vinyl') else ('cd' if any(part.startswith('cd') for part in parts) else '')
+ pk=release_packaging(req)
  if pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
  return fmt
 
@@ -310,6 +313,10 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
  if str(req.get('year') or '').strip().isdigit():cmd+=['--year',str(req['year']).strip()]
  if fmt:cmd+=['--format',fmt]
+ packaging=''
+ if route.name=='scan_facts_route.py' and fmt in ('','vinyl') and part in ('front','back'):
+  packaging=release_packaging(req)
+  if packaging:cmd+=['--packaging',packaging]
  if release_dpi:cmd+=['--release-dpi',str(release_dpi)]
  if target:cmd+=['--target',str(target)]
  if occurrence>1 and not target:cmd+=['--occurrence',str(occurrence)]
@@ -355,6 +362,7 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  for line in (err or '').splitlines()[-5:]:emit('log',message=line)
  try:result=json.loads(out.strip().splitlines()[-1])
  except (ValueError,IndexError):return {'part':part,'scans':files,'verdict':'FAILED','why':[(err or 'no result').strip().splitlines()[-1] if (err or '').strip() else 'no result']}
+ if packaging and isinstance(result,dict):result['packaging']=packaging
  # Sleeve 0.5.52: a stitched or marked file (EXIF Software: PTGui, Microsoft ICE, ...) is not a scan; a part that
  # contains one is never simply GOOD (For Bitter Or Worse 2009 side A: watermark 'www.ptgui.com' got GOOD).
  sys.path.insert(0,str(TOOLS));import scan_dpi
@@ -629,6 +637,9 @@ def facts_decide(req,work):
  # Fact: a decision only changes what you choose. The part is made again with the same format, packaging and
  # resolution as the first time.
  fmt,release_dpi=run_facts(output) or (release_format(req,[part]),0.0)
+ if fmt=='vinyl' and part in ('front','back') and old:
+  packaging=(side_result_for(output,old) or {}).get('packaging')
+  if packaging:req=dict(req,packaging=packaging)
  if fmt.startswith('cd'):req=dict(req,format='cd')         # one part on its own does not show that the release is a CD
  grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label from the side
  result=facts_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)

@@ -1,6 +1,6 @@
 {
-  "test_build_date": "2026-12-06",
-  "type": "release 0.5.76",
+  "test_build_date": "2026-12-07",
+  "type": "release 0.5.77",
   "source_sha256": {
     "studio_bridge.py": "9554b067991d2bceb313e045368ec34b3586d1a3ca5237652f69db3e425bda21",
     "Tools/scan_blend.py": "bef2426ba93ef2034753a4b8d4422855398edc182c600c779ec09fc2ee6a5832",
