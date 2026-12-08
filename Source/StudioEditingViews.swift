@@ -105,3 +105,155 @@ struct StudioRetryView:View {
         }.padding(24).frame(minWidth:800,minHeight:590).tint(studioAccent)
     }
 }
+
+struct StudioDustSpotView:View {
+    @ObservedObject var model:StudioModel
+    let target:MediaItem
+    @State private var image:NSImage?
+    @State private var preview:NSImage?
+    @State private var signature:String?
+    @State private var width=0.0
+    @State private var height=0.0
+    @State private var zoom=0.35
+    @State private var radius=3
+    @State private var strokes:[StudioDustStroke]=[]
+    @State private var activeStroke:StudioDustStroke?
+    @State private var showPreview=false
+    @State private var processing=false
+    @State private var issue:String?
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text("Mark CD Dust Spots").font(.title2)
+                Spacer()
+                Button("Cancel"){model.panel = .review}.keyboardShortcut(.cancelAction)
+            }
+            Text("Click a speck or drag along a fiber. Zoom in near letters and use the smallest brush that covers the spot.").font(.caption)
+            HStack {
+                Text("Zoom")
+                Slider(value:$zoom,in:0.20...4).frame(width:135).accessibilityLabel("Zoom")
+                Text("\(Int(zoom*100))%").monospacedDigit()
+                Button("1:1"){zoom=1}
+                Spacer()
+                Stepper("Brush radius \(radius) px",value:$radius,in:1...12)
+                Button("Undo Stroke"){strokes.removeLast();invalidatePreview()}.disabled(strokes.isEmpty || processing)
+            }.disabled(image==nil)
+            ScrollView([.horizontal,.vertical]) {
+                if let displayed=showPreview ? preview : image {
+                    let w=width*zoom
+                    let h=height*zoom
+                    ZStack {
+                        Image(nsImage:displayed).resizable().interpolation(.none).frame(width:w,height:h)
+                        if !showPreview {
+                            Canvas { context,size in
+                                for stroke in strokes + (activeStroke.map{[$0]} ?? []) {
+                                    var path=Path()
+                                    for (index,point) in stroke.points.enumerated() {
+                                        let position=CGPoint(x:point[0]*size.width,y:point[1]*size.height)
+                                        if index==0 {path.move(to:position);path.addLine(to:position)}
+                                        else {path.addLine(to:position)}
+                                    }
+                                    context.stroke(path,with:.color(.orange.opacity(0.7)),
+                                                   style:StrokeStyle(lineWidth:Double(stroke.radius)*2*zoom,lineCap:.round,lineJoin:.round))
+                                    if let point=stroke.points.first,stroke.points.count==1 {
+                                        let r=Double(stroke.radius)*zoom
+                                        context.fill(Path(ellipseIn:CGRect(x:point[0]*size.width-r,y:point[1]*size.height-r,width:2*r,height:2*r)),with:.color(.orange.opacity(0.7)))
+                                    }
+                                }
+                            }.allowsHitTesting(false)
+                        }
+                    }.frame(width:w,height:h).background(Color.gray.opacity(0.2)).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance:0).onChanged{value in
+                            guard !showPreview,!processing,strokes.count<256 else{return}
+                            let point=[min(1,max(0,value.location.x/w)),min(1,max(0,value.location.y/h))]
+                            if activeStroke==nil {
+                                invalidatePreview()
+                                activeStroke=StudioDustStroke(radius:radius,points:[point])
+                            } else if let last=activeStroke?.points.last,
+                                      hypot((point[0]-last[0])*width,(point[1]-last[1])*height)>=1,
+                                      (activeStroke?.points.count ?? 0)<1024 {
+                                activeStroke?.points.append(point)
+                            }
+                        }.onEnded{_ in
+                            if let stroke=activeStroke{strokes.append(stroke)}
+                            activeStroke=nil
+                        })
+                }
+            }.defaultScrollAnchor(.center).background(Color.black.opacity(0.08)).frame(minHeight:440)
+            if let issue {Text(issue).font(.caption).foregroundStyle(.orange)}
+            HStack {
+                Text("\(strokes.count) marks").font(.caption)
+                if processing {ProgressView().controlSize(.small)}
+                Spacer()
+                if preview != nil {Toggle("Show cleaned preview",isOn:$showPreview).toggleStyle(.switch)}
+                Button("Preview"){makePreview()}.disabled(strokes.isEmpty || processing)
+                Button("Save Cleaned CD"){
+                    if let signature {model.saveCDDustSpots(target,signature:signature,strokes:strokes)}
+                }.buttonStyle(.borderedProminent).disabled(preview==nil || processing)
+            }
+        }.padding(24).frame(minWidth:900,minHeight:650).tint(studioAccent)
+        .task {
+            signature=fileFingerprint(target.url)
+            guard let source=CGImageSourceCreateWithURL(target.url as CFURL,nil),
+                  let native=CGImageSourceCreateImageAtIndex(source,0,nil) else {
+                issue="The processed CD could not be opened."
+                return
+            }
+            width=Double(native.width)
+            height=Double(native.height)
+            image=NSImage(cgImage:native,size:NSSize(width:width,height:height))
+        }
+    }
+
+    private func invalidatePreview() {
+        preview=nil
+        showPreview=false
+        issue=nil
+    }
+
+    private func makePreview() {
+        guard signature==fileFingerprint(target.url),let resources=Bundle.main.resourceURL,
+              let data=try? JSONEncoder().encode(strokes),
+              let marks=try? JSONSerialization.jsonObject(with:data) else {
+            issue="The CD image changed. Close this window and open it again."
+            return
+        }
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("Sleeve-CD-spots-"+UUID().uuidString)
+        let result=directory.appendingPathComponent("preview.png")
+        let request=directory.appendingPathComponent("request.json")
+        let script=resources.appendingPathComponent("Tools/scan_cd_dust.py")
+        let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
+        do {
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+            try JSONSerialization.data(withJSONObject:["source":target.url.path,"preview":result.path,"strokes":marks]).write(to:request)
+        } catch {
+            try? FileManager.default.removeItem(at:directory)
+            issue=error.localizedDescription
+            return
+        }
+        processing=true
+        Task {
+            let response=await Task.detached {()->(Data?,String?) in
+                defer {try? FileManager.default.removeItem(at:directory)}
+                let worker=Process()
+                let errors=Pipe()
+                worker.standardError=errors
+                worker.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3")
+                worker.arguments=[script.path,request.path]
+                do {
+                    try worker.run()
+                    let errorData=errors.fileHandleForReading.readDataToEndOfFile()
+                    worker.waitUntilExit()
+                    if worker.terminationStatus==0 {return (try Data(contentsOf:result),nil)}
+                    let message=String(data:errorData,encoding:.utf8)?.split(separator:"\n").last.map(String.init)
+                    return (nil,message ?? "The preview could not be made.")
+                } catch {return(nil,error.localizedDescription)}
+            }.value
+            processing=false
+            if let data=response.0,let cleaned=NSImage(data:data){preview=cleaned;showPreview=true;issue=nil}
+            else {issue=response.1 ?? "The preview could not be opened."}
+        }
+    }
+}

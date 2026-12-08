@@ -124,6 +124,7 @@ struct StudioView: View {
             case .queue:StudioQueueView(model:model)
             case .review:StudioReviewView(model:model)
             case .crop:if let item=model.cropTarget{StudioCircleView(model:model,target:item)}
+            case .cdSpots:if let item=model.cropTarget{StudioDustSpotView(model:model,target:item)}
             case .retry:if let item=model.retryTarget{StudioRetryView(model:model,target:item)}
             case .arrange:StudioArrangeView(model:model)
             case .release:ReleaseConfirmSheet(model:model)

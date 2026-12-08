@@ -96,7 +96,107 @@ def protect_print(image, dpi):
     return tuple(ink_reaches_edge(edge) for edge in (gray,gray.T[::-1],gray[::-1],gray.T))
 
 
+def fit_card_edge(band, ppm):
+    """Distinguish a continuous cast shadow from the face of the card."""
+    from jewelcase_uitsnijden import fit_edge
+
+    line, samples = fit_edge(band, ppm)
+    half_block = max(2, round(1.3 * ppm))
+    before = max(2, round(.35 * ppm))
+    after = max(before + 4, round(1.65 * ppm))
+    recovery = []
+    for x, y in samples:
+        column, edge = round(x), round(y)
+        if edge < before or edge + after >= len(band):
+            continue
+        band_slice = band[edge-before:edge+after+1, column-half_block:column+half_block]
+        profile = np.median(band_slice, axis=(1, 2)).astype(np.float32)
+        profile = cv.GaussianBlur(profile[:, None], (1, 5), .85).ravel()
+        peak = int(np.argmax(np.gradient(profile)[before+2:])) + before + 2
+        floor = profile[before:peak].min()
+        if (profile[:max(2, before//2)].mean() - floor >= 22
+                and np.median(profile[peak:]) - floor >= 38
+                and np.gradient(profile)[peak] >= 5):
+            recovery.append((x, y + peak - before))
+
+    minimum = max(8, .75 * len(samples))
+    if len(recovery) < minimum:
+        return line, samples
+    points = np.asarray(recovery)
+    offsets = points[:, 1] - np.polyval(line, points[:, 0])
+    keep = np.abs(offsets - np.median(offsets)) <= .22 * ppm
+    points = points[keep]
+    if len(points) < minimum or np.ptp(points[:, 0]) < .55 * band.shape[1]:
+        return line, samples
+    return np.polyfit(points[:, 0], points[:, 1], 1), points
+
+
+def residual_shadow_inset(image, dpi):
+    """Measure a narrow, sustained shadow that remains inside the card crop."""
+    ppm = dpi / 25.4
+    depth = max(10, round(1.1 * ppm))
+    block = max(16, round(3 * ppm))
+    tone = cv.cvtColor(image, cv.COLOR_BGR2GRAY).astype(np.float32)
+    tone *= 255 / np.iinfo(image.dtype).max
+    insets = []
+    for side in range(4):
+        edge = np.rot90(tone, side)
+        measurements = []
+        for x in range(block, edge.shape[1] - 2*block, block):
+            profile = np.median(edge[:depth, x:x+block], axis=1)
+            plateau = np.median(profile[round(.65*depth):round(.96*depth)])
+            monotone = np.mean(np.diff(profile[:max(4, round(.5*depth))]) >= -2) > .70
+            if plateau >= 115 and plateau - profile[0] >= 45 and monotone:
+                clean = np.flatnonzero(profile >= plateau-15)
+                if len(clean):
+                    measurements.append(int(clean[0]))
+        if len(measurements) < max(8, round(.22 * edge.shape[1] / block)):
+            insets.append(0)
+            continue
+        low, high = np.percentile(measurements, (10, 90))
+        inset = round(float(np.quantile(measurements, .80)))
+        insets.append(inset if high-low <= .25*ppm and 0 < inset <= .60*ppm else 0)
+    return tuple(insets)
+
+
 def crop_card(scan, dpi, margin):
+    """Measure the paper at full resolution and apply the inset once."""
+    from jewelcase_uitsnijden import paper_geometry
+
+    try:
+        matrix, (width, height), _ = paper_geometry(scan, dpi, margin, edge_fit=fit_card_edge)
+        if min(width, height) / max(width, height) < .95:
+            raise ValueError("De gemeten papierranden vormen geen vierkant hoesje")
+    except ValueError:
+        return crop_card_from_outline(scan, dpi, margin)
+
+    side = min(width, height)
+    # Equalize the axes in the warp without cutting an additional strip.
+    square_scale = np.diag(((side - 1) / (width - 1), (side - 1) / (height - 1), 1.))
+    matrix = square_scale @ matrix
+    cut = cv.warpPerspective(scan, matrix, (side, side), flags=cv.INTER_CUBIC)
+    top, right, bottom, left = residual_shadow_inset(cut, dpi) if margin else (0, 0, 0, 0)
+    if any((top, right, bottom, left)):
+        end = side - 1
+        tight = np.float32([[left, top], [end-right, top],
+                            [end-right, end-bottom], [left, end-bottom]])
+        square = np.float32([[0, 0], [end, 0], [end, end], [0, end]])
+        matrix = cv.getPerspectiveTransform(tight, square) @ matrix
+        cut = cv.warpPerspective(scan, matrix, (side, side), flags=cv.INTER_CUBIC)
+    source_height, source_width = scan.shape[:2]
+    scale = min(1, 1600 / max(source_height, source_width))
+    check = cv.resize(scan, (round(source_width * scale), round(source_height * scale)),
+                      interpolation=cv.INTER_AREA)
+    maximum = np.iinfo(scan.dtype).max
+    check = np.rint(check.astype(np.float32) * (255 / maximum)).astype(np.uint8)
+    box = np.float32([[[0, 0], [side - 1, 0], [side - 1, side - 1], [0, side - 1]]])
+    corners = cv.perspectiveTransform(box, np.linalg.inv(matrix))[0]
+    corners *= (check.shape[1] / source_width, check.shape[0] / source_height)
+    cv.polylines(check, [np.rint(corners).astype(np.int32)], True, (65, 220, 35), 2, cv.LINE_AA)
+    return cut, check, (top, right, bottom, left), (False, False, False, False)
+
+
+def crop_card_from_outline(scan, dpi, margin):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max
     scale = min(1, 1600/max(height,width))

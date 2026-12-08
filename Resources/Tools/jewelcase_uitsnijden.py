@@ -112,7 +112,7 @@ def fit_edge(band, ppm):
     return np.polyfit(x[keep], y[keep], 1), samples[keep]
 
 
-def paper_geometry(scan, dpi, margin):
+def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge):
     ppm = dpi / 25.4
     coarse = coarse_corners(scan)
     w, h, box = rectangle(coarse)
@@ -128,7 +128,7 @@ def paper_geometry(scan, dpi, margin):
              preview[p:p+h, -(2*p+1):][:, ::-1].transpose(1, 0, 2),
              preview[-(2*p+1):, p:p+w][::-1],
              preview[p:p+h, :2*p+1].transpose(1, 0, 2))
-    results = [fit_edge(band, ppm) for band in bands]
+    results = [edge_fit(band, ppm) for band in bands]
     projected = []
     for side, ((slope, intercept), samples) in enumerate(results):
         span = w if side % 2 == 0 else h

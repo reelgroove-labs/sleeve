@@ -351,6 +351,66 @@ def ocr_lines(view):
     return lines
 
 
+def dark_disc_text_turn(image):
+    """Read two parallel label lines on a temporary shadow-stretched view."""
+    if image.ndim != 3 or image.shape[2] != 4 or ocr_unavailable():
+        return None
+    size = 1050
+    thumb = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(thumb[:, :, :3], cv2.COLOR_BGR2GRAY)
+    opaque = thumb[:, :, 3] >= 240
+    if not np.any(opaque) or np.median(gray[opaque]) > 35:
+        return None
+    view = np.clip((gray.astype(np.int16) - 9) * 17, 0, 255).astype(np.uint8)
+    view[~opaque] = 0
+
+    def delta(a, b):
+        return (a - b + 180) % 360 - 180
+
+    votes = []
+    for quarter in (0, 90, 180, 270):
+        trial = cv2.rotate(view, ROTATE[quarter]) if quarter else view
+        rows = []
+        for line in ocr_lines(cv2.cvtColor(trial, cv2.COLOR_GRAY2BGR)):
+            left, top, right, bottom = line['box']
+            center = np.array([(left + right) / 2, (top + bottom) / 2])
+            text = line['text']
+            if (np.linalg.norm(center - size / 2) <= .43 * size
+                    and line['width'] >= max(.09 * size, 1.8 * line['height'])
+                    and sum(ch.isalpha() for ch in text) >= 4):
+                rows.append((line, center))
+        for title, center in rows:
+            text = title['text']
+            if len(re.findall(r"[^\W\d_]+", text)) < 2 or sum(ch.isalpha() for ch in text) < 8:
+                continue
+            angle = title['direction']
+            theta = math.radians(angle)
+            normal = np.array([math.sin(theta), math.cos(theta)])
+            for other, second in rows:
+                gap = abs((second - center) @ normal)
+                if (other is title or norm(other['text']) == norm(text)
+                        or abs(delta(angle, other['direction'])) > 4
+                        or np.linalg.norm(second - center) > .40 * size
+                        or gap < .6 * max(title['height'], other['height'])):
+                    continue
+                votes.append((quarter, (angle + quarter) % 360, text, other['text']))
+    if not votes:
+        return None
+    matches = [
+        (first, second) for i, first in enumerate(votes) for second in votes[i + 1:]
+        if first[0] != second[0] and abs(delta(first[1], second[1])) <= 4
+        and difflib.SequenceMatcher(None, norm(first[2]), norm(second[2])).ratio() >= .82
+    ]
+    if not matches:
+        return None
+    origin = matches[0][0][1]
+    if any(abs(delta(vote[1], origin)) > 5 for pair in matches for vote in pair):
+        return None
+    support = {vote for pair in matches for vote in pair}
+    angle = (origin + float(np.median([delta(vote[1], origin) for vote in support]))) % 360
+    return round(angle, 2), sorted({vote[2] for vote in support})
+
+
 def line_angle(view, box, around):
     """Angle of one text line: turn a wide piece around the line in steps of 0.1 degree and then take exactly the line
     from it (so no empty corners fall in the measurement); straight is where the tops and bottoms of the letters

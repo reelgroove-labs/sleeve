@@ -242,6 +242,47 @@ def clean_thin_rim(result, alpha, center, radius, dpi):
     result[y[change],x[change],:3] = sampled[change,:3]
 
 
+def trim_dark_outer_line(image, dpi):
+    """Inset a circular mask when a dark line survives in nearly opaque pixels."""
+    if image.ndim != 3 or image.shape[2] != 4:
+        return 0
+    maximum = np.iinfo(image.dtype).max
+    alpha = image[:, :, 3]
+    contours, _ = cv.findContours((alpha >= maximum / 2).astype(np.uint8),
+                                  cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+    if not contours:
+        return 0
+    x, y = max(contours, key=cv.contourArea)[:, 0].astype(float).T
+    if len(x) < 3:
+        return 0
+    cx, cy, c = np.linalg.lstsq(np.column_stack((2*x, 2*y, np.ones(len(x)))), x*x+y*y, rcond=None)[0]
+    radius = np.sqrt(c+cx*cx+cy*cy)
+    ppm = dpi / 25.4
+    if not 54*ppm <= radius <= 62*ppm or np.std(np.hypot(x-cx, y-cy)) > .08*ppm:
+        return 0
+    angles = np.arange(3600)*np.pi/1800
+    depths = np.arange(max(12, round(.70*ppm)))
+    r = radius-depths[:, None]
+    sampled = cv.remap(image, (cx+r*np.cos(angles)).astype(np.float32),
+                       (cy-r*np.sin(angles)).astype(np.float32), cv.INTER_LINEAR)
+    values = np.median(sampled.reshape(len(depths), 72, 50, 4), axis=2) * (255/maximum)
+    tone = np.median(values[:, :, :3], axis=2)
+    inner = np.median(tone[round(.30*ppm):round(.55*ppm)], axis=0)
+    limit = max(1, round(.085*ppm))
+    near = min(len(depths), limit+2)
+    dark = (values[:near, :, 3] > 235) & (inner >= 170) & (inner-tone[:near] > 10)
+    continuing = np.logical_and.reduce([np.roll(dark, i, axis=1) for i in range(5)])
+    depths_with_line = np.flatnonzero(continuing.any(axis=1))
+    if not len(depths_with_line) or depths_with_line[-1] >= limit:
+        return 0
+    trim = int(depths_with_line[-1])+1
+    yy, xx = np.ogrid[:alpha.shape[0], :alpha.shape[1]]
+    distance = np.hypot(xx-cx, yy-cy)
+    coverage = np.rint(np.clip(radius-trim+.5-distance, 0, 1)*maximum).astype(alpha.dtype)
+    np.minimum(alpha, coverage, out=alpha)
+    return trim
+
+
 def crop_disc(scan,dpi):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max

@@ -243,6 +243,26 @@ def extend_backing_to_fold(preview, fold):
     return repaired
 
 
+def trim_fold_fringe(image, dpi):
+    """Remove a thin dark trace left along the straight fold edge."""
+    maximum = np.iinfo(image.dtype).max
+    ppm = dpi / 25.4
+    reach = max(2, round(.13 * ppm))
+    guard = max(2, round(.85 * ppm))
+    edge = image[guard:-guard, :3 * reach, :3]
+    if len(edge) < 70 or edge.shape[1] < 3 * reach:
+        return image
+    gray = cv.cvtColor(edge, cv.COLOR_BGR2GRAY).astype(np.float32) * (255 / maximum)
+    profiles = np.stack([np.median(block, axis=0) for block in np.array_split(gray, 35)])
+    paper = np.median(profiles[:, reach:3 * reach-1], axis=1)
+    dark = profiles[:, :reach] <= paper[:, None] - 8
+    confirmed = (paper >= 225) & dark[:, 0]
+    if confirmed.sum() < 24 or min(chunk.sum() for chunk in np.array_split(confirmed, 3)) < 6:
+        return image
+    depths = np.max(np.where(dark[confirmed], np.arange(1, reach+1), 0), axis=1)
+    return image[:, round(float(np.quantile(depths, .95))):]
+
+
 def crop_insert(scan, dpi, margin):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max
@@ -279,6 +299,8 @@ def crop_insert(scan, dpi, margin):
     cut = inset_edges(cut, pixels)
     if white_backing:
         cut = refine_white_notches(cut, dpi)
+    if margin:
+        cut = trim_fold_fringe(cut, dpi)
 
     marked = outline_preview.copy()
     cv.polylines(marked, [outline], True, (65,220,35), 2, cv.LINE_AA)

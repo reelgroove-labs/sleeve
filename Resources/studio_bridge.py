@@ -961,6 +961,47 @@ def manual_crop(req,rows,work):
  emit('complete',message='New round crop saved. Compare the previous and new version; also check the text along the edge.')
 
 
+def clean_cd_dust(req, rows):
+ """Make a new copy of an already processed CD, retaining its original geometry."""
+ import scan_cd_dust
+ if len(rows)!=1 or rows[0].get('part') not in ('cd','cd1','cd2') or rows[0].get('reference'):
+  raise ValueError('Choose one processed CD.')
+ row=rows[0]
+ current=Path(row['path'])
+ marked=req.get('action')=='cdSpot'
+ original=current if marked else Path(req.get('dustSource') or row['path'])
+ strength=req.get('cdDust','off')
+ if strength!='off' and strength not in scan_cd_dust.PRESETS:
+  raise ValueError('Choose a dust cleanup strength.')
+ if original.suffix.lower()!='.png' or current.suffix.lower()!='.png' or not original.is_file():
+  raise ValueError('The original processed CD PNG is required.')
+ image=cv2.imread(str(original),cv2.IMREAD_UNCHANGED)
+ if image is None or image.ndim!=3 or image.shape[2]!=4 or not numpy.any(image[:,:,3]==0):
+  raise ValueError('Choose an already cropped CD PNG with transparency.')
+ import scan_dpi
+ dpi=scan_dpi.read(original) or 600
+ if marked:
+  before=req.get('sourceSignature')
+  if not before or before!=fingerprint(current):
+   raise ValueError('The CD image changed. Close the preview and open it again.')
+  fixed,count=scan_cd_dust.remove_marked(image,req.get('dustStrokes'))
+ else:
+  fixed,count=scan_cd_dust.remove_dust(image,dpi,strength)
+ output=job_folder(req,'CD dust cleanup');emit('destination',path=str(output))
+ final=output/current.name
+ if not count:shutil.copy2(original,final)
+ else:scan_cd_dust.write_png(final,fixed,original)
+ label=(f'CD spot cleanup: {len(req["dustStrokes"])} marks' if marked else
+        'Original CD restored' if strength=='off' else f'CD dust cleanup ({strength}): {count} regions')
+ f={'path':str(final),'source':row.get('source') or str(original),
+    'dustSource':req.get('dustSource') if marked else str(original),
+    'part':row['part'],'verdict':'GOOD','why':[],'choices':[],'scans':req.get('scans') or [],'applied':label}
+ (output/'Studio-processing.json').write_text(json.dumps({'action':req['action'],'inputs':rows,'outputs':[f],
+                                                          'dustStrength':strength,('markedPixels' if marked else 'regions'):count},indent=2))
+ emit('outputs',files=[f])
+ emit('complete',message=label,path=str(output))
+
+
 def main():
  global CHECKING_AFTER_PROCESS
  req=json.loads(Path(sys.argv[1]).read_text());work=Path(sys.argv[1]).parent
@@ -1018,10 +1059,11 @@ def main():
   use=cd_readable([str(Path(r['path']).expanduser().resolve()) for r in req.get('inputs',[])])
   req=dict(req,inputs=[dict(r,path=use[str(Path(r['path']).expanduser().resolve())]) for r in req.get('inputs',[])])
  rows=inputs(req)
- CHECKING_AFTER_PROCESS=action in ('scan','colour','namesApply','manualCrop')
+ CHECKING_AFTER_PROCESS=action in ('scan','colour','namesApply','manualCrop','cdDust','cdSpot')
  if action=='scan':scan(req,rows,work)
  elif action=='colour':colour(req,rows,work)
  elif action=='manualCrop':manual_crop(req,rows,work)
+ elif action in ('cdDust','cdSpot'):clean_cd_dust(req,rows)
  elif action=='namesPreview':names_preview(req,rows)
  elif action=='namesApply':names_apply(req,rows)
  elif action=='audit':
