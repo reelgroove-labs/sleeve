@@ -1554,14 +1554,17 @@ def disc_text_tilt(rows, min_width=.12, min_agree=3):
     return 0.0 if abs(t) < .3 else t
 
 
-def text_rows(img, corners=False):
+def text_rows(img, corners=False, *, optional=False):
     """Text lines with their angle (degrees, y up) and width (part of the image), through sleeve_ocr --boxes. With
     corners also the corner points (part of the image, y up)."""
     with tempfile.TemporaryDirectory() as tmp:
         p_ = os.path.join(tmp, 'disc.png'); cv2.imwrite(p_, img)
         try:
-            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), p_, '--boxes'], capture_output=True, text=True, timeout=60).stdout
+            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), p_, '--boxes'],
+                                 capture_output=True, text=True, timeout=8 if optional else 60).stdout
         except subprocess.TimeoutExpired:
+            if optional:
+                return []
             import scan_upright as R_
             out = R_.read_after_preparing(p_) or ''
         except OSError:
@@ -1725,16 +1728,24 @@ def check_other_pressing_angle(candidate, dpi, words):
     return tilt, False
 
 
-def confirmed_disc_baseline_tilt(img):
+def confirmed_disc_baseline_tilt(img, fine=False, contrast=False):
     """Check the baseline of straight OCR lines on the rendered label."""
     h, w = img.shape[:2]
     maximum = np.iinfo(img.dtype).max
     flat = np.rint(img[:, :, :3].astype(np.float32) * (255/maximum)).astype(np.uint8)
-    flat[img[:, :, 3] < .94*maximum] = 255
     gray = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)
+    if contrast:
+        lightness = cv2.cvtColor(flat, cv2.COLOR_BGR2LAB)[:, :, 0]
+        gray = cv2.createCLAHE(4, (16, 16)).apply(lightness)
+        flat = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    opaque = img[:, :, 3] >= .94*maximum
+    flat[~opaque] = 255
+    gray[~opaque] = 255
     slopes = []
-    for text, angle, width, pts in text_rows(flat, corners=True):
-        if len(re.sub(r'[^A-Za-z0-9]', '', text)) < 6 or not .08 <= width <= .44 or abs(angle) > 4:
+    fine_rows = []
+    min_width, max_width = (.075, .86) if fine else (.08, .44)
+    for text, angle, width, pts in text_rows(flat, corners=True, optional=fine):
+        if len(re.sub(r'[^A-Za-z0-9]', '', text)) < 6 or not min_width <= width <= max_width or abs(angle) > 4:
             continue
         xs, ys = zip(*[(x*w, (1-y)*h) for x, y in pts])
         x0, x1 = max(0, int(min(xs))-2), min(w, int(max(xs))+2)
@@ -1743,7 +1754,7 @@ def confirmed_disc_baseline_tilt(img):
         if not .008*h <= line.shape[0] <= .05*h or line.shape[1] < 3*line.shape[0]:
             continue
         low, high = np.percentile(line, (12, 72))
-        if high-low < 65:
+        if high-low < (32 if contrast else 65):
             continue
         ink = (line < (low+high)*.5).astype(np.uint8)
         _, _, boxes, _ = cv2.connectedComponentsWithStats(ink)
@@ -1756,8 +1767,28 @@ def confirmed_disc_baseline_tilt(img):
             continue
         vx, vy, px, py = cv2.fitLine(points, cv2.DIST_HUBER, 0, .01, .01).ravel()
         error = np.abs(points[:, 1] - (py + vy/vx*(points[:, 0]-px)))
-        if np.median(error) <= 1.5:
-            slopes.append(-math.degrees(math.atan2(vy, vx)))
+        slope = -math.degrees(math.atan2(vy, vx))
+        if fine:
+            center_x, center_y = (x0 + x1) / (2*w), (y0 + y1) / (2*h)
+            if np.median(error) <= .8 and math.hypot(center_x - .5, center_y - .5) <= .42:
+                fine_rows.append((center_y, slope, width))
+        elif np.median(error) <= 1.5:
+            slopes.append(slope)
+    if fine:
+        # A small adjustment needs agreement across distinct rows of print.
+        rows = []
+        for y, slope, width in sorted(fine_rows):
+            if not rows or y - rows[-1][0] >= .012:
+                rows.append((y, slope, width))
+        if contrast:
+            return contrast_baseline_consensus(rows)
+        if len(rows) < 3 or rows[-1][0] - rows[0][0] < .05:
+            return 0.
+        angles = np.array([slope for _, slope, _ in rows])
+        center = np.median(angles)
+        if .22 <= abs(center) <= .7 and np.all(np.abs(angles - center) <= .13):
+            return round(float(center), 2)
+        return 0.
     if len(slopes) < 2:
         return 0.
     middle = np.median(slopes)
@@ -1765,6 +1796,176 @@ def confirmed_disc_baseline_tilt(img):
     if len(agree) < max(2, .60*len(slopes)) or not .35 <= abs(middle) <= 2.5:
         return 0.
     return round(float(np.median(agree)), 2)
+
+
+def contrast_baseline_consensus(rows):
+    """Use a wide title confirmed elsewhere, or a majority of smaller print rows."""
+    if len(rows) < 3:
+        return 0.
+    heights, slopes, widths = np.array(rows).T
+    dominant = int(np.argmax(widths))
+    slope = float(slopes[dominant])
+    other = np.abs(heights - heights[dominant]) > .12
+    agreed = other & (np.abs(slopes - slope) <= .075)
+    if widths[dominant] >= .24 and .18 <= abs(slope) <= .7 and np.any(agreed):
+        return round(float(np.median(np.r_[slope, slopes[agreed]])), 2)
+    center = float(np.median(slopes))
+    agree = np.abs(slopes - center) <= .17
+    if len(rows) >= 5 and agree.sum() >= .75*len(rows) and np.ptp(heights[agree]) > .14:
+        if .11 <= abs(center) <= .55:
+            return round(center, 2)
+    return 0.
+
+
+def parallel_print_frames_tilt(image):
+    """Measure two separated rectangular print frames with agreeing edges."""
+    size = 1600
+    maximum = np.iinfo(image.dtype).max
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    gray = np.rint(gray.astype(np.float32) * (255/maximum)).astype(np.uint8)
+    preview = cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA)
+    alpha = cv2.resize(image[:, :, 3], (size, size), interpolation=cv2.INTER_AREA)
+    opaque = alpha >= .94*maximum
+    dark_label = np.any(opaque) and np.median(preview[opaque]) <= 35
+    gray = cv2.createCLAHE(5, (16, 16)).apply(gray)
+    gray = cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA)
+    lines = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0]
+    if lines is None:
+        return 0.
+    segments = lines.reshape(-1, 2, 2) / size
+    delta = segments[:, 1] - segments[:, 0]
+    centers = segments.mean(axis=1)
+    length = np.linalg.norm(delta, axis=1)
+    angle = (np.degrees(np.arctan2(delta[:, 1], delta[:, 0])) + 90) % 180 - 90
+    inner = np.linalg.norm(centers - .5, axis=1) < .44
+    horizontal = np.flatnonzero(inner & (np.abs(angle) < .85) & (length >= .067))
+    vertical = inner & (np.abs(angle) > 89) & (length >= .011)
+    ys = np.sort(segments[vertical, :, 1], axis=1)
+    vx = centers[vertical, 0]
+    frames = []
+    for pos, i in enumerate(horizontal):
+        left_right = np.sort(segments[i, :, 0])
+        for j in horizontal[pos + 1:]:
+            top_bottom = np.sort(centers[[i, j], 1])
+            gap = np.ptp(top_bottom)
+            ends = np.sort(segments[j, :, 0])
+            if (not .012 <= gap <= .085 or np.max(np.abs(left_right - ends)) > .019
+                    or abs(angle[i] - angle[j]) > .13):
+                continue
+            sides = (np.max(np.abs(ys - top_bottom), axis=1) < .02) & (np.ptp(ys, axis=1) >= .65*gap)
+            if all(np.any(sides & (np.abs(vx - x) < .015)) for x in (left_right + ends)/2):
+                frames.append((float(top_bottom.mean()), float(np.mean(angle[[i, j]]))))
+    if len(frames) >= 2:
+        positions, angles = np.array(frames).T
+        middle = np.median(angles)
+        if np.ptp(positions) >= .045 and .25 <= abs(middle) <= .7 and np.ptp(angles) <= .16:
+            return round(-float(middle), 2)
+    if dark_label:
+        return shadow_print_edges_tilt(centers, length, angle, horizontal, inner)
+    return 0.
+
+
+def shadow_print_edges_tilt(centers, length, angle, long_edges, inner):
+    """Confirm long parallel edges against printing in a separate area."""
+    candidates = []
+    for pos, i in enumerate(long_edges):
+        for j in long_edges[pos + 1:]:
+            base = centers[[i, j]].mean(axis=0)
+            dx, dy = np.abs(centers[i] - centers[j])
+            tilt = float(np.mean(angle[[i, j]]))
+            if dx > .025 or not .012 <= dy <= .060 or abs(angle[i] - angle[j]) > .12:
+                continue
+            other = (inner & (length >= .024) & (np.abs(centers[:, 1] - base[1]) >= .12)
+                     & (np.abs(angle - tilt) <= .18))
+            if np.count_nonzero(other) < 3 or np.ptp(centers[other, 1]) < .060:
+                continue
+            candidates.append((tilt + float(np.median(angle[other]))) / 2)
+    if not candidates or np.ptp(candidates) > .16:
+        return 0.
+    tilt = float(np.median(candidates))
+    return round(-tilt, 2) if .15 <= abs(tilt) <= .7 else 0.
+
+
+def chromatic_frame_edges(channel):
+    """Find shallow print edges in overlapping native-resolution tiles."""
+    h, w = channel.shape
+    scale = np.array([w, h])
+    detector = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD)
+    contrast = cv2.createCLAHE(5, (8, 8))
+    edges = []
+    for y in np.arange(.06, .89, .053):
+        for x in np.arange(.06, .89, .053):
+            if math.hypot(x + .1 - .5, y + .1 - .5) > .49:
+                continue
+            x0, y0 = int(x*w), int(y*h)
+            tile = channel[y0:int((y + .13)*h), x0:int((x + .12)*w)]
+            lines = detector.detect(contrast.apply(cv2.GaussianBlur(tile, (7, 7), 0)))[0]
+            if lines is None:
+                continue
+            for points in (lines.reshape(-1, 2, 2) + [x0, y0]) / scale:
+                delta = points[1] - points[0]
+                dx = abs(delta[0])
+                if dx < .026:
+                    continue
+                tilt = math.degrees(math.atan(delta[1]/delta[0]))
+                cx, cy = points.mean(axis=0)
+                if abs(tilt) > .9 or math.hypot(cx - .5, cy - .5) > .44:
+                    continue
+                if any(abs(u-cx) < .006 and abs(v-cy) < .0009 and abs(s-dx) < .012
+                       for u, v, s, _ in edges):
+                    continue
+                edges.append((cx, cy, dx, tilt))
+    return edges
+
+
+def metallic_frame_tilt(image):
+    """Confirm shallow, parallel colour edges on the corresponding lightness edges."""
+    scale = 255 / np.iinfo(image.dtype).max
+    colors = np.rint(image[:, :, :3].astype(np.float32) * scale).astype(np.uint8)
+    lab = cv2.cvtColor(colors, cv2.COLOR_BGR2LAB)
+    light, chroma = (chromatic_frame_edges(lab[:, :, channel]) for channel in (0, 1))
+    candidates = []
+    for i, (x, y, width, tilt) in enumerate(chroma):
+        for xx, yy, wide, other in chroma[i + 1:]:
+            middle = (tilt + other) / 2
+            if (abs(x - xx) > .009 or abs(width - wide) > .018
+                    or not .011 < abs(y - yy) < .05 or abs(tilt - other) > .16):
+                continue
+            supporting = [[edge for edge in light if abs(edge[0] - x) < .035
+                           and abs(edge[1] - row) < .002 and edge[2] > .035
+                           and abs(edge[3] - middle) < .32] for row in (y, yy)]
+            if all(supporting):
+                candidates.append((middle, max(supporting[0] + supporting[1], key=lambda edge: edge[2])))
+    if not candidates or np.ptp([tilt for tilt, _ in candidates]) > .18:
+        return 0.
+    center, strongest = max(candidates, key=lambda candidate: candidate[1][2])
+    tilt = precise_frame_edge(lab[:, :, 0], strongest)
+    if tilt is not None and abs(tilt - center) <= .25:
+        center = tilt
+    return round(-center, 2) if .12 <= abs(center) <= .55 else 0.
+
+
+def precise_frame_edge(channel, edge):
+    """Fit the lightness gradient at fractional pixel positions along an edge."""
+    x, y, length, tilt = edge
+    h, w = channel.shape
+    columns = np.arange(round((x - .44*length)*w), round((x + .44*length)*w))
+    if columns.size < 30:
+        return None
+    predicted = np.rint(y*h + (columns - x*w)*math.tan(math.radians(tilt))).astype(int)
+    gradient = np.abs(cv2.Sobel(cv2.GaussianBlur(channel, (7, 7), 0), cv2.CV_32F, 0, 1))
+    offsets = np.arange(-3, 4)[:, None]
+    peaks = predicted + np.argmax(gradient[predicted + offsets, columns], axis=0) - 3
+    a, b, c = gradient[peaks - 1, columns], gradient[peaks, columns], gradient[peaks + 1, columns]
+    good = (b > a) & (b > c)
+    if np.count_nonzero(good) < .70*columns.size:
+        return None
+    subpixel = peaks[good] + .5*(a[good] - c[good]) / (a[good] - 2*b[good] + c[good])
+    points = np.column_stack((columns[good], subpixel)).astype(np.float32)
+    vx, vy, px, py = cv2.fitLine(points, cv2.DIST_HUBER, 0, .01, .01).ravel()
+    if np.median(np.abs(subpixel - (py + vy/vx*(points[:, 0] - px)))) > .25:
+        return None
+    return math.degrees(math.atan2(vy, vx))
 
 
 def enhanced_text_rows(img):
@@ -2777,16 +2978,28 @@ def main():
     if not opencv_kind and disc and isinstance(facts, dict) and img is not None:
         img = finish_legacy_disc_crop(img, facts, dpi, fmt.startswith('cd'))
     if legacy_photo_rotation is not None and not result['upright'].get('text_tilt_deg'):
+        original, turn = legacy_photo_rotation
+
+        def render_legacy_disc(angle):
+            hh, ww = original.shape[:2]
+            matrix = cv2.getRotationMatrix2D((ww / 2, hh / 2), -angle, 1.0)
+            rotated = cv2.warpAffine(original, matrix, (ww, hh), flags=cv2.INTER_CUBIC,
+                                     borderValue=(0, 0, 0, 0))
+            return finish_legacy_disc_crop(rotated, facts, dpi, True)
+
         residual = dark_photo_baseline_tilt(img)
         if residual:
-            original, turn = legacy_photo_rotation
-            hh, ww = original.shape[:2]
-            matrix = cv2.getRotationMatrix2D((ww / 2, hh / 2), -(turn + residual), 1.0)
-            img = cv2.warpAffine(original, matrix, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
-            img = finish_legacy_disc_crop(img, facts, dpi, True)
+            img = render_legacy_disc(turn + residual)
+            result['applied'] += f'; confirmed parallel print edges ({residual:+.2f}°)'
+        if result['upright'].get('verdict') == 'GOOD' and not why:
+            fine = parallel_print_frames_tilt(img)
+            if fine:
+                residual = round(residual + fine, 2)
+                img = render_legacy_disc(turn + residual)
+                result['applied'] += f'; fine alignment of straight print ({fine:+.2f}°)'
+        if residual:
             check_rotation = turn + residual
             result['upright']['text_tilt_deg'] = residual
-            result['applied'] += f'; confirmed parallel print edges ({residual:+.2f}°)'
     if recovered_legacy_turn is not None:
         from scan_cd_opencv import rotate_disc
         img = rotate_disc(img, recovered_legacy_turn)
@@ -2908,6 +3121,23 @@ def main():
             elif conflict:
                 upright['verdict'] = 'DOUBT'
                 why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
+        if not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
+            residual = (confirmed_disc_baseline_tilt(img, fine=True) or parallel_print_frames_tilt(img)
+                        or confirmed_disc_baseline_tilt(img, fine=True, contrast=True))
+            if not residual and 'artist and title printed in an arc' in result.get('applied', ''):
+                residual = metallic_frame_tilt(img)
+            if residual:
+                upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
+                total = ((upright.get('rotate_clockwise') or 0) + upright['text_tilt_deg']) % 360
+                if img is base and trimmed:
+                    # At zero degrees the edge trim modified the original in place.
+                    base = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+                if total in (0, *ROTATE):
+                    img = cv2.rotate(base, ROTATE[total]) if total else base
+                else:
+                    img = scan_cd_opencv.rotate_disc(base, total)
+                trimmed = trim_dark_outer_line(img, dpi)
+                result['applied'] += f'; fine alignment of straight print ({residual:+.2f}°)'
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
     if why and decision.get('crop') == 'keep':

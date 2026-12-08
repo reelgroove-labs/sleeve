@@ -1,15 +1,15 @@
 """Manual circle corrections preserve pixels/metadata and never overwrite their source."""
 from pathlib import Path
-import json,subprocess,sys,hashlib
+import json,os,shutil,subprocess,sys,hashlib
 import numpy as np
 from PIL import Image,ImageCms,ImageOps
 root=Path(__file__).resolve().parents[1];work=Path(sys.argv[1]).resolve();work.mkdir(parents=True,exist_ok=True)
 bridge=root/'Resources/studio_bridge.py';checks={}
 def signature(p):
  s=p.stat();return f'{s.st_size}:{s.st_mtime_ns//10**9}:{s.st_mtime_ns%10**9}'
-def job(req,name,ok=True):
+def job(req,name,ok=True,env=None):
  out=work/name;out.mkdir();req['output']=str(out);f=out/'request.json';f.write_text(json.dumps(req))
- p=subprocess.run([sys.executable,str(bridge),str(f)],capture_output=True,text=True,timeout=120)
+ p=subprocess.run([sys.executable,str(bridge),str(f)],capture_output=True,text=True,timeout=120,env=env)
  (out/'events.jsonl').write_text(p.stdout+p.stderr)
  assert (p.returncode==0)==ok,(p.stdout,p.stderr)
  events=[json.loads(line) for line in p.stdout.splitlines() if line.startswith('{')]
@@ -33,9 +33,19 @@ rotated=np.array(ImageOps.exif_transpose(Image.open(jpg)).convert('RGBA'))
 r=dict(req,inputs=[{'path':str(jpg),'part':'cd'}],sourceSignature=signature(jpg),cropDiameter=.5)
 events=job(r,'exif');p=Path(next(e['files'][0]['path'] for e in events if e['event']=='outputs'));actual=np.array(Image.open(p));H,W=rotated.shape[:2];d=round(.5*min(W,H));left=round(.5*W-d/2);top=round(.5*H-d/2)
 assert np.array_equal(actual[:,:,:3],rotated[top:top+d,left:left+d,:3]);checks['exif_orientation_matches_preview']=True
-# Exercise the real scan engine with an explicitly selected single part.
-sample=root/'Resources/Samples/Sample_sidea.png'
-events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'rerunPart':'sideb','useNames':False,'useColour':False},'retry')
+# Exercise the real retry with a selected part and a previously chosen orientation.
+# Recognition speed is unrelated to whether the retry keeps that part.
+sys.path.insert(0,str(root/'Resources/Tools'))
+from scan_facts_route import save_decision
+from scan_upright import DEAD_FLAG
+fixture=work/'fixture';fixture.mkdir()
+sample=fixture/'Sample_sidea.png'
+shutil.copy2(root/'Resources/Samples/Sample_sidea.png',sample)
+save_decision(str(fixture),[str(sample)],'sideb',{'rotate':0})
+ocr_state=fixture/'tmp';ocr_state.mkdir()
+(ocr_state/Path(DEAD_FLAG).name).touch()
+events=job({'action':'scan','inputs':[{'path':str(sample),'part':'sideb'}],'rerunPart':'sideb','useNames':False,'useColour':False},
+           'retry',env=dict(os.environ,TMPDIR=str(ocr_state)))
 outputs=[f for e in events if e['event']=='outputs' for f in e['files']];paths={f['path'] for f in outputs}
 assert len(paths)==1 and all(f.get('part')=='sideb' for f in outputs)
 checks['real_single_part_retry_keeps_explicit_side']=True
