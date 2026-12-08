@@ -9,6 +9,7 @@ import numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OCR = os.path.join(HERE, 'sleeve_ocr')
+TESSERACT_CD = os.environ.get('SLEEVE_CD_TESSERACT') == '1'
 READABLE_MIN = 40     # without known text: at least this many letters of real text in the best orientation (as for a sleeve)
 CLEAR = 2.0          # the best orientation must give at least this many times more text than the second best
 MATCH = 0.85         # how equal a piece of text must be to a known word
@@ -31,6 +32,8 @@ DEAD_FLAG = os.path.join(tempfile.gettempdir(), 'sleeve-ocr-unavailable')
 
 def ocr_unavailable():
     """Did the macOS text recognition not respond at all in the last 10 minutes (fast mode neither)?"""
+    if TESSERACT_CD:
+        return False
     try:
         return time.time() - os.path.getmtime(DEAD_FLAG) < 600
     except OSError:
@@ -46,7 +49,7 @@ def run_ocr(args, timeout):
     try:
         return subprocess.run([OCR] + args, capture_output=True, text=True, timeout=timeout).stdout
     except subprocess.TimeoutExpired:
-        if '--boxes' not in args:                          # fast reading hung: there is no text recognition
+        if not TESSERACT_CD and '--boxes' not in args:                          # fast reading hung: there is no text recognition
             try:
                 open(DEAD_FLAG, 'w').close()
             except OSError:
@@ -267,6 +270,8 @@ FAST_READS = 0       # Sleeve 0.5.60: how many times this process read text in f
 
 def accurate_is_slow():
     """Did accurate reading hang in the last 10 minutes? (shared between all parts)"""
+    if TESSERACT_CD:
+        return False
     try:
         return time.time() - os.path.getmtime(SLOW_FLAG) < 600
     except OSError:
@@ -312,29 +317,32 @@ def ocr_lines(view):
     """Lines that were read, with their box in pixels (x0, y0, x1, y1), through sleeve_ocr --boxes."""
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, view)
-        out = ''
-        slow = accurate_is_slow()
-        for attempt in range(3):                           # Vision sometimes (often the first time) returns nothing: again
-            # Accurate reading runs on the Neural Engine: normally 0.5 s, but longer if macOS must prepare its model
-            # again. So try briefly, then wait for that once (read_after_preparing); if it really hangs, read in fast
-            # mode (CPU) for 10 minutes.
-            mode = '--fast-boxes' if (slow or attempt >= 1) else '--boxes'
-            t0 = time.time()
-            # SLEEVE_OCR_ACCURATE_WAIT: a second attempt may wait longer (cold start TA black sticker: 98 s, then 0.4
-            # s)
-            out = run_ocr([p, mode], float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) if mode == '--boxes' else 15)
-            if mode == '--boxes' and not out.strip() and time.time() - t0 >= float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) - .5:
-                # with SLEEVE_OCR_ACCURATE_WAIT this already was the long wait
-                more = None if 'SLEEVE_OCR_ACCURATE_WAIT' in os.environ else read_after_preparing(p)
-                if more is None:
-                    mark_accurate_slow(); slow = True
-                out = more or ''
-            if out.strip() or ocr_unavailable():
-                if out.strip() and mode == '--fast-boxes':
-                    global FAST_READS
-                    FAST_READS += 1                        # Sleeve 0.5.60: read in fast mode only (message in the result)
-                break
-            time.sleep(0.3 * (attempt + 1))
+        if TESSERACT_CD:
+            out = run_ocr([p, '--boxes'], 15)
+        else:
+            out = ''
+            slow = accurate_is_slow()
+            for attempt in range(3):                           # Vision sometimes (often the first time) returns nothing: again
+                # Accurate reading runs on the Neural Engine: normally 0.5 s, but longer if macOS must prepare its model
+                # again. So try briefly, then wait for that once (read_after_preparing); if it really hangs, read in fast
+                # mode (CPU) for 10 minutes.
+                mode = '--fast-boxes' if (slow or attempt >= 1) else '--boxes'
+                t0 = time.time()
+                # SLEEVE_OCR_ACCURATE_WAIT: a second attempt may wait longer (cold start TA black sticker: 98 s, then 0.4
+                # s)
+                out = run_ocr([p, mode], float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) if mode == '--boxes' else 15)
+                if mode == '--boxes' and not out.strip() and time.time() - t0 >= float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) - .5:
+                    # with SLEEVE_OCR_ACCURATE_WAIT this already was the long wait
+                    more = None if 'SLEEVE_OCR_ACCURATE_WAIT' in os.environ else read_after_preparing(p)
+                    if more is None:
+                        mark_accurate_slow(); slow = True
+                    out = more or ''
+                if out.strip() or ocr_unavailable():
+                    if out.strip() and mode == '--fast-boxes':
+                        global FAST_READS
+                        FAST_READS += 1                        # Sleeve 0.5.60: read in fast mode only (message in the result)
+                    break
+                time.sleep(0.3 * (attempt + 1))
     h, w = view.shape[:2]; lines = []
     for row in out.splitlines():
         try:

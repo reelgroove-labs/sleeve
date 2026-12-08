@@ -1,0 +1,11 @@
+#!/bin/zsh
+set -eu
+tools_dir=${0:A:h}
+runtime="$HOME/Library/Application Support/com.repriselabs.Sleeve"
+if [[ "${SLEEVE_CD_TESSERACT:-}" == 1 && "${2:-}" != --faces && "${2:-}" != --identify ]]; then
+    python="$runtime/Runtime-CD/bin/python3"
+    [[ -x "$python" ]] || python="$runtime/Runtime/bin/python3"
+    [[ -x "$python" ]] || python=/usr/bin/python3
+    exec "$python" "$tools_dir/cd_ocr/recognize.py" "$@"
+fi
+exec "$tools_dir/sleeve_ocr_vision" "$@"

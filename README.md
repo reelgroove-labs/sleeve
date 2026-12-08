@@ -5,6 +5,12 @@ joins partial scans and names the files from Discogs.
 
 ![Sleeve](Artwork/Sleeve.png)
 
+## New in 0.5.78
+
+- **CD crops:** cleaner disc edges, maxi single folds and card sleeve edges.
+- **CD orientation:** refine the angle on dark labels using parallel lines in the print. The optional Tesseract reader also checks uncertain CD angles against the print or ring text.
+- **Final Check:** choose a dust cleanup strength or mark individual specks and fibers.
+
 ## New in 0.5.77
 
 - **Record covers:** the front and back of a cover are cut more precisely, 0.5 mm inside the cover edge.
@@ -60,13 +66,17 @@ Older changes are in the [changelog](Documentation/CHANGELOG.md).
 You need a Mac with Apple Silicon and macOS 14 or later. Sleeve is a preview and has been
 tested on one Mac.
 
-1. Download `Sleeve-0.5.77.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
+1. Download `Sleeve-0.5.78.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
    unzip it and move Sleeve to your Applications folder.
 2. Install [Python 3.11](https://www.python.org/downloads/macos/).
 3. Install the image components once: choose **Code › Download ZIP** on this page, unzip it,
    open Terminal in that folder and run `zsh scripts/setup-runtime.sh`.
 4. Open Sleeve. The app is not notarized by Apple, so macOS may block it the first time.
    Allow it in System Settings › Privacy & Security.
+
+### Optional CD text recognition
+
+Install Node.js with npm, then open **Install CD Text Recognition.command** in the extracted download. Sleeve uses the installed Tesseract engine for CD discs. The macOS reader is used if the optional component is absent.
 
 ## How it works
 

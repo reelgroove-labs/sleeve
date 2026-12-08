@@ -298,6 +298,15 @@ def same_record_size(by_part):
   big['size_mm']=[new_mm,new_mm];out.append(big)
  return out
 
+CD_DISC_PARTS={'cd','cd1','cd2'}
+
+def cd_tesseract_available():
+ runtime=Path(os.environ.get('SLEEVE_CD_OCR_DIR') or Path.home()/'Library/Application Support/com.repriselabs.Sleeve/OCR-CD')
+ return ((TOOLS/'sleeve_ocr_vision').is_file() and os.access(runtime/'node',os.X_OK)
+         and (runtime/'vision-compatible.cjs').is_file()
+         and (runtime/'node_modules/tesseract.js/package.json').is_file()
+         and (runtime/'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz').is_file())
+
 def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
  """One part through the facts route (scan_facts_route.py); returns the result."""
  route=Path(tool('scan_facts_route.py',req))
@@ -330,6 +339,10 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  if STOPPED.is_set():return {'part':part,'scans':files,'verdict':'FAILED','why':['stopped by you']}
  work.mkdir(parents=True,exist_ok=True)
  env=dict(os.environ)
+ if route.name=='scan_cd_route.py' and part in CD_DISC_PARTS and cd_tesseract_available():
+  env['SLEEVE_CD_TESSERACT']='1'
+ else:
+  env.pop('SLEEVE_CD_TESSERACT',None)
  if req.get('labelExpandMM') == 1 and fmt=='vinyl' and part.startswith('side'):
   env['SLEEVE_LABEL_EXPAND_MM']='1'
  else:
@@ -416,7 +429,8 @@ def facts_scan(req,rows,layout,work):
  for group in layout:
   if group.get('part') not in PARTS:raise ValueError('Give every slot its part (Front, Back, Side A …) before processing.')
   jobs.append((group['part'],[by_name[name] for name in group['files']]))
- warm_up_text_recognition(work)
+ if not (all(part in CD_DISC_PARTS for part,_ in jobs) and cd_tesseract_available()):
+  warm_up_text_recognition(work)
  # Fact (Discogs): which record sides the release has (tracklist A1, B1 …). If a side is missing in your slots, report
  # it; guess nothing.
  missing=[]
