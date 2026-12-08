@@ -1,3 +1,8 @@
+# 0.5.80 — Embossed sticker orientation
+
+- Orient dark embossed stickers automatically with the optional Tesseract reader.
+- Include the optional reader installer in the macOS download.
+
 # 0.5.79 — CD alignment
 
 - Refine CD alignment using straight text and printed frames.

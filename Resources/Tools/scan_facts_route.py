@@ -472,6 +472,61 @@ def dark_sticker_upright(crop, words_path, work):
     return got if got.get('verdict') in ('GOOD', 'READABLE') else None
 
 
+def embossed_sticker_orientation(image, work):
+    """Read dark relief on a temporary contrast image, with the optional text reader."""
+    runtime = Path(os.environ.get('SLEEVE_CD_OCR_DIR') or
+                   Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/OCR-CD')
+    if not os.access(runtime / 'node', os.X_OK) or not (runtime / 'vision-compatible.cjs').is_file():
+        return None
+    h, w = image.shape[:2]
+    if max(h, w) < 400 or max(h, w) < 1.5 * min(h, w):
+        return None
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    opaque = image[:, :, 3] >= 240 if image.shape[2] == 4 else np.ones(gray.shape, bool)
+    if not np.any(opaque) or np.median(gray[opaque]) > 50:
+        return None
+    # Keep both the light and shadow of raised letters; the original pixels are only rotated.
+    landscape_turn = 90 if h > w else 0
+    if landscape_turn:
+        gray = cv2.rotate(gray, ROTATE[landscape_turn])
+        opaque = cv2.rotate(opaque.astype(np.uint8), ROTATE[landscape_turn]).astype(bool)
+    scale = 1890 / gray.shape[1]
+    if scale != 1:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR if scale > 1 else cv2.INTER_AREA)
+        opaque = cv2.resize(opaque.astype(np.uint8), (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    gray = gray.copy()
+    gray[~opaque] = round(float(np.median(gray[opaque])))
+    smooth = cv2.GaussianBlur(gray, (0, 0), 1.1)
+    relief = np.abs(smooth.astype(np.float32) - cv2.GaussianBlur(smooth, (0, 0), 8))
+    relief = cv2.morphologyEx(relief, cv2.MORPH_CLOSE, np.ones((3, 4), np.uint8))
+    preview = (255 - np.clip(17 * relief, 0, 255)).astype(np.uint8)
+    preview[~opaque] = 255
+    path = str(Path(work) / 'sticker_relief.png')
+    if not cv2.imwrite(path, preview):
+        return None
+    reader = os.path.join(HERE, 'cd_ocr', 'recognize.py')
+    try:
+        read = subprocess.run([PY, reader, path], capture_output=True, text=True, timeout=16, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    choices = {0: {}, 180: {}}
+    for line in read.stdout.splitlines():
+        try:
+            quarter, confidence, text = line.split('\t', 2)
+            quarter, confidence = int(quarter), float(confidence)
+        except ValueError:
+            continue
+        words = re.findall(r'[^\W\d_]{4,}', text.casefold())
+        if quarter in choices and confidence >= .70 and len(words) >= 2:
+            choices[quarter][' '.join(words)] = text
+    candidates = [(angle, list(lines.values())) for angle, lines in choices.items()
+                  if len(lines) >= 2 and max(map(lambda text: len(text.split()), lines)) >= 3]
+    if len(candidates) == 1:
+        angle, lines = candidates[0]
+        return (angle + landscape_turn) % 360, lines
+    return None
+
+
 def sticker_route(a, decision):
     """Sticker (own scan, the sticker on its plastic sleeve): cut out by facts (scan_sticker.py: frame and edge, or
     circle), straighten on the text (artist and title of the release, or other clearly readable text; a round
@@ -511,10 +566,19 @@ def sticker_route(a, decision):
     except Exception as e:
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
     circle = st.get('shape') == 'circle'
+    embossed = None
+    if 'rotate' not in decision and decision.get('crop') != 'keep' and st.get('shape') == 'rectangle':
+        embossed = embossed_sticker_orientation(img, a.work)
     if decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
         if decision['rotate']:
             img = cv2.rotate(img, ROTATE[decision['rotate']])
         result['applied'] = f'rotated {decision["rotate"]}'
+    elif embossed:
+        angle, lines = embossed
+        if angle:
+            img = cv2.rotate(img, ROTATE[angle])
+        result['upright'] = {'rotate_clockwise': angle, 'verdict': 'GOOD', 'read_upright': lines}
+        result['applied'] = 'upright from text read in the embossed print'
     else:
         step('reading text to set it upright (macOS text recognition)')
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))

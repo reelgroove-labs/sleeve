@@ -5,6 +5,10 @@ joins partial scans and names the files from Discogs.
 
 ![Sleeve](Artwork/Sleeve.png)
 
+## New in 0.5.80
+
+- Automatically orient dark embossed stickers when the optional Tesseract reader finds clear text.
+
 ## New in 0.5.79
 
 - Refine CD alignment using straight text and printed frames.
@@ -71,7 +75,7 @@ Older changes are in the [changelog](Documentation/CHANGELOG.md).
 You need a Mac with Apple Silicon and macOS 14 or later. Sleeve is a preview and has been
 tested on one Mac.
 
-1. Download `Sleeve-0.5.79.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
+1. Download `Sleeve-0.5.80.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
    unzip it and move Sleeve to your Applications folder.
 2. Install [Python 3.11](https://www.python.org/downloads/macos/).
 3. Install the image components once: choose **Code › Download ZIP** on this page, unzip it,
@@ -81,7 +85,7 @@ tested on one Mac.
 
 ### Optional CD text recognition
 
-Install Node.js with npm, then open **Install CD Text Recognition.command** in the extracted download. Sleeve uses the installed Tesseract engine for CD discs. The macOS reader is used if the optional component is absent.
+Install Node.js with npm, then open **Install CD Text Recognition.command** in the extracted download. Sleeve uses the installed Tesseract engine for CD discs and to read dark embossed stickers. The macOS reader is used if the optional component is absent.
 
 ## How it works
 
