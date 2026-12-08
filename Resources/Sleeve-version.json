@@ -1,6 +1,6 @@
 {
   "test_build_date": "2026-12-08",
-  "type": "release 0.5.78",
+  "type": "release 0.5.79",
   "source_sha256": {
     "studio_bridge.py": "53b146d04658b6ba14dc6636a8a34782cd7b766f99dcfc11d5104f52728fdf7e",
     "Tools/scan_blend.py": "bef2426ba93ef2034753a4b8d4422855398edc182c600c779ec09fc2ee6a5832",
@@ -49,7 +49,7 @@
     "Tools/scan_icc.py": "f36ea5ec5d2b80433fc04f858b61466efca83f7e0496d1c5cf59d67fcb3100a8",
     "Tools/maxi_single_insert.py": "f505206bb41a0de70c35c805b4c015238d67f343a528af0858c8be30545f49f5",
     "Tools/scan_cd_dust.py": "a77ff097cd9030b02308c9c66870e72e7466789ca6b907de3cba77495db688f8",
-    "Tools/scan_cd_route.py": "b6d3812b9d2e7333354345075534d3793816b4c72551eb1e7ef63faa45540b8c",
+    "Tools/scan_cd_route.py": "203657acc22e494ced1e8f7e79f84a0c8b4086086cdfa5f4c026a6668905ac4a",
     "Tools/scan_cd_opencv.py": "93b566e5779d5740368b1b6894d90e75be5ad8d0ae60c27cb7ee8a37f78999df",
     "Tools/hoesje_uitsnijden.py": "f7abc8e03f5c78681ae7121eb2121a829b1bb951d6950ebf809af9313d2e79e3",
     "Tools/scan_vinyl_jacket.py": "1c8d073194700a1d2e6cc78e1bbcbb0cd970da72fd037b9a6ce10c4492536d28",

@@ -1,3 +1,8 @@
+# 0.5.79 — CD alignment
+
+- Refine CD alignment using straight text and printed frames.
+- Recover flat reference edges on dark and metallic CD labels.
+
 # 0.5.78 — CD finishing
 
 - **CD crops:** cleaner disc edges, maxi single folds and card sleeve edges.
