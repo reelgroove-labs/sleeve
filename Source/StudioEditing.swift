@@ -2,6 +2,11 @@ import SwiftUI
 import AppKit
 import ImageIO
 
+struct StudioDustStroke:Codable {
+    let radius:Int
+    var points:[[Double]]
+}
+
 struct StudioScanRecipe:Codable {
     var inputs:[MediaItem]
     var discogs:String
@@ -54,6 +59,27 @@ extension StudioModel {
         launch(action:"manualCrop",rowsOverride:[MediaItem(url:source,part:part)],extra:["sourceSignature":signature,"cropX":x,"cropY":y,"cropDiameter":diameter,"cropPart":part])
         if !busy && editingSession != nil {finishEditing(success:false);lastEditingWasRetry=false}
     }
+    func openCDDustSpots(_ item:MediaItem) {
+        guard !busy,!queueRunning,activeQueueID==nil else{return}
+        cropTarget=item
+        panel = .cdSpots
+    }
+    func saveCDDustSpots(_ item:MediaItem,signature:String,strokes:[StudioDustStroke]) {
+        guard let data=try? JSONEncoder().encode(strokes),
+              let entries=try? JSONSerialization.jsonObject(with:data),
+              prepareEditing(item,retry:false) else{return}
+        var request:[String:Any]=["dustStrokes":entries,"sourceSignature":signature,"scans":item.scans ?? []]
+        if let source=item.dustSource {request["dustSource"]=source.path}
+        launch(action:"cdSpot",rowsOverride:[item],extra:request)
+        if !busy && editingSession != nil {finishEditing(success:false);lastEditingWasRetry=false}
+    }
+    func cleanCDDust(_ item:MediaItem,strength:String) {
+        guard ["cd","cd1","cd2"].contains(item.part),!item.partial,
+              item.verdict == nil || item.verdict == "GOOD",prepareEditing(item,retry:false) else{return}
+        launch(action:"cdDust",rowsOverride:[item],extra:["cdDust":strength,
+               "dustSource":(item.dustSource ?? item.url).path,"scans":item.scans ?? []])
+        if !busy && editingSession != nil {finishEditing(success:false);lastEditingWasRetry=false}
+    }
     func retryPart(target:MediaItem,sources:[MediaItem],settings:WorkspaceSnapshot,seamLevel:Bool=false,levelVinyl:Bool=false) {
         guard !sources.isEmpty,prepareEditing(target,retry:true) else{return}
         let rows=sources.map{MediaItem(url:$0.url,part:target.part)}
@@ -73,7 +99,7 @@ extension StudioModel {
         restoreWorkspace(session.workspace)
         warnings=messages;logText=log;stateText=state;errorMessage=error
         if success,produced.count==1 {
-            var replacement=produced[0];replacement.id=session.target.id;replacement.previousVersion=session.target.url;replacement.colourSource=session.target.colourSource
+            var replacement=produced[0];replacement.id=session.target.id;replacement.previousVersion=activeAction=="cdDust" ? replacement.dustSource ?? session.target.url : session.target.url;replacement.colourSource=session.target.colourSource
             if session.retry{replacement.part=session.target.part}
             if let index=outputs.firstIndex(where:{$0.id==session.target.id}) {outputs[index]=replacement}else{outputs.append(replacement)}
             if let record=newReviews[replacement.url.path]{reviews[replacement.url.path]=record}

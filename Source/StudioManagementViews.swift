@@ -75,6 +75,7 @@ struct StudioReviewView: View {
 struct StudioReviewCard:View {
     @ObservedObject var model:StudioModel
     let item:MediaItem
+    @State private var dustStrength="off"
     var record:ReviewRecord{model.review(for:item)}
     var body:some View {
         HStack(alignment:.top,spacing:18) {
@@ -92,6 +93,24 @@ struct StudioReviewCard:View {
                 HStack{Text(partLabel(item.part)).font(.headline);Spacer();if record.completed && !item.partial {Label("Approved by you",systemImage:"checkmark.circle.fill").font(.caption).foregroundStyle(studioAccent)}}
                 Text(item.title).font(.caption).textSelection(.enabled)
                 StudioVerdictView(model:model,item:item)
+                if ["cd","cd1","cd2"].contains(item.part), item.url.pathExtension.lowercased()=="png",
+                   !item.partial, item.verdict == nil || item.verdict == "GOOD" {
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack {
+                            Picker("CD dust cleanup",selection:$dustStrength) {
+                                Text("Off").tag("off")
+                                Text("Light").tag("light")
+                                Text("Medium").tag("medium")
+                                Text("Strong").tag("strong")
+                            }.pickerStyle(.segmented)
+                            Button(dustStrength=="off" ? "Restore Original" : "Apply"){
+                                model.cleanCDDust(item,strength:dustStrength)
+                            }.disabled(dustStrength=="off" && item.dustSource==nil)
+                            Button("Mark Dust Spots…"){model.openCDDustSpots(item)}
+                        }
+                        Text("Removes bright specks in even, dark areas. The original processed CD is available for comparison.").font(.caption).foregroundStyle(.secondary)
+                    }.disabled(model.busy || model.queueRunning)
+                }
                 if let audit=record.audit,!record.stale {
                     Label(audit.readable ? "File readable · \(audit.width) × \(audit.height) pixels" : "File not readable",systemImage:audit.readable ? "checkmark.circle" : "exclamationmark.circle").font(.caption)
                     if let round=audit.round {Label(round ? "Round crop measured" : "Round edge needs attention",systemImage:round ? "checkmark.circle" : "exclamationmark.circle").font(.caption).foregroundStyle(round ? studioAccent : .orange)}

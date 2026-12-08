@@ -1624,6 +1624,149 @@ def text_slopes(img, min_width=.18, max_width=.8):
     return out
 
 
+def finish_legacy_disc_crop(image, facts, dpi, is_cd):
+    margin = int(facts.get('turn_margin_px') or 0)
+    if margin:
+        image = np.ascontiguousarray(image[margin:-margin, margin:-margin])
+        image[image[:, :, 3] == 0, :3] = 255
+    if is_cd and facts.get('stack_ring') == 'kept':
+        image = widen_hole(image, float(dpi) / 25.4)
+        if os.environ.get('SLEEVE_CD_STACK_RING', 'keep') == 'remove':
+            image = clear_ring(image, float(dpi) / 25.4)
+    return image
+
+
+def dark_photo_baseline_tilt(image):
+    """Refine a photo-derived turn using separated, parallel straight print edges."""
+    if image.ndim != 3 or image.shape[2] != 4:
+        return 0.
+    size = 1050
+    thumb = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(thumb[:, :, :3], cv2.COLOR_BGR2GRAY)
+    maximum = np.iinfo(image.dtype).max
+    opaque = thumb[:, :, 3] >= .94 * maximum
+    gray = gray.astype(np.float32) * (255 / maximum)
+    if not np.any(opaque) or np.median(gray[opaque]) > 35:
+        return 0.
+    native = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32) * (255 / maximum)
+    stretched = np.clip((native - 9) * 17, 0, 255).astype(np.uint8)
+    stretched[image[:, :, 3] < .94 * maximum] = 0
+    stretched = cv2.resize(stretched, (size, size), interpolation=cv2.INTER_AREA)
+    edges = cv2.Canny(cv2.GaussianBlur(stretched, (5, 5), 0), 35, 85)
+    segments = cv2.HoughLinesP(edges, 1, np.pi / 360, 35, minLineLength=33, maxLineGap=3)
+    if segments is None:
+        return 0.
+    starts, ends = segments.reshape(-1, 2, 2).transpose(1, 0, 2)
+    centers = (starts + ends) * .5
+    vectors = ends - starts
+    lengths = np.linalg.norm(vectors, axis=1)
+    angles = (np.degrees(np.arctan2(vectors[:, 1], vectors[:, 0])) + 90) % 180 - 90
+    valid = (np.abs(angles) <= 4) & (np.linalg.norm(centers - size / 2, axis=1) < .42 * size)
+    centers, lengths, angles = centers[valid], lengths[valid], angles[valid]
+    groups = []
+    for angle in angles:
+        agree = np.abs(angles - angle) <= .55
+        midpoints = centers[agree]
+        extent = np.ptp(midpoints, axis=0)
+        if len(midpoints) >= 3 and extent[1] >= .11 * size and lengths[agree].max() >= .075 * size:
+            groups.append((float(lengths[agree].sum()), float(np.median(angles[agree]))))
+    if not groups:
+        return 0.
+    weight, angle = max(groups)
+    if abs(angle) < .35 or any(other_weight >= .70 * weight and abs(other - angle) > .75
+                              for other_weight, other in groups):
+        return 0.
+    return round(-angle, 2)
+
+
+def check_other_pressing_angle(candidate, dpi, words):
+    """Check a photo's tilt against a printed frame and separated known lines."""
+    from scan_cd_opencv import rotate_disc
+    from scan_upright import found, norm
+    known = {norm(word) for word in words if len(norm(word)) >= 5}
+    if not known:
+        return None, False
+    flat = candidate[:, :, :3].copy()
+    flat[candidate[:, :, 3] < .94 * np.iinfo(candidate.dtype).max] = 255
+    tilt = rect_tilt(flat, dpi / 25.4)
+    if tilt is None or not 3 <= abs(tilt) <= 18:
+        return None, False
+
+    def confirmed_lines(image):
+        grey = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2LAB)[:, :, 0]
+        grey = cv2.createCLAHE(4, (16, 16)).apply(grey)
+        grey[image[:, :, 3] < .94 * np.iinfo(image.dtype).max] = 255
+        lines = []
+        for text, angle, width, pts in text_rows(cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR), corners=True):
+            token = norm(text)
+            if (width < .10 or abs(angle) > 1 or len(token) < 6
+                    or not any(found(word, token) or (token in word and len(token) >= .8 * len(word)) for word in known)):
+                continue
+            x, y = np.mean(pts, axis=0)
+            if math.hypot(x - .5, y - .5) <= .42:
+                lines.append((y, angle))
+        return lines
+
+    def enough_rows(lines):
+        rows = []
+        for y, _ in sorted(lines):
+            if not rows or y - rows[-1] >= .015:
+                rows.append(y)
+        return bool(rows) and (rows[-1] - rows[0] >= .08
+                               or len(rows) >= 3 and rows[-1] - rows[0] >= .04)
+
+    after = []
+    for offset in (0., -.3, .3):
+        after.extend(confirmed_lines(rotate_disc(candidate, tilt + offset)))
+        if enough_rows(after):
+            break
+    if not enough_rows(after) or enough_rows(confirmed_lines(candidate)):
+        return None, True
+    return tilt, False
+
+
+def confirmed_disc_baseline_tilt(img):
+    """Check the baseline of straight OCR lines on the rendered label."""
+    h, w = img.shape[:2]
+    maximum = np.iinfo(img.dtype).max
+    flat = np.rint(img[:, :, :3].astype(np.float32) * (255/maximum)).astype(np.uint8)
+    flat[img[:, :, 3] < .94*maximum] = 255
+    gray = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)
+    slopes = []
+    for text, angle, width, pts in text_rows(flat, corners=True):
+        if len(re.sub(r'[^A-Za-z0-9]', '', text)) < 6 or not .08 <= width <= .44 or abs(angle) > 4:
+            continue
+        xs, ys = zip(*[(x*w, (1-y)*h) for x, y in pts])
+        x0, x1 = max(0, int(min(xs))-2), min(w, int(max(xs))+2)
+        y0, y1 = max(0, int(min(ys))-4), min(h, int(max(ys))+4)
+        line = gray[y0:y1, x0:x1]
+        if not .008*h <= line.shape[0] <= .05*h or line.shape[1] < 3*line.shape[0]:
+            continue
+        low, high = np.percentile(line, (12, 72))
+        if high-low < 65:
+            continue
+        ink = (line < (low+high)*.5).astype(np.uint8)
+        _, _, boxes, _ = cv2.connectedComponentsWithStats(ink)
+        x, y, cw, ch, area = boxes[1:].T
+        glyph = (ch >= .28*line.shape[0]) & (cw < .27*line.shape[1]) & (area >= 12)
+        if np.count_nonzero(glyph) < 6:
+            continue
+        points = np.column_stack((x[glyph]+cw[glyph]/2, y[glyph]+ch[glyph])).astype(np.float32)
+        if np.ptp(points[:, 0]) < .65*line.shape[1]:
+            continue
+        vx, vy, px, py = cv2.fitLine(points, cv2.DIST_HUBER, 0, .01, .01).ravel()
+        error = np.abs(points[:, 1] - (py + vy/vx*(points[:, 0]-px)))
+        if np.median(error) <= 1.5:
+            slopes.append(-math.degrees(math.atan2(vy, vx)))
+    if len(slopes) < 2:
+        return 0.
+    middle = np.median(slopes)
+    agree = [s for s in slopes if abs(s-middle) <= .35]
+    if len(agree) < max(2, .60*len(slopes)) or not .35 <= abs(middle) <= 2.5:
+        return 0.
+    return round(float(np.median(agree)), 2)
+
+
 def enhanced_text_rows(img):
     """Text lines on contrast-enhanced channels (metallic/copper print that Vision does not read otherwise, GF cd)."""
     lab = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2LAB)
@@ -2290,6 +2433,7 @@ def main():
         result['message'] = facts['message']
     img = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
     render_crop = crop
+    legacy_photo_rotation = None
     if (not already and fmt == 'vinyl' and img is not None and cut_circle is None
             and facts.get('cut_circle_px') and decision.get('crop') != 'keep'):
         import scan_rim
@@ -2364,8 +2508,9 @@ def main():
         if render_crop != crop:
             args += ['--pixels', render_crop]
         import scan_upright as _R
+        engine = 'Tesseract' if _R.TESSERACT_CD else 'macOS text recognition'
         step('macOS text recognition is not answering: setting it upright with the Discogs photo' if _R.ocr_unavailable()
-             else 'reading text to set it upright (macOS text recognition)' + (' and straightening the label' if disc else ''))
+             else f'reading text to set it upright ({engine})' + (' and straightening the label' if disc else ''))
         ro = subprocess.run(args, stdout=subprocess.PIPE, text=True)
         try:
             upright = json.loads(ro.stdout.strip().splitlines()[-1])
@@ -2432,10 +2577,10 @@ def main():
                 # direction, that is the orientation of the CD; no tracklist needed
                 result['applied'] = (result.get('applied', '') + ' set upright on the artist and title').strip()
                 result['upright']['verdict'] = 'GOOD'
-            elif title_only:
+            elif title_only and not (disc and _R.TESSERACT_CD):
                 why.append('which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle')
             else:
-                # no known text: the Discogs photo of this release determines the orientation
+                # Cross-check a lone CD heading, or replace a missing orientation, with a matching photo.
                 orientation_source = cv2.imread(crop, cv2.IMREAD_UNCHANGED) if render_crop != crop else base
                 got = discogs_orientation(orientation_source, a.discogs, disc) if a.discogs else None
                 if got:
@@ -2443,8 +2588,11 @@ def main():
                     check_rotation = ang_d
                     if disc:
                         hh, ww = base.shape[:2]
-                        Rm = cv2.getRotationMatrix2D((ww / 2, hh / 2), -ang_d, 1.0)
+                        center = (ww / 2, hh / 2)
+                        Rm = cv2.getRotationMatrix2D(center, -ang_d, 1.0)
                         img = cv2.warpAffine(base, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+                        if not opencv_kind and fmt.startswith('cd'):
+                            legacy_photo_rotation = (base, ang_d)
                     else:
                         img = cv2.rotate(base, ROTATE[int(ang_d)]) if int(ang_d) else base
                     result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOOD', 'read_upright': [f'Discogs photo ({nk} matching points, {src_})']}
@@ -2469,7 +2617,10 @@ def main():
                     result['upright'] = {'rotate_clockwise': turn, 'verdict': 'GOOD', 'read_upright': ['face (upright)']}
                     result['applied'] = (result.get('applied', '') + ' upright from a face').strip()
                 else:
-                    if disc and 'level: none' in (upright.get('read_upright') or []):
+                    if title_only and disc and _R.TESSERACT_CD:
+                        result['upright']['verdict'] = 'DOUBT'
+                        why.append('which way is up: a single heading cannot confirm the angle and no Discogs photo matches clearly')
+                    elif disc and 'level: none' in (upright.get('read_upright') or []):
                         why.append('which way is up: label text was read, but no track rows could be levelled')
                     else:
                         why.append('which way is up: no text could be read clearly' + (', and no Discogs photo matches clearly' if a.discogs else ''))
@@ -2510,7 +2661,8 @@ def main():
                 img = cv2.warpAffine(img, Rm, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
                 result['applied'] = (result.get('applied', '') + f' label levelled on {how} ({tilt:+.{2 if rest else 1}f}°)').strip()
             result.setdefault('upright', {})['text_tilt_deg'] = tilt
-            if level_failed:
+            if level_failed and (not _R.TESSERACT_CD or any(not item.startswith(('level:', 'direction from ')) and item != 'title only'
+                                    for item in (up_.get('read_upright') or []))):
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOOD'
     elif not fixed_opencv_turn and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
@@ -2532,7 +2684,8 @@ def main():
     # orientation is not known yet. Card: a number of this release between printed lines. CD: artist and title in an
     # arc.
     if (not fixed_opencv_turn and fmt.startswith('cd') and img is not None and a.discogs and decision.get('rotate') is None
-            and any(w_.startswith('which way is up: no text') for w_ in why)):
+            and any(w_.startswith('which way is up: no text') or (disc and _R.TESSERACT_CD and 'no track rows could be levelled' in w_)
+                    for w_ in why)):
         import scan_cd_read
         flat_ = img
         if img.ndim == 3 and img.shape[2] == 4:
@@ -2549,7 +2702,7 @@ def main():
             got = None; print(f'difficult text: {e}', file=sys.stderr, flush=True)
         if got:
             deg_ = float(got[0]); q_ = int(round(deg_ / 90.0) * 90) % 360
-            if not disc or abs((deg_ - q_ + 180) % 360 - 180) <= 3:     # the CD was already levelled: only the quarter turn
+            if not disc or ((not opencv_kind or not _R.TESSERACT_CD) and abs((deg_ - q_ + 180) % 360 - 180) <= 3):
                 img = cv2.rotate(img, ROTATE[q_]) if q_ else img
                 deg_ = q_
             else:
@@ -2557,10 +2710,30 @@ def main():
                 img = cv2.warpAffine(img, cv2.getRotationMatrix2D((ww / 2, hh / 2), -deg_, 1.0), (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
             read_ = got[1] if isinstance(got[1], list) else [got[1]]
             why[:] = [w_ for w_ in why if not w_.startswith('which way is up')]
-            result['upright'] = dict(result.get('upright') or {}, rotate_clockwise=deg_, verdict='GOOD', read_upright=read_)
+            if opencv_kind and disc and _R.TESSERACT_CD:
+                previous = result.get('upright') or {}
+                deg_ = (deg_ + (previous.get('rotate_clockwise') or 0) + (previous.get('text_tilt_deg') or 0)) % 360
+                result['upright'] = {'rotate_clockwise': deg_, 'verdict': 'GOOD', 'read_upright': read_}
+            else:
+                result['upright'] = dict(result.get('upright') or {}, rotate_clockwise=deg_, verdict='GOOD', read_upright=read_)
             result['applied'] = (result.get('applied', '') + (' upright from the artist and title printed in an arc' if disc
                                  else f' upright from the release number {read_[0]}')).strip()
     # level the card on its text lines (owner, 2 Dec: inserts 0.4 degrees skewed)
+    recovered_legacy_turn = None
+    if (disc and fmt.startswith('cd') and not fixed_opencv_turn and decision.get('rotate') is None
+            and (result.get('upright') or {}).get('verdict') == 'DOUBT'
+            and any('no track rows could be levelled' in note for note in why)):
+        from scan_upright import dark_disc_text_turn
+        base = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        recovered = dark_disc_text_turn(base) if base is not None else None
+        if recovered is not None:
+            angle, read = recovered
+            if not opencv_kind:
+                recovered_legacy_turn = angle
+            result['upright'] = {'verdict': 'GOOD', 'rotate_clockwise': angle,
+                                 'read_upright': read + ['parallel text on a shadow-enhanced preview']}
+            why[:] = [note for note in why if 'no track rows could be levelled' not in note]
+            result['applied'] = (result.get('applied', '') + ' upright from parallel text on the dark label').strip()
     if opencv_kind and not fixed_opencv_turn:
         # Keep the crop's native pixels. The orientation pipeline's intermediate
         # renders are used to read text and measure tilt only.
@@ -2571,6 +2744,19 @@ def main():
             img = cv2.rotate(base, ROTATE[turn]) if turn else base
         elif disc:
             img = scan_cd_opencv.rotate_disc(base, turn)
+            if upright.get('verdict') == 'GOOD' and '(contrast enhanced)' in result.get('applied', ''):
+                residual = confirmed_disc_baseline_tilt(img)
+                if residual:
+                    upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
+                    img = scan_cd_opencv.rotate_disc(base, (turn + residual) % 360)
+                    result['applied'] += f'; confirmed printed baselines ({residual:+.2f}°)'
+        if (disc and upright.get('verdict') == 'GOOD'
+                and any(line.startswith('Discogs photo (') for line in (upright.get('read_upright') or []))):
+            residual = dark_photo_baseline_tilt(img)
+            if residual:
+                upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
+                img = scan_cd_opencv.rotate_disc(base, (turn + residual) % 360)
+                result['applied'] += f'; confirmed parallel print edges ({residual:+.2f}°)'
     if not opencv_kind and not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
             (result.get('upright') or {}).get('verdict') == 'GOOD':
         flat_ = img
@@ -2588,14 +2774,23 @@ def main():
                 img = img2
                 result['upright']['card_tilt_deg'] = ftilt
                 result['applied'] = (result.get('applied', '') + f' card levelled on the straight lines of its print ({ftilt:+.2f}°)').strip()
-    if not opencv_kind and disc and isinstance(facts, dict) and facts.get('turn_margin_px') and img is not None:
-        m_ = int(facts['turn_margin_px'])                  # remove the margin for straightening again (scan_cd_facts.turn_margin)
-        img = np.ascontiguousarray(img[m_:img.shape[0] - m_, m_:img.shape[1] - m_])
-        img[img[:, :, 3] == 0, :3] = 255                   # transparent = no scan
-    if not opencv_kind and disc and fmt.startswith('cd') and isinstance(facts, dict) and facts.get('stack_ring') == 'kept' and img is not None:
-        img = widen_hole(img, float(dpi) / 25.4)           # only here: another hole disturbs text recognition and so the levelling
-        if os.environ.get('SLEEVE_CD_STACK_RING', 'keep') == 'remove':
-            img = clear_ring(img, float(dpi) / 25.4)
+    if not opencv_kind and disc and isinstance(facts, dict) and img is not None:
+        img = finish_legacy_disc_crop(img, facts, dpi, fmt.startswith('cd'))
+    if legacy_photo_rotation is not None and not result['upright'].get('text_tilt_deg'):
+        residual = dark_photo_baseline_tilt(img)
+        if residual:
+            original, turn = legacy_photo_rotation
+            hh, ww = original.shape[:2]
+            matrix = cv2.getRotationMatrix2D((ww / 2, hh / 2), -(turn + residual), 1.0)
+            img = cv2.warpAffine(original, matrix, (ww, hh), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0, 0))
+            img = finish_legacy_disc_crop(img, facts, dpi, True)
+            check_rotation = turn + residual
+            result['upright']['text_tilt_deg'] = residual
+            result['applied'] += f'; confirmed parallel print edges ({residual:+.2f}°)'
+    if recovered_legacy_turn is not None:
+        from scan_cd_opencv import rotate_disc
+        img = rotate_disc(img, recovered_legacy_turn)
+        check_rotation = recovered_legacy_turn
     # side on the label (fact) against the slot
     if disc and fact_part.startswith('side'):
         letter = side_on_label(img, dpi)
@@ -2696,6 +2891,25 @@ def main():
                     result['seamDetails'] = check['details']
         except (OSError, ValueError, KeyError, IndexError, TypeError, cv2.error) as error:
             result['final_source_check'] = {'unavailable': str(error)}
+    if opencv_kind == 'disc' and img is not None:
+        from cd_uitsnijden import trim_dark_outer_line
+        trimmed = trim_dark_outer_line(img, dpi)
+        upright = result['upright']
+        if (not fixed_opencv_turn and _R.TESSERACT_CD and upright.get('verdict') == 'GOOD'
+                and any(line.startswith('Discogs photo (') and line.endswith('other versions)')
+                        for line in (upright.get('read_upright') or []))):
+            correction, conflict = check_other_pressing_angle(img, dpi, words)
+            if correction is not None:
+                upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + correction, 2)
+                total = (upright.get('rotate_clockwise') or 0) + upright['text_tilt_deg']
+                img = scan_cd_opencv.rotate_disc(base, total % 360)
+                trimmed = trim_dark_outer_line(img, dpi)
+                result['applied'] += f'; photo angle corrected from print ({correction:+.2f}°)'
+            elif conflict:
+                upright['verdict'] = 'DOUBT'
+                why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
+        if trimmed:
+            result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
     if why and decision.get('crop') == 'keep':
         result['applied'] = (result.get('applied', '') + ' kept as it is').strip()
         why = []                                           # your decision 'leave as is' = done

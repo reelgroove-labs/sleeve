@@ -40,6 +40,7 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var partial = false
     var previousVersion: URL? = nil
     var colourSource:URL? = nil
+    var dustSource:URL? = nil
     // Slot in the arrange screen: scans with the same slot form one part together.
     var group:String? = nil
     // Facts route: verdict per part, and with doubt the reason and the choices.
@@ -60,7 +61,7 @@ struct NameProposal: Codable, Identifiable {
     var mtime: Int64
     var id: String { source }
 }
-struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var replace:Bool? }
+struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var dustSource:String?; var replace:Bool? }
 struct BridgeEvent: Decodable {
     var event: String
     var message: String?
@@ -216,7 +217,7 @@ final class PipeReader: @unchecked Sendable {
     private var currentToken = UUID()
     private var reportedError = false
     private var receivedComplete = false
-    private var activeAction = ""
+    private(set) var activeAction = ""
     private var activeLogFolder: URL?
     var displayItems: [MediaItem] { mode == .colour ? (showResults ? colourResults : colourCandidates) : (showResults ? outputs : inputs) }
     var selected: MediaItem? { displayItems.first(where: {$0.id == selectedID}) ?? displayItems.first }
@@ -385,7 +386,7 @@ final class PipeReader: @unchecked Sendable {
         cancelReleaseAdvice()
         guard let resources=Bundle.main.resourceURL else{errorMessage="The app's components aren't available.";return}
         if action != "references" && action != "audit" && (rowsOverride ?? inputs).isEmpty {errorMessage="Add images first.";return}
-        if ["scan","namesApply","manualCrop"].contains(action) && outputFolder==nil {chooseOutput();guard outputFolder != nil else{return}}
+        if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(action) && outputFolder==nil {chooseOutput();guard outputFolder != nil else{return}}
         if action=="references" || action=="namesPreview",discogs.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {errorMessage="First enter the Discogs link of the right release.";return}
         let rows: [MediaItem]
         if let supplied=rowsOverride {rows=supplied}
@@ -407,7 +408,7 @@ final class PipeReader: @unchecked Sendable {
             componentPhaseClocks=[:];componentDetails=[:];activePartCount=1
             busy=true;measuredProgress=nil;currentPart=nil;totalParts=nil;progressPhase="Preparing";phaseStartedAt=Date();lastProgressAt=Date();progressUnitsDone=nil;progressUnitsTotal=nil;completedParts=0;progressDetail="";cancelled=false;reportedError=false;receivedComplete=false;activeAction=action;activeLogFolder=cache;startedAt=Date();logText="";warnings=[];errorMessage=nil;stateText=action=="references" ? "Fetching Discogs photos…" : "Preparing…"
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
-            else if ["scan","namesApply","manualCrop"].contains(action) {outputs=[];showResults=false}
+            else if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(action) {outputs=[];showResults=false}
             let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
             var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
             let pipe=Pipe();p.standardOutput=pipe;p.standardError=pipe;let token=UUID();currentToken=token
@@ -482,6 +483,7 @@ final class PipeReader: @unchecked Sendable {
                     let part=file.part ?? inferredPart(url.lastPathComponent)
                     var item=MediaItem(url:url,part:part,source:source,partial:file.partial ?? false)
                     item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.scans=file.scans;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails
+                    item.dustSource=file.dustSource.map{URL(fileURLWithPath:$0)}
                     if activeAction=="colour" {mergeColourOutput(item)} else {outputs.append(item)}
                 }
             }
@@ -501,13 +503,13 @@ final class PipeReader: @unchecked Sendable {
             stateText="Stopped on an error";showLog=true
         }
         if status==0 && !warnings.isEmpty {stateText += " · \(warnings.count) notes in the log";showLog=true}
-        if ["scan","namesApply","manualCrop"].contains(activeAction) && !outputs.isEmpty {showResults=true;selectedID=outputs.first?.id;if status==0 && receivedComplete && !cancelled && activeQueueID==nil && panel != .queue{showReview=true}}
+        if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(activeAction) && !outputs.isEmpty {showResults=true;selectedID=outputs.first?.id;if status==0 && receivedComplete && !cancelled && activeQueueID==nil && panel != .queue{showReview=true}}
         if activeAction=="colour",!activeColourOutputPaths.isEmpty {
             showResults=true;selectedID=outputs.first(where:{activeColourOutputPaths.contains($0.url.path)})?.id;compare=0
         }
         if editingSession != nil && outputs.count != 1 && status==0 && receivedComplete && !cancelled {errorMessage="The new run didn't produce exactly one image. The previous results are kept."}
         let success=status==0 && receivedComplete && !cancelled && (editingSession==nil || outputs.count==1)
-        if !success && ["scan","colour","namesApply","manualCrop"].contains(activeAction) {for i in outputs.indices where activeAction != "colour" || activeColourOutputPaths.contains(outputs[i].url.path) {outputs[i].partial=true}}
+        if !success && ["scan","colour","namesApply","manualCrop","cdDust","cdSpot"].contains(activeAction) {for i in outputs.indices where activeAction != "colour" || activeColourOutputPaths.contains(outputs[i].url.path) {outputs[i].partial=true}}
         activeProcessedPaths=outputs.filter{activeAction != "colour" || activeColourOutputPaths.contains($0.url.path)}.map{$0.url}
         let edited=finishEditing(success:success)
         if edited {showResults=true;if success{showReview=true}}

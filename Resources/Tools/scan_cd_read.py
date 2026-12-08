@@ -95,15 +95,37 @@ def arc_turn(bgr, known):
             mid = (g[0][0] + g[-1][0] + g[-1][2]) / 2 / n * 360 % 360
             for out in (True, False):
                 text = norm(''.join(ocr(line if out else cv2.rotate(line, cv2.ROTATE_180))))
-                hit = next((q for q in names if same(text, q)), None)
-                if hit:
-                    found.append((hit, (mid if out else mid + 180) % 360))
-    if len({f[0] for f in found}) < 2:
-        return None                                        # one word is too little: artist and title
-    v = np.exp(1j * np.radians([f[1] for f in found])); c = np.degrees(np.angle(v.mean())) % 360
-    if max(abs((f[1] - c + 180) % 360 - 180) for f in found) > 12:
+                matches = [(difflib.SequenceMatcher(None, text, name).ratio(), name)
+                           for name in names if same(text, name)]
+                if matches:
+                    score, name = max(matches)
+                    found.append((name, (mid if out else mid + 180) % 360, score))
+    if os.environ.get('SLEEVE_CD_TESSERACT') != '1':
+        if len({name for name, _, _ in found}) < 2:
+            return None
+        votes = [angle for _, angle, _ in found]
+        center = np.degrees(np.angle(np.exp(1j * np.radians(votes)).mean())) % 360
+        if any(abs((angle - center + 180) % 360 - 180) > 12 for angle in votes):
+            return None
+        return round(float(-center) % 360, 1), sorted({name for name, _, _ in found})
+    angles = {}
+    for name in {match[0] for match in found}:
+        best = max(score for key, _, score in found if key == name)
+        strong = [angle for key, angle, score in found if key == name and score >= best - .02]
+        # The strip repeats across the seam. Give each word one vote, and
+        # prefer its complete reading over shortened fragments of that word.
+        center = np.degrees(np.angle(np.exp(1j * np.radians(strong)).mean())) % 360
+        if any(abs((angle - center + 180) % 360 - 180) > 4 for angle in strong):
+            continue
+        angles[name] = center
+    if len(angles) < 2:
         return None
-    return round(float(-c) % 360, 1), sorted({f[0] for f in found})
+    votes = list(angles.values())
+    center = np.degrees(np.angle(np.exp(1j * np.radians(votes)).mean())) % 360
+    if any(abs((angle - center + 180) % 360 - 180) > 4 for angle in votes):
+        return None
+    return round(float(-center) % 360, 2), sorted(angles)
+
 
 
 def number_turn(bgr, numbers):

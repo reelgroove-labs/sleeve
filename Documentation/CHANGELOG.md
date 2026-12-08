@@ -1,3 +1,9 @@
+# 0.5.78 — CD finishing
+
+- **CD crops:** cleaner disc edges, maxi single folds and card sleeve edges.
+- **CD orientation:** refine the angle on dark labels using parallel lines in the print. The optional Tesseract reader can also verify the angle using the artist and title around the rim.
+- **Final Check:** choose a dust cleanup strength or mark individual specks and fibers.
+
 # 0.5.77 — OpenCV cover cutting
 
 Records, labels and CDs give the same images as before.
