@@ -260,18 +260,19 @@ struct StudioView: View {
             if model.mode == .scans {
                 sectionTitle("02", "Arrangement")
                 Text(model.inputs.isEmpty ? "Choose images first." : model.arrangementSummary).font(.caption).foregroundStyle(.secondary)
-                Button("Arrange Scans…"){model.panel = .arrange}.disabled(model.inputs.isEmpty).help("Drag the scans into slots: Front, Back, Side A, Side B …")
+                if !model.suggestStatus.isEmpty {Text(model.arrangementStatusLabel).font(.caption).foregroundStyle(.secondary)}
+                Button("Arrange Scans…"){model.openArrangement()}.disabled(model.inputs.isEmpty).help("Drag the scans into slots: Front, Back, Side A, Side B …")
             }
             if model.mode == .scans {
                 sectionTitle("03", "Settings")
                 Text("Format").font(.system(size:12,weight:.semibold))
-                Picker("Format",selection:$model.mediaFormat){Text("Automatic").tag("auto");Text("CD").tag("cd");Text("Vinyl").tag("vinyl")}
+                Picker("Format",selection:Binding(get:{model.mediaFormat},set:{model.chooseScanFormat($0)})){Text("Automatic").tag("auto");Text("CD").tag("cd");Text("Vinyl").tag("vinyl")}
                     .pickerStyle(.segmented).labelsHidden().disabled(model.busy)
                 Text(model.mediaFormat=="auto" ? "From the Discogs link, or CD when there is a CD slot." : "You chose \(model.mediaFormat=="cd" ? "CD" : "vinyl"): Sleeve cuts to those sizes, with or without Discogs.").font(.caption).foregroundStyle(.secondary)
                 Text("Packaging").font(.system(size:12,weight:.semibold))
-                Picker("Packaging",selection:$model.packaging) {
+                Picker("Packaging",selection:Binding(get:{model.packaging},set:{model.chooseScanPackaging($0)})) {
                     Text("From Discogs").tag("auto")
-                    ForEach(packagingChoices,id:\.0) {Text($0.1).tag($0.0)}
+                    ForEach(packagingOptions(for:model.mediaFormat),id:\.0) {Text($0.1).tag($0.0)}
                 }.labelsHidden().tint(.gray).disabled(model.busy)
                 // Sleeve 0.5.61: Vinyl right below the format (it fell off screen), rotation under Processing, names at the bottom with an example
                 if model.mediaFormat != "cd" {

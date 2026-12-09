@@ -829,6 +829,54 @@ def rim_shrink(crop, px_mm, max_mm=0.8, n=144, sub=15):
     return round(s + .08, 2) if s > .03 else 0.0
 
 
+def coloured_flap_recesses(crop, px_mm):
+    """Trace matching lavender backing strips on both long sides of a maxi flap."""
+    height, width = crop.shape[:2]
+    landscape = width >= height
+    work = crop if landscape else crop.transpose(1, 0, 2)
+    height, width = work.shape[:2]
+    depth = min(height // 8, round(3 * px_mm))
+    reach = min(width // 3, round(45 * px_mm))
+    core = min(reach, round(25 * px_mm))
+    if depth < 5 or core < 20:
+        return None
+    recess = np.zeros((height, width), dtype=bool)
+    for right in (False, True):
+        panel = work[:, ::-1] if right else work
+        sides = (panel[:depth, :reach], panel[:-depth-1:-1, :reach])
+        traced = []
+        for strip in sides:
+            b, g, r = np.moveaxis(strip[:, :, :3].astype(np.int16), -1, 0)
+            backed = (b-r > 8) & (r-g > 2) & (b-g > 15)
+            # Ignore scattered fibres. The strip must reach in from the outer edge.
+            backed = cv2.medianBlur(backed.astype(np.uint8), 3).astype(bool)
+            distances = np.cumprod(backed, axis=0).sum(axis=0)
+            band = distances[round(2 * px_mm):core]
+            if ((band >= .65 * px_mm) & (band < depth)).mean() < .9:
+                break
+            if (distances[-round(3 * px_mm):] >= .65 * px_mm).mean() > .2:
+                break
+            # The cut is locally straight. Bridge isolated holes in the backing
+            # colour and include the narrow mixed-colour transition at the cut.
+            radius = max(2, round(.18 * px_mm))
+            padded = np.pad(distances, radius, mode='edge')
+            windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * radius + 1)
+            edge = np.median(windows, axis=1)
+            edge += np.where(edge > 0, max(1, round(.08 * px_mm)), 0)
+            traced.append(np.arange(depth)[:, None] < edge)
+        if len(traced) == 2:
+            dest = recess[:, ::-1] if right else recess
+            dest[:depth, :reach] |= traced[0]
+            dest[:-depth-1:-1, :reach] |= traced[1]
+            # The end of a confirmed flap can retain a sliver of the same backing.
+            end = panel[depth:-depth, :max(2, round(.15 * px_mm)), :3].astype(np.int16)
+            b, g, r = np.moveaxis(end, -1, 0)
+            backing = (b-r > 8) & (r-g > 2) & (b-g > 15)
+            support = (np.cumprod(backing, axis=1).mean(axis=0) >= .02)
+            dest[:, :np.count_nonzero(support)] = True
+    return (recess if landscape else recess.T) if recess.any() else None
+
+
 def lid_outline(full, L, T, R, B, px_mm, out_mm=3.0, in_mm=4.0, min_mm=0.25):
     """CD, scan of the whole glass plate (owner, 3 Dec, maxi flap): per line along each side walk inwards from the
     lid; the first edge is the cut of the paper. The lid has no edges, so what lies before it is lid, also white on
@@ -2157,7 +2205,7 @@ def main():
             else:
                 crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'),
                                            paper_known=bool(result.get('outer_paper_edge')))   # paper edge measured on the glass (scan_cd_route)
-            if (fmt == 'cd' and result.get('outer_paper_edge') and lid_lab is not None
+            if (fmt.startswith('cd') and result.get('outer_paper_edge') and lid_lab is not None
                     and np.linalg.norm(lid_lab[1:] - 128) < 8 and F > 1
                     and not NOTCH_MM and not any((t0, r0, b0, l0))):
                 from scan_cd_paper_edge import recover_print_margin
@@ -2330,6 +2378,10 @@ def main():
                                 else:
                                     print('maxi inside: no flap on both long sides at the same end:', ends_f)
                             print('lid inside the straight frame (before the cut) made transparent:', result['lid_outline_mm2'], 'mm2')
+            if fmt == 'cd-maxi' and a.part == 'front':
+                recess = coloured_flap_recesses(crop, px_mm * F)
+                if recess is not None:
+                    notch_ |= recess
             if notch_.any():
                 crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
                 crop[notch_, 3] = 0

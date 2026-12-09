@@ -76,7 +76,7 @@ struct ReleaseConfirmSheet:View {
                     Text("Packaging").foregroundStyle(.secondary)
                     VStack(alignment:.leading,spacing:4) {
                         Picker("Packaging",selection:$model.packaging) {
-                            ForEach(packagingChoices.filter{info.format=="vinyl" ? ["sleeve","gatefold","unknown"].contains($0.0) : !["sleeve","gatefold"].contains($0.0)},id:\.0) {Text($0.1).tag($0.0)}
+                            ForEach(packagingOptions(for:info.format),id:\.0) {Text($0.1).tag($0.0)}
                         }.labelsHidden().frame(width:220)
                         Text(info.packagingFromDiscogs ? "From Discogs. Change it if your copy is different." : "Discogs doesn't say. Choose what you have.").font(.caption).foregroundStyle(info.packagingFromDiscogs ? Color.secondary : Color.orange)
                     }

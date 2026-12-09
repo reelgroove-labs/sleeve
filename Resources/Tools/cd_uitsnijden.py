@@ -242,6 +242,29 @@ def clean_thin_rim(result, alpha, center, radius, dpi):
     result[y[change],x[change],:3] = sampled[change,:3]
 
 
+def reflective_rim_inset(tone, opacity, ppm):
+    """Measure a dark metallic trough between a bright rim and a recovered silver field."""
+    px = lambda mm: max(1, round(mm * ppm))
+    outer_start, start, stop, recovered_end, field_end = map(px, (.04, .13, .38, .51, .78))
+    if not outer_start < start < stop < recovered_end <= field_end <= len(tone):
+        return 0
+    trough = tone[start:stop].min(axis=0)
+    outer = tone[outer_start:start].mean(axis=0)
+    recovered = tone[stop:recovered_end].mean(axis=0)
+    field = np.median(tone[px(.46):field_end], axis=0)
+    hits = ((field >= 125) & (field < 170) & (field-trough > 18)
+            & (outer-trough > 15) & (recovered-trough > 12)
+            & (opacity[px(.08):stop].min(axis=0) > 235))
+    # Require at least 60 degrees of the same feature. Isolated strokes in the print do not qualify.
+    arc = np.logical_and.reduce([np.roll(hits, i) for i in range(12)])
+    if not arc.any():
+        return 0
+    band = np.logical_or.reduce([np.roll(arc, -i) for i in range(12)])
+    dark = tone[:stop, band] <= field[band] - 12
+    deeper = np.flatnonzero(dark.mean(axis=1) >= .25)
+    return int(deeper[-1])+1 if len(deeper) else 0
+
+
 def trim_dark_outer_line(image, dpi):
     """Inset a circular mask when a dark line survives in nearly opaque pixels."""
     if image.ndim != 3 or image.shape[2] != 4:
@@ -261,7 +284,7 @@ def trim_dark_outer_line(image, dpi):
     if not 54*ppm <= radius <= 62*ppm or np.std(np.hypot(x-cx, y-cy)) > .08*ppm:
         return 0
     angles = np.arange(3600)*np.pi/1800
-    depths = np.arange(max(12, round(.70*ppm)))
+    depths = np.arange(max(12, round(.84*ppm)))
     r = radius-depths[:, None]
     sampled = cv.remap(image, (cx+r*np.cos(angles)).astype(np.float32),
                        (cy-r*np.sin(angles)).astype(np.float32), cv.INTER_LINEAR)
@@ -273,9 +296,23 @@ def trim_dark_outer_line(image, dpi):
     dark = (values[:near, :, 3] > 235) & (inner >= 170) & (inner-tone[:near] > 10)
     continuing = np.logical_and.reduce([np.roll(dark, i, axis=1) for i in range(5)])
     depths_with_line = np.flatnonzero(continuing.any(axis=1))
-    if not len(depths_with_line) or depths_with_line[-1] >= limit:
+    if len(depths_with_line) and depths_with_line[-1] < limit:
+        trim = int(depths_with_line[-1])+1
+    else:
+        trim = reflective_rim_inset(tone, values[:, :, 3], ppm)
+        if trim:
+            # The metallic band may recover in luminance before the warm fringe ends.
+            # Only follow it when it continues around the same circular rim.
+            stop = min(len(values), trim + round(.28 * ppm))
+            warm = values[:, :, 2] - values[:, :, 0]
+            field = np.median(warm[round(.72 * ppm):], axis=0)
+            fringe = (warm[trim:stop] - field > 10) & (values[trim:stop, :, 3] > 235)
+            continuous = np.logical_and.reduce([np.roll(fringe, i, axis=1) for i in range(10)])
+            remains = np.flatnonzero(continuous.any(axis=1))
+            if remains.size and remains[0] == 0 and remains[-1] < stop-trim-1:
+                trim += int(remains[-1])+1
+    if not trim:
         return 0
-    trim = int(depths_with_line[-1])+1
     yy, xx = np.ogrid[:alpha.shape[0], :alpha.shape[1]]
     distance = np.hypot(xx-cx, yy-cy)
     coverage = np.rint(np.clip(radius-trim+.5-distance, 0, 1)*maximum).astype(alpha.dtype)

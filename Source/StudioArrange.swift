@@ -75,6 +75,7 @@ extension StudioModel {
     }
     func clearArrangement() {
         guard !busy else{return}
+        cancelSuggestion()
         for i in inputs.indices {inputs[i].group=nil;if !inputs[i].reference {inputs[i].part="unknown"}}
         emptySlots=[];proposals=[];slotNotes=[:];suggestStatus=""
     }
@@ -93,7 +94,7 @@ extension StudioModel {
             let paths=Set(group.files.map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL.path})
             let free=inputs.indices.filter{!inputs[$0].reference && (inputs[$0].group ?? "").isEmpty && paths.contains(inputs[$0].url.resolvingSymlinksInPath().standardizedFileURL.path)}
             guard !free.isEmpty else{continue}
-            let part=slotParts.contains(group.part) ? group.part : "unknown"
+            let part=slotParts.contains(group.part) ? partForConfirmedPackaging(group.part) : "unknown"
             // fill an empty slot for this part (from the release); otherwise a new slot
             let slot=emptySlots.first(where:{$0.part==part})?.id ?? UUID().uuidString
             for i in free {inputs[i].group=slot;inputs[i].part=part}
@@ -102,12 +103,61 @@ extension StudioModel {
         }
     }
 
+    func suggestWhenFormatIsKnown() {
+        guard mode == .scans,!restoringProject,!queueRunning,
+              mediaFormat == "cd" || mediaFormat == "vinyl" else{return}
+        suggestArrangement()
+    }
+
+    func chooseScanFormat(_ format:String) {
+        guard mediaFormat != format else{return}
+        cancelSuggestion()
+        suggestStatus=""
+        mediaFormat=format
+        if packaging != "auto" && !packagingOptions(for:format).contains(where:{$0.0==packaging}) {packaging="auto"}
+        suggestWhenFormatIsKnown()
+    }
+
+    func chooseScanPackaging(_ choice:String) {
+        guard packaging != choice else{return}
+        packaging=choice
+        if mediaFormat=="cd" && choice=="maxi" {
+            cancelSuggestion()
+            for slot in slots where slot.part=="unknown" && slotNotes[slot.id] != nil {removeSlot(slot.id)}
+            suggestWhenFormatIsKnown()
+        } else if mediaFormat=="auto" {
+            if ["jewel","slimjewel","superjewel","digipak","digisleeve","cardsleeve","maxi"].contains(choice) {
+                chooseScanFormat("cd")
+            } else if ["sleeve","gatefold"].contains(choice) {
+                chooseScanFormat("vinyl")
+            }
+        }
+    }
+
+    func openArrangement() {
+        panel = .arrange
+        if suggestStatus.isEmpty {suggestWhenFormatIsKnown()}
+    }
+
+    var arrangementProgress:String {
+        let scans=inputs.filter{!$0.reference}
+        let named=scans.filter{!($0.group ?? "").isEmpty && $0.part != "unknown"}.count
+        let remaining=scans.count-named
+        return "\(named) of \(scans.count) scans assigned" + (remaining>0 ? " · \(remaining) to review" : "")
+    }
+
+    var arrangementStatusLabel:String {
+        guard !suggestStatus.isEmpty,!suggesting else{return suggestStatus}
+        return suggestStatus + " " + arrangementProgress + "."
+    }
+
     func suggestArrangement() {
         guard !busy,!suggesting,!unassignedInputs.isEmpty,let resources=Bundle.main.resourceURL else{return}
         let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Arrange/"+UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
-            let request:[String:Any]=["action":"suggestGroups","inputs":unassignedInputs.map{["path":$0.url.path,"part":$0.part,"reference":false]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"format":mediaFormat,"slots":emptySlots.map{$0.part}]
+            let candidates=mediaFormat=="cd" && packaging=="maxi" ? inputs.filter{!$0.reference} : unassignedInputs
+            let request:[String:Any]=["action":"suggestGroups","inputs":candidates.map{["path":$0.url.path,"part":$0.part,"reference":false]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"format":mediaFormat,"packaging":packaging,"slots":emptySlots.map{$0.part}]
             let path=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:request).write(to:path)
             let process=Process()
             let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
@@ -118,7 +168,15 @@ extension StudioModel {
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
                 guard let self,self.suggestProcess===process else{return}
                 if let groups=event.groups {self.applySuggestion(groups)}
-                if event.event=="complete" || event.event=="error" || event.event=="status" {self.suggestStatus=event.message ?? self.suggestStatus}
+                switch event.event {
+                case "complete":
+                    if let message=event.message,
+                       message.contains("took too long") || message.hasPrefix("No slots") || message.hasPrefix("No stacks") {
+                        self.suggestStatus=message
+                    } else {self.suggestStatus="Automatic arrangement finished."}
+                case "error", "status":self.suggestStatus=event.message ?? self.suggestStatus
+                default:break
+                }
             }}
             suggesting=true;suggestStatus="Sorting the scans into stacks…";suggestProcess=process
             try process.run()
@@ -129,7 +187,7 @@ extension StudioModel {
                     try? FileManager.default.removeItem(at:cache)
                     guard let self,self.suggestProcess===process else{return}
                     self.suggesting=false;self.suggestProcess=nil
-                    if process.terminationStatus != 0 && self.suggestStatus=="Sorting the scans into stacks…" {self.suggestStatus="The suggestion didn’t finish. You can drag the scans into slots yourself."}
+                    if process.terminationStatus != 0 {self.suggestStatus="Automatic arrangement didn’t finish."}
                 }
             }
         } catch {suggesting=false;suggestProcess=nil;suggestStatus="The suggestion couldn’t be started.";try? FileManager.default.removeItem(at:cache)}

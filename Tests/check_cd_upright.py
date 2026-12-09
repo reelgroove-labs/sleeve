@@ -119,17 +119,24 @@ assert R.vote_orientation([(32, 0, M0, .3), (28, 5, M90, .2)]) is None          
 assert R.vote_orientation([(32, 0, M0, .3)]) is None                            # one photo: too few
 assert R.vote_orientation([(22, 0, M0, .3), (21, 0, M0, .3)]) is None           # the same photo counts once
 
-# test_card_level: a card with five long lines at -0.4 degrees is turned 0.4 degrees, with transparent corners;
-# straight = nothing
+# Free-angle text levelling keeps a cutout complete and preserves a solid rectangle.
 import numpy as np, cv2
-card = np.full((400, 500, 3), 230, np.uint8)
+opaque = np.full((400, 500, 3), 230, np.uint8)
 rows = [('line', -0.4, .5)] * 6
+card = cv2.cvtColor(opaque, cv2.COLOR_BGR2BGRA)
+for solid in (opaque, card):
+    same, t = R.level_card(solid, rows)
+    assert same is solid and t == 0.0
+card[:10, :10, 3] = 0
 out, t = R.level_card(card, rows)
 assert t == -0.4 and out.shape[2] == 4 and out[0, 0, 3] == 0 and out[200, 250, 3] == 255, (t, out.shape)
 same, t0 = R.level_card(card, [('line', 0.05, .5)] * 6)
 assert t0 == 0.0 and same is card
 assert R.level_card(card, [('line', -0.4, .5)] * 3)[1] == 0.0                     # too few lines: nothing
 
+ring_rows = [('rim print', angle, .15) for angle in (-24.9, -25.4, -25.6, -25.8)]
+assert R.disc_text_tilt(ring_rows, min_agree=4) is not None
+assert R.disc_text_tilt(ring_rows, min_agree=4, max_angle=R.PHOTO_LEVEL_MAX_DEG) is None
 print('CD orientation: barcode/catalogue number as known text; real words in one orientation; photos of other versions.')
 
 # maxi-single front: the flap outline encloses the square outline and is more than 20 mm wider
@@ -161,3 +168,13 @@ _card = _np.full((400, 300, 3), 200, _np.uint8)
 _r = _R.rotate_keep_all(_card, 0.5)
 assert _r.shape[0] > 400 and _r.shape[1] > 300 and abs(int((_r[:, :, 3] > 127).sum()) - 120000) < 1500, (_r.shape, int((_r[:, :, 3] > 127).sum()))
 print('Straightening keeps the whole card.')
+
+# A known release number can confirm orientation without waiting for accurate OCR.
+import scan_cd_read as _N
+from unittest.mock import patch
+with patch.object(_N, 'number_votes', return_value=(0, '5099950922321')) as votes:
+    assert _N.number_turn(card, ['5099950922321']) == (0, '5099950922321')
+    votes.assert_called_once_with(card, {'5099950922321'}, '--fast-boxes')
+with patch.object(_N, 'number_votes', side_effect=[None, (180, '5099950922321')]) as votes:
+    assert _N.number_turn(card, ['5099950922321']) == (180, '5099950922321')
+    assert [c.args[2] for c in votes.call_args_list] == ['--fast-boxes', '--boxes']

@@ -233,7 +233,7 @@ final class PipeReader: @unchecked Sendable {
     var canStart: Bool {
         guard !busy, inputCount > 0, (mode == .colour || outputFolder != nil) else { return false }
         switch mode {
-        case .scans:return true
+        case .scans:return !suggesting
         case .colour:return referenceURL != nil && !colourTargets.isEmpty
         case .names:return !proposals.isEmpty
         }
@@ -286,6 +286,10 @@ final class PipeReader: @unchecked Sendable {
         if mode == .scans {
             let folders=Set((inputs.map{$0.url}+files).map{$0.deletingLastPathComponent().path})
             guard folders.count<=1 else{errorMessage="Process one release from one source folder. Choose ‘New Release’ first for another folder.";return}
+        }
+        if mode == .scans && files.contains(where:{file in !inputs.contains(where:{$0.url==file})}) {
+            cancelSuggestion()
+            suggestStatus=""
         }
         for url in files where !inputs.contains(where:{$0.url==url}) {
             var part=inferredPart(url.lastPathComponent)
@@ -350,7 +354,7 @@ final class PipeReader: @unchecked Sendable {
     func previewNames() {proposals=[];launch(action:"namesPreview")}
     func start() {
         switch mode {
-        case .scans:launch(action:"scan")
+        case .scans:if !suggesting {launch(action:"scan")}
         case .colour:launch(action:"colour")
         case .names:launch(action:"namesApply")
         }

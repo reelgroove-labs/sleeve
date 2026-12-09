@@ -55,4 +55,14 @@ with patch.object(cv2,'imread',return_value=card), \
      patch.object(scan_cd_opencv,'crop_maxi',return_value=None), \
      patch('jewelcase_uitsnijden.crop_paper',side_effect=ValueError('no reliable edge')):
     assert scan_cd_opencv.crop('promo.tif','front','cd',254) is None
+# A continuous metallic rim qualifies. A short stroke or a dark band without recovery does not.
+from cd_uitsnijden import reflective_rim_inset
+tone = np.full((22, 72), 150.)
+alpha = np.full_like(tone, 255.)
+tone[3:9, 20:34] = 110.
+assert reflective_rim_inset(tone, alpha, 600/25.4) == 9
+tone[3:9, 26:34] = 150.
+assert reflective_rim_inset(tone, alpha, 600/25.4) == 0
+tone[3:, 20:34] = 110.
+assert reflective_rim_inset(tone, alpha, 600/25.4) == 0
 print('CD crop handoff: native pixels and DPI, vinyl isolation and the cardsleeve insert slot.')

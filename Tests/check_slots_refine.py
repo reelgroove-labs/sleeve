@@ -74,3 +74,32 @@ assert V.shape_in_print(a, [b], work), 'tile in the print not recognised'
 assert not V.shape_in_print(c, [d], work), 'sticker on the wrap seen as print'
 print('slots: an almost empty piece of a sheet stays with its sheet, separate sheets stay apart; '
       'a shape in the print is not a sticker, a sticker on the wrap is')
+
+# A confirmed printed side overrides scan order, including a disc with one
+# unlettered side and a scan of C initially grouped with B.
+V.number_key = lambda name: int(name)
+records = [['side', ['1', '2'], 'rim'], ['side', ['3', '4'], 'rim'],
+           ['side', ['5', '6'], 'rim'], ['side', ['7', '8'], 'rim']]
+reads = {'2': 'sidea', '3': 'sideb', '4': 'sidec', '5': 'sidec'}
+assert [(row[0], row[1]) for row in V.partial_printed_sides(records, records, reads, V.SIDES)] == [
+    ('sidea', ['1', '2']), ('sideb', ['3']), ('sidec', ['4', '5', '6']), ('sided', ['7', '8'])]
+
+records = [['side', ['1', '2'], 'rim'], ['side', ['3', '4'], 'rim'],
+           ['side', ['5', '6'], 'rim'], ['side', ['7', '8'], 'rim']]
+reads = dict.fromkeys(('4', '5', '6'), 'sidec')
+assert [(row[0], row[1]) for row in V.partial_printed_sides(records, records, reads, V.SIDES)] == [
+    ('sidea', ['1', '2']), ('sideb', ['3']), ('sidec', ['4', '5', '6']), ('sided', ['7', '8'])]
+
+# A single conflicting reading without corroboration is unresolved.
+records = [['side', ['1', '2'], 'rim'], ['side', ['3', '4'], 'rim'],
+           ['side', ['5', '6'], 'rim'], ['side', ['7', '8'], 'rim']]
+reads = {'4': 'sidec'}
+assert all(row[0] == 'unknown' for row in V.partial_printed_sides(records, records, reads, V.SIDES))
+
+# Labels with identical artwork can have different letters. In a multi-disc
+# release, an unread label must not inherit another label's side by overlap.
+records = [['sidea', ['18', '22'], 'A stack'], ['sideb', ['23', '27'], 'B stack']]
+V.label_side = lambda path, circle, **kwargs: 'sideb' if path == '27' else None
+V.link = lambda *args: (100, 0, 0)
+assert [row[1] for row in V.place_label_scans(records, {'22': (), '27': ()}, {'22': True, '27': True}, V.SIDES)] == [
+    ['18', '22'], ['23', '27']]

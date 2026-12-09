@@ -1,3 +1,14 @@
+# 0.5.81 — Automatic arrangement and source checks
+
+- Improve automatic arrangement for CD packages, foldouts and record sets.
+- Refine CD edge detection and use verified tracklist text to check orientation.
+- Keep rectangular CD print square to the paper edge during text alignment.
+- Recheck deep paper-edge trims against the scan across CD packaging types.
+- Prevent large text-based turns from overriding a matched CD photo.
+- Confirm unique, exact release numbers with fast text recognition before trying the accurate reader.
+- Cross-check record alignment, rim warnings and fold seams against source scans.
+- Explain when a picture side has no label or tracklist to verify orientation.
+
 # 0.5.80 — Embossed sticker orientation
 
 - Orient dark embossed stickers automatically with the optional Tesseract reader.

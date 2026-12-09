@@ -82,6 +82,23 @@ def release_data(discogs):
     return r
 
 
+def picture_side(release, part):
+    """Recognize a trackless side explicitly described as decorated."""
+    if not release or part not in ('sidea', 'sideb', 'sidec', 'sided'):
+        return False
+    letter = part[-1]
+    positions = [str(track.get('position', '')).strip().lower() for track in release.get('tracklist', [])
+                 if track.get('type_') not in ('heading', 'index')]
+    if not any(re.match(r'^[a-d][0-9]', position) for position in positions):
+        return False
+    if any(re.match(rf'^{letter}(?:\d|$)', position) for position in positions):
+        return False
+    side = rf'(?:side[ -]+{letter}\b|\b{letter}[ -]+side\b)'
+    decoration = r'(?:photo[ -]?print|printed image|artwork|etching|etched (?:design|image))'
+    return any(re.search(rf'{side}[^.!?\n]{{0,45}}{decoration}\b|\b{decoration}\b[^.!?\n]{{0,45}}{side}',
+                         line, re.IGNORECASE) for line in (release.get('notes') or '').splitlines())
+
+
 def release_words(discogs, disc=False):
     """Known text of the release: artist, title, tracks, labels (fact for setting upright)."""
     r = release_data(discogs)
@@ -1225,7 +1242,10 @@ def note_fast_reading(result):
     did not work (28 Nov: 'ANECompilerService ... mkdir failed'), the result says so; orientation and side are less
     certain then."""
     import scan_upright as R_
-    if getattr(R_, 'FAST_READS', 0):
+    reads = (result.get('upright') or {}).get('read_upright') or []
+    if any(line.startswith('tracklist confirmed with Tesseract: ') for line in reads):
+        result['ocr_precision'] = 'tesseract-tracklist'
+    elif getattr(R_, 'FAST_READS', 0) or (R_.TESSERACT_RECORD and reads):
         result['ocr_fast_only'] = True
         result['applied'] = (result.get('applied', '') + ' text read in fast mode only (accurate macOS text recognition unavailable)').strip()
 
@@ -1431,6 +1451,14 @@ def main():
         if os.path.exists(f):
             os.remove(f)
     result = {'part': a.part, 'scans': a.scans, 'verdict': 'GOOD', 'why': [fmt_note] if fmt_note else [], 'choices': [], 'decision': decision}
+    image_side = False
+    if fmt == 'vinyl' and fact_part.startswith('side') and a.discogs:
+        try:
+            image_side = picture_side(release_data(a.discogs), fact_part)
+        except Exception:
+            pass  # Keep the ordinary checks when release data is unavailable.
+    if image_side:
+        result['picture_side'] = True
     already = already_cut(a.scans[0], SF.SHAPES[fmt][fact_part], a.release_dpi,
                           VINYL_INSET_MM if fmt == 'vinyl' and fact_part.startswith('side') else 0.0) if len(a.scans) == 1 else None
     # Fact: only transparency all around proves that an image was already cut out. A normal scan with the right outer
@@ -1522,7 +1550,7 @@ def main():
             # B).
             if light_args:
                 light_args = light_args + ['--no-colour']
-                if fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1:
+                if fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1 and not image_side:
                     try:
                         label_pick = sharpest_label(a.scans, a.release_dpi)
                     except Exception:
@@ -1592,7 +1620,7 @@ def main():
     if not already and (st.returncode != 0 or not os.path.exists(raw)):
         result.update(verdict='FAILED', why=[(st.stderr or st.stdout).strip().splitlines()[-1] if (st.stderr or st.stdout).strip() else 'merging failed'])
         print(json.dumps(result)); return
-    if not already and fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1:
+    if not already and fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1 and not image_side:
         # all vinyl: the whole label from the scan with the sharpest complete label (paste_label)
         step('placing the sharpest label')
         try:
@@ -1621,7 +1649,7 @@ def main():
                 result['why'].append(f'the sharpest label ({os.path.basename(lpath)}) could not be placed: {err}')
             print('label placement: ' + msg, file=sys.stderr, flush=True)
     if (fmt == 'vinyl' and fact_part.startswith('side')
-            and os.environ.get('SLEEVE_LABEL_EXPAND_MM') == '1'
+            and not image_side and os.environ.get('SLEEVE_LABEL_EXPAND_MM') == '1'
             and 'user retouch: paper label and printing enlarged' not in result.get('applied', '')):
         result['why'].append('label enlargement requested but not applied: no independently confirmed paper mask was placed')
     if result.get('light_correction'):
@@ -1824,11 +1852,21 @@ def main():
     check_rotation = 0
     words_note = None
     disc = SF.SHAPES[fmt][fact_part][0] == 'disc'
-    try:
-        words = release_words(a.discogs, disc=disc) if a.discogs else []
-    except Exception as e:                                 # cutting is done: we do not throw that away because of a faltering connection
-        words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
-    if not (jacket_cut and decision.get('rotate') in (0, *ROTATE)):
+    if image_side:
+        if decision.get('rotate') in (0, *ROTATE):
+            check_rotation = decision['rotate']
+            if check_rotation:
+                img = cv2.rotate(img, ROTATE[check_rotation])
+            result['upright'] = {'rotate_clockwise': check_rotation, 'verdict': 'GOOD', 'read_upright': []}
+        else:
+            result['upright'] = {'rotate_clockwise': 0, 'verdict': 'DOUBT', 'read_upright': []}
+            why.insert(0, 'which way is up: picture side without a paper label or tracklist; choose the orientation from the image')
+    elif not (jacket_cut and decision.get('rotate') in (0, *ROTATE)):
+        try:
+            words = release_words(a.discogs, disc=disc) if a.discogs else []
+        except Exception as e:
+            words = []
+            words_note = f'which way is up: the text of the release could not be fetched from Discogs ({e})'
         args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
@@ -1910,7 +1948,7 @@ def main():
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
     # side on the label (fact) against the slot
-    if disc and fact_part.startswith('side'):
+    if disc and fact_part.startswith('side') and not image_side:
         letter = side_on_label(img, dpi)
         result['side_on_label'] = letter
         if letter and a.part.startswith('side') and a.part != 'side' + letter:
@@ -1938,6 +1976,19 @@ def main():
             audit = {'verdict': 'GOOD', 'why': []}
             SF.report_vinyl_edge_tone(audit, img, dpi / 25.4, True)
             why.extend(audit['why'])
+            rim_notes = [note for note in why if re.match(r'^\d+ directions more than .* off the circle:',note)]
+            if rim_notes and not audit['why'] and not image_side:
+                from scan_rim import confirm_exported_edge
+                angles = sorted({int(angle) for note in rim_notes for angle in re.findall(r'(\d+)deg',note)})
+                try:
+                    rim_check = confirm_exported_edge(img, scans_in, dpi, angles, check_rotation)
+                except (OSError,ValueError,cv2.error):
+                    rim_check = None
+                if rim_check:
+                    result['exported_rim_evidence'] = rim_check
+                    result['source_edge_notes'] = rim_notes
+                    why = [note for note in why if note not in rim_notes]
+                    result['applied'] += ' exported cut corroborated inside the rim by the original scans'
     check_trim_left = check_trim_top = 0
     if (fmt == 'vinyl' and fact_part == 'insert' and img is not None
             and not already and not facts.get('already_cut') and decision.get('crop') != 'keep'):
@@ -2003,6 +2054,11 @@ def main():
             geometry[1, 2] -= check_trim_top
             why, check = scan_final_check.recheck(img, result['seamDetails'], geometry,
                                                 why, result.get('window_detail'))
+            if check is not None and a.part == 'inside' and not decision:
+                why, check, repair_source = scan_final_check.repair_gatefold_seam(
+                    img, result['seamDetails'], geometry, why, check, raw + '.scans.json', a.scans, dpi)
+                if repair_source:
+                    result['applied'] = (result.get('applied','') + f' gatefold seam restored from {repair_source} and verified against the source').strip()
             if check is not None:
                 result['final_source_check'] = check
                 if check.get('details'):
@@ -2012,8 +2068,9 @@ def main():
     if why and decision.get('crop') == 'keep':
         result['applied'] = (result.get('applied', '') + ' kept as it is').strip()
         why = []                                           # your decision 'leave as is' = done
+    result['why'] = why
     if why:
-        result['verdict'] = 'DOUBT'; result['why'] = why; result['choices'] = choices_for(why)
+        result['verdict'] = 'DOUBT'; result['choices'] = choices_for(why)
         if any(w.startswith('not scanned:') for w in why):
             result['verdict'] = 'FAILED'                     # a piece is missing on the scans: scan again
         if any(w.startswith('which way is up') for w in why):

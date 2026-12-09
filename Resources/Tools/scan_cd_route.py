@@ -1538,12 +1538,15 @@ def label_route(a, decision):
     print(json.dumps(result, ensure_ascii=False))
 
 
-def disc_text_tilt(rows, min_width=.12, min_agree=3):
+PHOTO_LEVEL_MAX_DEG = 18
+
+
+def disc_text_tilt(rows, min_width=.12, min_agree=3, *, max_angle=60):
     """Fact: the straight text lines on a CD label (title, credits, ISRC) are horizontal. rows: [(text, angle in
     degrees with y up, width as part of the disc)]. Returns the shared angle, 0.0 if it is already straight, or
     None if there are too few lines or they disagree (edge text runs around and does not count)."""
     import statistics
-    kept = [a for _, a, w in rows if w >= min_width and abs(a) <= 60]   # also a very skewed photo/scan (FOTG NL: +48.8°)
+    kept = [a for _, a, w in rows if w >= min_width and abs(a) <= max_angle]  # an unanchored scan can need a large turn
     if len(kept) < 3:
         return None
     m = statistics.median(kept)
@@ -1692,7 +1695,7 @@ def check_other_pressing_angle(candidate, dpi, words):
     flat = candidate[:, :, :3].copy()
     flat[candidate[:, :, 3] < .94 * np.iinfo(candidate.dtype).max] = 255
     tilt = rect_tilt(flat, dpi / 25.4)
-    if tilt is None or not 3 <= abs(tilt) <= 18:
+    if tilt is None or not 3 <= abs(tilt) <= PHOTO_LEVEL_MAX_DEG:
         return None, False
 
     def confirmed_lines(image):
@@ -1796,6 +1799,34 @@ def confirmed_disc_baseline_tilt(img, fine=False, contrast=False):
     if len(agree) < max(2, .60*len(slopes)) or not .35 <= abs(middle) <= 2.5:
         return 0.
     return round(float(np.median(agree)), 2)
+
+
+def separated_print_tilt(img):
+    """Check a logo-based turn against straight print on both sides of the hub."""
+    small = cv2.resize(img, (900, 900), interpolation=cv2.INTER_AREA).astype(np.float32)
+    small /= np.iinfo(img.dtype).max
+    alpha = small[:, :, 3:4]
+    gray = cv2.cvtColor(small[:, :, :3] * alpha + 1 - alpha, cv2.COLOR_BGR2GRAY)
+    ink = np.maximum(cv2.GaussianBlur(gray, (0, 0), 3) - gray - .02, 0)
+
+    def scores(angle):
+        matrix = cv2.getRotationMatrix2D((450, 450), -angle, 1)
+        turned = cv2.warpAffine(ink, matrix, (900, 900))
+        bands = (turned[145:320, 240:660], turned[590:770, 240:660])
+        return [float(np.var(np.diff(band.sum(axis=1)))) for band in bands]
+
+    angles = np.linspace(-12, 12, 241)
+    votes = np.array([scores(angle) for angle in angles])
+    peaks = np.argmax(votes, axis=0)
+    upper, lower = angles[peaks]
+    if abs(upper - lower) > .3 or not 4 < abs(lower) < 11.5:
+        return 0.
+    # Require a distinct peak and decisive improvement over the original angle in each band.
+    for band, peak in enumerate(peaks):
+        alternatives = votes[np.abs(angles - angles[peak]) >= 1.5, band]
+        if votes[peak, band] <= max(2 * votes[120, band], 1.35 * alternatives.max()):
+            return 0.
+    return round(float(lower), 2)
 
 
 def contrast_baseline_consensus(rows):
@@ -2106,8 +2137,8 @@ def rotate_keep_all(img, deg):
 
 def level_card(img, rows, min_agree=5):
     """Owner, 2 Dec: the straight text lines on a card are horizontal. If at least min_agree long lines agree about a
-    small skew (0.15-3 degrees), straighten the card on them; the corners that fall outside the image become
-    transparent. Returns (image, degrees); 0.0 = nothing done."""
+    small skew (0.15-3 degrees), straighten non-rectangular artwork on them. A fully covered rectangular
+    crop stays square to its paper edges. Returns (image, degrees); 0.0 = nothing done."""
     import statistics
     kept = [a for _, a, w in rows if w >= .15 and abs(a) <= 3]
     if len(kept) < min_agree:
@@ -2118,6 +2149,11 @@ def level_card(img, rows, min_agree=5):
         return img, 0.0
     t = round(statistics.median(agree), 1)
     if abs(t) < .15:
+        return img, 0.0
+    # Text can be printed at a slight angle to the paper. Rotating a fully
+    # covered crop on text alone would add empty wedges or remove real paper.
+    if img.ndim != 3 or img.shape[2] != 4 or (
+            img[:, :, 3].min() == np.iinfo(img.dtype).max):
         return img, 0.0
     return rotate_keep_all(img, -t), t
 
@@ -2241,6 +2277,9 @@ def main():
             if opencv_kind.startswith('maxi '):
                 fmt = 'cd-maxi'
             result['crop_backend'] = opencv_kind
+        elif fmt == 'cd-maxi' and a.part == 'front':
+            # Let the standard fallback measure the square and then check the flap on opened maxi fronts.
+            fmt = 'cd'
     if a.decision:
         save_decision(a.out if opencv_kind else folder,a.scans,a.part,decision)
     if not already and fmt == 'cd' and fact_part == 'insert' and len(a.scans) == 1 and a.discogs:
@@ -2843,9 +2882,20 @@ def main():
         if img.ndim == 3 and img.shape[2] == 4:
             a_ = img[:, :, 3:4] / 255.0
             flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
-        tilt, how = disc_text_tilt(text_rows(flat_)), 'its straight text lines'
+        from_photo = any(line.startswith('Discogs photo (') for line in up_.get('read_upright') or [])
+        max_angle = PHOTO_LEVEL_MAX_DEG if from_photo else 60
+        # A matched photo already establishes the turn. Wide corrections from
+        # local rows can follow tangents of print around the rim instead.
+        tilt, how = disc_text_tilt(text_rows(flat_), max_angle=max_angle), 'its straight text lines'
         if tilt is None:
-            tilt, how = disc_text_tilt(enhanced_text_rows(flat_), min_width=.04, min_agree=4), 'its text lines (contrast enhanced)'
+            tilt, how = disc_text_tilt(enhanced_text_rows(flat_), min_width=.04, min_agree=4,
+                                       max_angle=max_angle), 'its text lines (contrast enhanced)'
+        if (a.format == 'cd-slimjewel' and img.ndim == 3 and img.shape[2] == 4 and up_.get('verdict') == 'GOOD'
+                and any(line.startswith('level: largest text:') for line in (up_.get('read_upright') or []))
+                and (tilt is None or abs(tilt) < 4)):
+            separated = separated_print_tilt(img)
+            if separated:
+                tilt, how = separated, 'straight print above and below the hub'
         if tilt is None and dpi:
             tilt, how = rect_tilt(flat_, float(dpi) / 25.4), 'a printed frame (logo)'
         if tilt is None and level_failed:
@@ -3124,6 +3174,11 @@ def main():
         if not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
             residual = (confirmed_disc_baseline_tilt(img, fine=True) or parallel_print_frames_tilt(img)
                         or confirmed_disc_baseline_tilt(img, fine=True, contrast=True))
+            measured_separately = False
+            if (not residual and a.format == 'cd-slimjewel'
+                    and any(line.startswith('level: largest text:') for line in (upright.get('read_upright') or []))):
+                residual = separated_print_tilt(img)
+                measured_separately = bool(residual)
             if not residual and 'artist and title printed in an arc' in result.get('applied', ''):
                 residual = metallic_frame_tilt(img)
             if residual:
@@ -3137,7 +3192,8 @@ def main():
                 else:
                     img = scan_cd_opencv.rotate_disc(base, total)
                 trimmed = trim_dark_outer_line(img, dpi)
-                result['applied'] += f'; fine alignment of straight print ({residual:+.2f}°)'
+                method = 'straight print above and below the hub' if measured_separately else 'fine alignment of straight print'
+                result['applied'] += f'; {method} ({residual:+.2f}°)'
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
     if why and decision.get('crop') == 'keep':

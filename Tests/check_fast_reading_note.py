@@ -13,3 +13,12 @@ assert res.get('ocr_fast_only') and 'fast mode only' in res['applied'], res
 R.FAST_READS = 0; res2 = {}; FR.note_fast_reading(res2)
 assert 'ocr_fast_only' not in res2, res2
 print('read in fast mode only: reported in the result; otherwise no message')
+
+# The note can be omitted for a fast candidate only after an independent tracklist read.
+R.TESSERACT_RECORD = True
+unconfirmed = {'upright': {'read_upright': ['direction from 3 lines']}}
+FR.note_fast_reading(unconfirmed)
+assert unconfirmed['ocr_fast_only'], unconfirmed
+confirmed = {'upright': {'read_upright': ['tracklist confirmed with Tesseract: Hail, Who Cares']}}
+FR.note_fast_reading(confirmed)
+assert confirmed['ocr_precision'] == 'tesseract-tracklist' and 'ocr_fast_only' not in confirmed, confirmed

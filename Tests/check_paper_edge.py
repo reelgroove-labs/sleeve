@@ -21,3 +21,11 @@ for depth, expect in ((12, 'GOOD'), (30, 'DOUBT')):
 r = {'verdict': 'GOOD', 'why': []}; SF.report_vinyl_edge_tone(r, page(0), px_mm, False)
 assert r['verdict'] == 'GOOD' and not r.get('paper_edge_faint'), r
 print('paper edge: light rim (12) GOOD with a note, strip (30) DOUBT, clean paper nothing')
+
+# A missing row on the export fringe can be trimmed. An interior hole
+# must stay a failure, even when the same image has an uncovered fringe.
+coverage = np.ones((80, 100), dtype=bool)
+coverage[-1, 10:40] = False
+assert SF.trim_unscanned_fringe(coverage, 2) == (0, 0, 1, 0)
+coverage[50, 50] = False
+assert SF.trim_unscanned_fringe(coverage, 2) == (0, 0, 0, 0)
