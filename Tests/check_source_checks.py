@@ -272,3 +272,27 @@ print('Paper sampling keeps observed pixel colors and separates ink from white p
 
 clipped,_=paper_samples(np.full((8,8,3),270,np.float32),np.ones((8,8),bool),8,8)
 assert clipped.max()==255
+
+# Review tiles retain exact source and export pixels and locate a seam from its scan outline.
+from PIL import Image
+from scan_review_tiles import make_tiles
+from scan_seam_probe import write_seam_diagnostics
+review = root/'pixel-review'
+review.mkdir(exist_ok=True)
+native = np.random.default_rng(42).integers(0, 256, (620, 740, 3), dtype=np.uint8)
+review_source = review/'original.png'
+review_export = review/'export.png'
+Image.fromarray(native).save(review_source)
+Image.fromarray(native[40:560, 60:660]).save(review_export)
+bgr = cv.cvtColor(native[40:560, 60:660], cv.COLOR_RGB2BGRA)
+outline = {'scan': review_source.name, 'corners': [[-60, -40], [680, -40], [680, 580], [-60, 580]]}
+seams = write_seam_diagnostics(review, 'front', bgr,
+                               [((300, 240), 'Measured seam', review_source.name, 'other.tif')],
+                               600, [outline])
+samples = make_tiles(review_export, [review_source, review/'unavailable.tif'], review, False, seams)
+assert len(samples) == 9
+first, seam = samples[0], samples[-1]
+assert np.array_equal(np.asarray(Image.open(review/first['output'])), native[40:328, 60:348])
+assert seam['seam'] and seam['sourceName'] == review_source.name
+assert np.allclose(seam["sourcePoint"], [144, 144], atol=.05)
+assert np.array_equal(np.asarray(Image.open(review/seam['source'])), native[136:424, 216:504])

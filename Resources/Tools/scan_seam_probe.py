@@ -7,7 +7,7 @@ import cv2
 from PIL import Image, ImageDraw
 
 
-def write_seam_diagnostics(directory, part, image, points, dpi):
+def write_seam_diagnostics(directory, part, image, points, dpi, source_outlines=None):
     root = Path(directory)
     root.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=(part or 'part') + '-', dir=root))
@@ -47,6 +47,7 @@ def write_seam_diagnostics(directory, part, image, points, dpi):
     (folder / 'locations.json').write_text(json.dumps({
         'part': part, 'dpi': dpi, 'merge_size_px': [width, height],
         'unresolved_points': len(points), 'crops': index,
+        'source_outlines': source_outlines or [],
     }, indent=2))
     if tiles:
         width = max(tile.width for _, tile in tiles) + 16

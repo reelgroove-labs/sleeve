@@ -1,3 +1,9 @@
+# 0.5.82 — Native-pixel inspection
+
+- Inspect corners, edges, and round rims at native pixel size in Final Check.
+- Show a matching source scan beside the export and mark the corresponding point.
+- Review marked vinyl seams using recorded source geometry when available.
+
 # 0.5.81 — Automatic arrangement and source checks
 
 - Improve automatic arrangement for CD packages, foldouts and record sets.

@@ -69,8 +69,16 @@ def recheck(image, folder, raw_to_final, why, detail=None):
               'raw_to_final_px': np.asarray(raw_to_final).tolist()}
     if diagnostics:
         from scan_seam_probe import write_seam_diagnostics
+        outlines = []
+        try:
+            recorded = json.loads((Path(folder) / 'locations.json').read_text()).get('source_outlines', [])
+            for scan in recorded:
+                projected = np.c_[scan['corners'], np.ones(4)] @ raw_to_final.T
+                outlines.append({'scan': scan['scan'], 'corners': (projected[:, :2] / projected[:, 2:]).tolist()})
+        except (OSError, ValueError, KeyError):
+            pass
         report['details'] = str(write_seam_diagnostics(Path(folder)/'final', 'final', image,
-                                                      diagnostics, ppm*density*25.4))
+                                                      diagnostics, ppm*density*25.4, outlines))
     return updated, report
 
 def repair_gatefold_seam(image, folder, geometry, why, check, scan_metadata, scans, dpi):

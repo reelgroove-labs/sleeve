@@ -2396,7 +2396,8 @@ def main_with_resources(resources,lease=None):
                 print(f'NOTE: cover line changes at a seam: {names} ({count} unconfirmed locations)', flush=True)
         if diagnostics:
             from scan_seam_probe import write_seam_diagnostics
-            folder = write_seam_diagnostics(diagnostics_dir, a.tone_part, out, diagnostics, ref_dpi)
+            outlines = scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi)['scans']
+            folder = write_seam_diagnostics(diagnostics_dir, a.tone_part, out, diagnostics, ref_dpi, outlines)
             from scan_seam_probe import write_source_evidence
             write_source_evidence(folder, seam_locations, seam_evidence, transform, px_mm,
                                   {k: os.path.basename(a.scans[k]) for k in ks})
