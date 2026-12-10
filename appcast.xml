@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Sleeve updates</title>
+    <link>https://github.com/reelgroove-labs/sleeve</link>
+    <description>Signed releases of Sleeve for macOS.</description>
+    <item>
+      <title>Sleeve 0.5.85</title>
+      <description>&lt;ul&gt;&lt;li&gt;Check for Sleeve updates automatically or from the Sleeve menu.&lt;/li&gt;&lt;li&gt;Download and verify signed updates using Sparkle.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.85</link>
+      <pubDate>Thu, 10 Dec 2026 20:54:36 +0000</pubDate>
+      <sparkle:version>94</sparkle:version>
+      <sparkle:shortVersionString>0.5.85</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.85/Sleeve-0.5.85-update.zip" type="application/octet-stream" length="5326513" sparkle:edSignature="O9FtqGsokNFT4TjdZ4W5GLs+zPXDNgB8KqSD0gaOpYUoc5dKRDi/t+WiB5vcp4IuSX/5/q+FhVjyGTGmGMGMAQ==" />
+    </item>
+  </channel>
+</rss>
