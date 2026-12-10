@@ -53,6 +53,8 @@ import SwiftUI
         precondition(arrange.inputs[0].group==sideA,"Your own slot stays")
         precondition(arrange.inputs[3].group != nil && arrange.inputs[3].group==arrange.inputs[4].group && arrange.inputs[3].part=="sidea","Free scans from the proposal together in a new slot")
         precondition(arrange.unassignedInputs.map{$0.title}==["Scan 3.jpeg","Scan 6.jpeg"],"The rest stays free")
+        arrange.applySuggestion([SuggestedGroup(files:["/tmp/arrange/Scan 6.jpeg"],part:"unknown")])
+        precondition(arrange.arrangementProgress=="4 of 6 scans assigned · 2 to review","Unidentified scans must count as needing review")
         arrange.removeSlot(sideA)
         precondition(arrange.inputs[0].group==nil && arrange.inputs[1].group==nil,"Slot removed: scans free again")
         arrange.clearArrangement()
@@ -72,6 +74,10 @@ import SwiftUI
         precondition(other.releaseInfo==nil && !other.releaseConfirmed && other.releaseYear.isEmpty && other.mediaFormat=="auto" && other.packaging=="auto","Details of the old release stayed after another link")
         let skipped=release("https://www.discogs.com/release/1");skipped.skipRelease()
         precondition(skipped.releaseInfo==nil && skipped.discogs.isEmpty && skipped.releaseConfirmed,"Not on Discogs must not keep a release")
+        skipped.chooseScanPackaging("maxi")
+        precondition(skipped.mediaFormat=="cd" && skipped.packaging=="maxi","Choosing Maxi single must select the CD format")
+        skipped.chooseScanFormat("vinyl")
+        precondition(skipped.packaging=="auto","Vinyl must not retain Maxi single packaging")
         // Opening a project keeps what was saved, also the names that were fetched
         let saved=release("https://www.discogs.com/release/1");saved.variant="promo"
         saved.proposals=[NameProposal(source:"/tmp/a.png",newName:"b.png",part:"front",size:1,mtime:1)]

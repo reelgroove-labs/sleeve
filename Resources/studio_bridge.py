@@ -88,7 +88,7 @@ def is_cd(req):
  if f=='cd' or f.startswith('cd-'):return True
  if f not in ('','auto'):return False
  # 'auto' (the app): CD if there is a CD slot, or if the Discogs release is a CD
- if any(str(r.get('part') or '') in ('cd','cd1','cd2') for r in req.get('inputs') or []):return True
+ if req.get('packaging')=='maxi' or any(str(r.get('part') or '') in ('cd','cd1','cd2') for r in req.get('inputs') or []):return True
  return bool(req.get('discogs')) and release_is_cd(req['discogs'])
 def tool(name,req):
  cd=CD_TOOLS.get(name) if is_cd(req) else None
@@ -181,16 +181,20 @@ def layout_from_groups(rows):
  layout=[]
  for members in groups.values():
   parts={m.get('part') for m in members if m.get('part') in PARTS}
-  layout.append({'part':parts.pop() if len(parts)==1 else '','files':[Path(m['path']).name for m in members]})
+  layout.append({'part':parts.pop() if len(parts)==1 else '','files':[m['path'] for m in members]})
  return layout
 
 def remember_layout(rows,layout):
  """Remember the arrangement per source folder (.sleeve-references.json), so the slots are filled right away next
  time. If writing fails (read-only), skip it."""
- parent=Path(rows[0]['path']).parent;p=parent/'.sleeve-references.json'
+ parent=Path(rows[0]['path']).parent
+ if any(Path(row['path']).parent!=parent for row in rows):
+  emit('log',message='Layout spans multiple source folders. Use a project to keep this arrangement.')
+  return
+ p=parent/'.sleeve-references.json'
  try:
   data=scan_legacy.load(p) if os.path.exists(scan_legacy.find(p)) else {}
-  data['scan_groups']=layout
+  data['scan_groups']=[dict(group,files=[Path(path).name for path in group['files']]) for group in layout]
   data['reference_files']=[Path(r['path']).name for r in rows if r.get('reference')]
   p.write_text(json.dumps(data,ensure_ascii=False,indent=1))
  except (OSError,ValueError):
@@ -246,7 +250,8 @@ def release_format(req,parts):
  """Determine the format and the size family for CD parts."""
  fmt=req.get('format') if req.get('format') in ('cd','vinyl') else ('cd' if any(part.startswith('cd') for part in parts) else '')
  pk=release_packaging(req)
- if pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
+ if pk=='maxi' and fmt!='vinyl':fmt='cd-maxi'
+ elif pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
  return fmt
 
 def run_facts(output):
@@ -298,6 +303,59 @@ def same_record_size(by_part):
   big['size_mm']=[new_mm,new_mm];out.append(big)
  return out
 
+def orient_record_from_label(record, label):
+ """Use a separately confirmed, upright label to orient the same record."""
+ import math
+ from PIL import Image
+ import scan_discogs as SD
+ reasons=record.get('why') or []
+ if (not record.get('path') or not label.get('path') or label.get('verdict')!='GOOD'
+     or not any(reason.startswith('which way is up:') for reason in reasons)):
+  return False
+ path=Path(record['path'])
+ Image.MAX_IMAGE_PIXELS=None
+ with Image.open(label['path']) as ref:
+  ref_size=ref.size;ref_dpi=ref.info.get('dpi')
+  ref.thumbnail((1100,1100))
+  reference=cv2.cvtColor(numpy.asarray(ref.convert('RGB')),cv2.COLOR_RGB2BGR)
+ with Image.open(path) as image:
+  dpi=image.info.get('dpi')
+  if not dpi or not ref_dpi or min(*dpi,*ref_dpi)<=0:return False
+  width,height=(round(n*d/r*1.15) for n,d,r in zip(ref_size,dpi,ref_dpi))
+  if width>=image.width*.55 or height>=image.height*.55:return False
+  x,y=image.width//2,image.height//2
+  center=image.crop((x-width//2,y-height//2,x+width//2,y+height//2))
+  center.thumbnail((1200,1200))
+  preview=cv2.cvtColor(numpy.asarray(center.convert('RGB')),cv2.COLOR_RGB2BGR)
+  found=SD.matches(preview,[reference],with_coverage=True)
+  if not found:return False
+  points,_,matrix,coverage=found[0]
+  scale=math.hypot(*matrix[:,0])
+  if points<100 or coverage<.25 or not .72<scale<1.38:return False
+  angle=math.degrees(math.atan2(matrix[1,0],matrix[0,0]))%360
+  exact=round(angle/90)*90%360
+  if abs((angle-exact+180)%360-180)<.15:angle=exact
+  if angle:
+   center=None
+   output=path.with_name(f'.upright-{uuid.uuid4().hex}.png')
+   try:
+    if angle in (90,180,270):
+     rotated=image.transpose({90:Image.Transpose.ROTATE_270,180:Image.Transpose.ROTATE_180,270:Image.Transpose.ROTATE_90}[angle])
+    else:
+     rotated=image.rotate(-angle,Image.Resampling.BICUBIC)
+    rotated.save(output,dpi=dpi,icc_profile=image.info.get('icc_profile'))
+    output.replace(path)
+   finally:
+    output.unlink(missing_ok=True)
+ record['why']=[reason for reason in reasons if not reason.startswith('which way is up:')]
+ record['verdict']='DOUBT' if record['why'] else 'GOOD'
+ record['choices']=[choice for choice in record.get('choices',[]) if not choice.startswith('rotate')] if record['why'] else []
+ record['upright']={'verdict':'GOOD','rotate_clockwise':round(((record.get('upright') or {}).get('rotate_clockwise') or 0)+angle,2)%360,
+                    'read_upright':[f'separate upright label ({points} matching points)']}
+ record['applied']=(record.get('applied','')+' upright from the separately verified label').strip()
+ return True
+
+
 CD_DISC_PARTS={'cd','cd1','cd2'}
 
 def cd_tesseract_available():
@@ -343,6 +401,10 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
   env['SLEEVE_CD_TESSERACT']='1'
  else:
   env.pop('SLEEVE_CD_TESSERACT',None)
+ if route.name=='scan_facts_route.py' and fmt=='vinyl' and part.startswith(('side','label')) and cd_tesseract_available():
+  env['SLEEVE_RECORD_TESSERACT']='1'
+ else:
+  env.pop('SLEEVE_RECORD_TESSERACT',None)
  if req.get('labelExpandMM') == 1 and fmt=='vinyl' and part.startswith('side'):
   env['SLEEVE_LABEL_EXPAND_MM']='1'
  else:
@@ -391,7 +453,8 @@ def verdict_word(result):return VERDICT_WORDS.get(result.get('verdict'),str(resu
 def facts_file(result):
  return {'path':result.get('path',''),'source':(result.get('scans') or [''])[0],'partial':False,'part':result.get('part','unknown'),
          'verdict':result.get('verdict'),'why':result.get('why',[]),'choices':result.get('choices',[]),'scans':result.get('scans',[]),
-         'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails')}
+         'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails'),
+         'upright':result.get('upright'),'assignmentEvidence':result.get('assignmentEvidence')}
 
 def warm_up_text_recognition(work):
  """Let macOS prepare its accurate text model in the background (about 1 minute the first time) while stitching and
@@ -424,11 +487,17 @@ def release_resolution(files):
 def facts_scan(req,rows,layout,work):
  """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
- by_name={Path(r['path']).name:r['path'] for r in rows}
- jobs=[]
+ by_path={r['path']:r for r in rows}
+ from scan_checkpoint import ScanCheckpoint, recipe
+ jobs=[];assignment={}
+ by_group=req.get('slotReasons') or {}
  for group in layout:
   if group.get('part') not in PARTS:raise ValueError('Give every slot its part (Front, Back, Side A …) before processing.')
-  jobs.append((group['part'],[by_name[name] for name in group['files']]))
+  files=group['files']
+  jobs.append((group['part'],files))
+  matching=by_path.get(files[0],{}) if files else {}
+  if matching.get('group') in by_group:
+   assignment[tuple(files)]=str(by_group[matching['group']])
  if not (all(part in CD_DISC_PARTS for part,_ in jobs) and cd_tesseract_available()):
   warm_up_text_recognition(work)
  # Fact (Discogs): which record sides the release has (tracklist A1, B1 …). If a side is missing in your slots, report
@@ -448,9 +517,21 @@ def facts_scan(req,rows,layout,work):
   except Exception as e:emit('log',message=f'Sides not checked against Discogs: {e}')
  # sleeves and sheets first: on those Sleeve measures the light pattern of the glass, which the records use afterwards
  jobs.sort(key=lambda j:j[0].startswith(('side','cd')))
- output=job_folder(req,'Scans');emit('destination',path=str(output))
- done=0;results=[]
- emit('progress',fraction=0,index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=0,activeParts=min(2,len(jobs)))
+ output=job_folder(req,'Scans')
+ checkpoint=ScanCheckpoint(output,recipe(req,jobs))
+ reused=checkpoint.recover(req['resumeFrom'],jobs,lambda message:emit('log',message=message)) if req.get('resumeFrom') else {}
+ emit('destination',path=str(output))
+ if req.get('resumeFrom'):
+  if reused:emit('log',message=f'Resuming with {len(reused)} saved scan parts.')
+  else:emit('warning',message='No compatible saved scan parts were found. Processing this scan set from the start.')
+ done=len(reused);results=list(reused.values())
+ for result in results:
+  evidence=assignment.get(tuple(result.get('scans') or []))
+  if evidence:result['assignmentEvidence']=evidence
+  else:result.pop('assignmentEvidence',None)
+  if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
+  else:emit('outputs',files=[facts_file(result)])
+ emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
  # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
  release_dpi,unknown=release_resolution([f for _,files in jobs for f in files])
  if unknown and release_dpi:emit('log',message=f'Some scans have no reliable resolution stored; using {release_dpi:.0f} dpi from the other scans of this release.')
@@ -462,15 +543,20 @@ def facts_scan(req,rows,layout,work):
   # numbering
   occ={};seen={}
   for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
-  futures={pool.submit(facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):part for i,(part,files) in enumerate(jobs)}
+  futures={pool.submit(facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):i
+           for i,(part,files) in enumerate(jobs) if i not in reused}
   for future in CF.as_completed(futures):
+   index=futures[future];part,files=jobs[index]
    result=future.result();done+=1;results.append(result)
-   emit('status',message=f'{futures[future]}: {verdict_word(result)} ({done} of {len(jobs)})')
-   if result.get('applied'):emit('log',message=f'{futures[future]}: {result["applied"]}')   # what was applied (such as light correction) in the log
+   if tuple(files) in assignment:result['assignmentEvidence']=assignment[tuple(files)]
+   try:checkpoint.save(index,result)
+   except (OSError,ValueError) as error:emit('warning',message=f'{part}: could not save a resume checkpoint: {error}')
+   emit('status',message=f'{part}: {verdict_word(result)} ({done} of {len(jobs)})')
+   if result.get('applied'):emit('log',message=f'{part}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
    if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
    elif result.get('path'):emit('outputs',files=[facts_file(result)])
-   for why in result.get('why',[]):emit('warning',message=f'{futures[future]}: {why}')
+   for why in result.get('why',[]):emit('warning',message=f'{part}: {why}')
  # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
  # was available beforehand'), now processed once more on its own
  for i_,r_ in enumerate(list(results)):
@@ -481,7 +567,13 @@ def facts_scan(req,rows,layout,work):
    same_=[f for p,f in jobs if p==part_];k_=next((n for n,f in enumerate(same_,1) if f==(r_.get('scans') or files_)),1)
    again=facts_part(req,part_,r_.get('scans') or files_,output,work/f'again-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,k_)
    results[results.index(r_)]=again
-   if again.get('path'):emit('outputs',files=[facts_file(again)])
+   saved_index=next((i for i,(p,f) in enumerate(jobs) if p==part_ and f==again.get('scans')),None)
+   if saved_index is not None:
+    if tuple(jobs[saved_index][1]) in assignment:again['assignmentEvidence']=assignment[tuple(jobs[saved_index][1])]
+    try:checkpoint.save(saved_index,again)
+    except (OSError,ValueError) as error:emit('warning',message=f'{part_}: could not save a resume checkpoint: {error}')
+   if again.get('panels'):emit('outputs',files=[dict(facts_file(again),path=q['path'],part=q['part']) for q in again['panels']])
+   elif again.get('path'):emit('outputs',files=[facts_file(again)])
    for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
  # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
  # slots (Hotel New York 2022: slot A reads 'B', slot B reads 'A'; side B was scanned first). Fact: the side on the
@@ -499,6 +591,9 @@ def facts_scan(req,rows,layout,work):
    for tmp,new,r in moves:
     tmp.rename(new);r['path']=str(new)
    for p,r in side_res.items():
+    if p!=ren[p]:
+     reason=f'The label reads side {ren[p][-1].upper()}; the initial slot was side {p[-1].upper()}.'
+     r['assignmentEvidence']=' '.join(filter(None,[r.get('assignmentEvidence'),reason]))
     r['part']=ren[p]
     r['why']=[w for w in (r.get('why') or []) if not w.startswith('the label says side')]
     if not r['why'] and r.get('verdict')=='DOUBT':r['verdict']='GOOD'
@@ -509,8 +604,9 @@ def facts_scan(req,rows,layout,work):
  # in the original side job so the sharp label pixels can still be used there.
  if fmt == 'vinyl':
   existing={r['part'] for r in results}
+  picture_sides={r['part'] for r in results if r.get('picture_side')}
   for part,files_ in jobs:
-   if part not in ('sidea','sideb','sidec','sided'):continue
+   if part not in ('sidea','sideb','sidec','sided') or part in picture_sides:continue
    label='label'+part[-1]
    explicit=[f for f in files_ if re.search(r'(?i)(?:^|[_ .-])label(?:[_ .-]|$)',Path(f).stem)]
    if not explicit:
@@ -527,6 +623,7 @@ def facts_scan(req,rows,layout,work):
    if label in existing or len(explicit)!=1:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()}')
    result=facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
+   result['assignmentEvidence']=f'Exported from a separate label scan in the side {part[-1].upper()} slot.'
    results.append(result)
    existing.add(label)
    if result.get('path'):emit('outputs',files=[facts_file(result)])
@@ -535,7 +632,7 @@ def facts_scan(req,rows,layout,work):
   # and the label is on it: take the separate label from the stitched image of that side (same label route: edge and
   # hole measured, upright on the text). If that fails, no separate label (as before).
   for part,files_ in jobs:
-   if part not in ('sidea','sideb','sidec','sided'):continue
+   if part not in ('sidea','sideb','sidec','sided') or part in picture_sides:continue
    label='label'+part[-1]
    side_r=next((r for r in results if r.get('part')==part and r.get('path')),None)
    if any(r.get('part')==label and r.get('path') for r in results) or not side_r:continue
@@ -545,10 +642,22 @@ def facts_scan(req,rows,layout,work):
    if not result.get('path'):
     emit('log',message=f'{label}: no separate label from the merged side ({"; ".join(result.get("why") or [])})');continue
    result['applied']=(result.get('applied','')+' cut from the merged side (no scan shows the whole label)').strip()
+   result['assignmentEvidence']=f'Exported from the merged side {part[-1].upper()}; no separate scan showed the whole label.'
    results=[r for r in results if r.get('part')!=label]          # replace a failed separate label (without a file)
    results.append(result);existing.add(label)
    emit('outputs',files=[facts_file(result)])
    for note in result.get('why',[]):emit('warning',message=f'{label}: {note}')
+ if fmt=='vinyl':
+  by_slot={r['part']:r for r in results}
+  for side in ('sidea','sideb','sidec','sided'):
+   record,label=by_slot.get(side),by_slot.get('label'+side[-1])
+   if not record or not label:continue
+   try:
+    if orient_record_from_label(record,label):
+     emit('status',message=f'{side}: upright from its separate label')
+     emit('outputs',files=[facts_file(record)])
+   except (OSError,ValueError,cv2.error) as error:
+    emit('log',message=f'{side}: separate label orientation unavailable: {error}')
  # Fact: front and back are the same sleeve, so the same size; the inserts of one release are the same print, so the
  # same size. If one deviates, then doubt (with the sizes).
  def dims(r):return sorted(r.get('size_mm') or [0,0])
@@ -631,6 +740,39 @@ def earlier_other_side(part,earlier):
   if kept and Path(kept).exists():return Path(kept)
  return None
 
+def rotate_colour_choice(req, previous, part, scans, angle):
+ """Turn the exact color copy shown in Final Check and keep its previous version."""
+ from PIL import Image, PngImagePlugin
+ turns={90:Image.Transpose.ROTATE_270,180:Image.Transpose.ROTATE_180,270:Image.Transpose.ROTATE_90}
+ if angle not in (0,*turns) or previous.suffix.lower()!='.png':
+  raise ValueError('Choose a quarter turn for the color copy.')
+ destination=next_colour_path(previous,previous.parent)
+ temporary=destination.with_name(f'.turn-{uuid.uuid4().hex}.png')
+ try:
+  Image.MAX_IMAGE_PIXELS=None
+  with Image.open(previous) as image:
+   metadata=PngImagePlugin.PngInfo()
+   for key,value in image.text.items():metadata.add_itxt(key,value)
+   options={key:image.info[key] for key in ('icc_profile','dpi','transparency') if key in image.info}
+   if angle in (90,270) and 'dpi' in options:options['dpi']=tuple(reversed(options['dpi']))
+   rotated=image.transpose(turns[angle]) if angle else image
+   rotated.save(temporary,pnginfo=metadata,**options)
+  os.replace(temporary,destination)
+ finally:
+  temporary.unlink(missing_ok=True)
+ why=[reason for reason in req.get('why',[]) if not reason.startswith('which way is up:')]
+ choice=f'Turned {angle}° clockwise' if angle else 'Kept the shown orientation'
+ applied=f'{choice} (your decision); color kept'
+ choices=[c for c in req.get('choices',[]) if c!='keep' and not c.startswith('rotate')]
+ result={'path':str(destination),'part':part,'scans':scans,'verdict':'DOUBT' if why else 'GOOD',
+         'why':why,'choices':['keep',*choices] if why else [],'applied':applied,'seamDetails':req.get('seamDetails'),
+         'upright':{'verdict':'GOOD','read_upright':[f'{choice} from the color copy (your decision).']}}
+ file=dict(facts_file(result),replace=True,previousVersion=str(previous))
+ emit('outputs',files=[file])
+ audit_files(req,[file],'colour')
+ emit('complete',message=f'{part}: {verdict_word(result)} ({applied})')
+
+
 def facts_decide(req,work):
  """Decision of the user for one part: remember it and make that part again."""
  part=req.get('part');files=req.get('scans') or []
@@ -640,6 +782,9 @@ def facts_decide(req,work):
  elif choice.startswith('rotate'):decision['rotate']=int(choice[6:] or 0)
  else:raise ValueError('Unknown choice.')
  old=Path(req.get('path','')) if req.get('path') else None
+ if req.get('colourCopy') and 'rotate' in decision:
+  if old is None or not old.is_file():raise ValueError('The color copy is no longer available.')
+  rotate_colour_choice(req,old,part,files,decision['rotate']);return
  if choice=='keep' and old and old.exists():
   # "Leave as is" = done: the existing file stays exactly as it is, make nothing again.
   sys.path.insert(0,str(TOOLS));import scan_facts_route as FR
@@ -699,24 +844,23 @@ def scan(req,rows,work):
  fronts=[g for g in layout if g['part']=='front']
  if len(fronts)==2 and not req.get('windowDetail'):
   import scan_window_detail as WD
-  by_name_={Path(r['path']).name:r['path'] for r in rows}
-  single=[g for g in fronts if len(g['files'])==1 and WD.has_window(by_name_[g['files'][0]])]
+  single=[g for g in fronts if len(g['files'])==1 and WD.has_window(g['files'][0])]
   if len(single)==1:
-   req['windowDetail']=by_name_[single[0]['files'][0]];layout=[g for g in layout if g is not single[0]]
+   req['windowDetail']=single[0]['files'][0];layout=[g for g in layout if g is not single[0]]
    emit('log',message=f"front: {single[0]['files'][0]} is a detail scan of the window; used for the window")
  # Fact: every part exists once (two slots 'Side A' or twice 'CD' is not possible; inserts are)
  seen={}
  for g in layout:
   if g['part'] and g['part'] not in ('insert','unknown') and g['part'] in seen:
    hint=' Inside is one opened gatefold sleeve; for loose sheets or booklet pages use Insert slots (as many as you need).' if g['part']=='inside' else ''
-   raise ValueError(f"Two slots are both '{g['part']}' ({', '.join(seen[g['part']])} and {', '.join(g['files'])}). Check the slots in Arrange Scans."+hint)
+   raise ValueError(f"Two slots are both '{g['part']}' ({', '.join(Path(f).name for f in seen[g['part']])} and {', '.join(Path(f).name for f in g['files'])}). Check the slots in Arrange Scans."+hint)
   seen.setdefault(g['part'],g['files'])
  # Fact: if a scan is named after a part (…_cd.png) and lies in a slot of another part, report it
  for g in layout:
   for f in g['files']:
    last=re.split(r'[_\- ]',Path(f).stem.lower())[-1]
    if last in PARTS and g['part'] and last!=g['part'] and not (last.startswith('insert') and g['part'].startswith('insert')):
-    emit('warning',message=f"{f} is named '{last}' but lies in the slot '{g['part']}'. Check the slots.")
+    emit('warning',message=f"{Path(f).name} is named '{last}' but lies in the slot '{g['part']}'. Check the slots.")
  if not layout:
   # Fact: if every file is named after its part (front, back, cd, inlay …), every scan is its own slot (for example a
   # CD: each part fits in one scan).
@@ -724,8 +868,9 @@ def scan(req,rows,work):
   # last word of the name: 'front', '2015_hold_me_front', 'Deena cd' …
   stems=[re.split(r'[_\- ]',Path(r['path']).stem.lower())[-1] for r in named]
   if named and all(stem in PARTS for stem in stems) and len(set(stems))==len(stems):
-   layout=[{'part':stem,'files':[Path(r['path']).name]} for stem,r in zip(stems,named)]
+   layout=[{'part':stem,'files':[r['path']]} for stem,r in zip(stems,named)]
    for r,stem in zip(named,stems):r['group']=stem;r['part']=stem
+   req=dict(req,slotReasons={stem:f'The source filename ends in {stem}.' for stem in stems})
    emit('status',message='Each file is named after its part; using one slot per file.')
  if not layout:
   raise ValueError('Put the scans in slots first (Arrange Scans…). Sleeve works only from your slots and the facts; it doesn’t guess which scans belong together.')
@@ -797,10 +942,16 @@ def same_pixels(a,b):
  with Image.open(a) as x,Image.open(b) as y:
   return x.size==y.size and ImageChops.difference(x.convert('RGB'),y.convert('RGB')).getbbox() is None
 
+def next_colour_path(source,folder):
+ stem=re.sub(r'(?:'+scan_legacy.COLOUR_COPY+r'(?:_\d+)?)+$','',source.stem)+'_color'
+ destination=folder/(stem+'.png');suffix=2
+ while destination.exists():
+  destination=folder/(stem+'_'+str(suffix)+'.png');suffix+=1
+ return destination
+
 def colour_copy(row,ref,strength,scope,i,total,lightness=0.,vividness=1.,target=None):
  import scan_colour as C
- src=Path(row['path']);output=colour_destination(src);stem=re.sub(r'(?:'+scan_legacy.COLOUR_COPY+r'(?:_\d+)?)+$','',src.stem)+'_color';dst=output/(stem+'.png');suffix=2
- while dst.exists():dst=output/(stem+'_'+str(suffix)+'.png');suffix+=1
+ src=Path(row['path']);output=colour_destination(src);dst=next_colour_path(src,output)
  emit('status',message=f'New color for {i+1} of {total}: {src.name}')
  temporary=output/('.proposal-'+uuid.uuid4().hex+'.png')
  if scope=='vinyl':
@@ -1016,6 +1167,35 @@ def clean_cd_dust(req, rows):
  emit('complete',message=label,path=str(output))
 
 
+def suggest_group_result(cmd, timeout):
+ """Read the sorter’s progress and bound the whole job, including its OCR subprocesses."""
+ global child
+ child=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True)
+ process=child
+ expired=threading.Event()
+ def stop():
+  expired.set()
+  with contextlib.suppress(ProcessLookupError):os.killpg(process.pid,signal.SIGKILL)
+ timer=threading.Timer(timeout,stop)
+ timer.daemon=True
+ timer.start()
+ result=None
+ try:
+  for line in process.stdout:
+   if line.startswith('SLEEVE_STEP '):
+    emit('status',message=line[12:].strip().capitalize()+'…')
+   elif line.startswith('{'):
+    try:result=json.loads(line)
+    except ValueError:pass
+  process.wait()
+ finally:
+  timer.cancel()
+  process.stdout.close()
+  child=None
+ if expired.is_set():raise subprocess.TimeoutExpired(cmd,timeout)
+ return result if process.returncode==0 else None
+
+
 def main():
  global CHECKING_AFTER_PROCESS
  req=json.loads(Path(sys.argv[1]).read_text());work=Path(sys.argv[1]).parent
@@ -1046,11 +1226,12 @@ def main():
   fmt_=str(req.get('format') or '');fmt_=fmt_ if fmt_ in ('cd','vinyl') else ''
   use={p:p for p in files}
   if is_cd(req):use=cd_readable(files)
-  cmd=[sys.executable,str(tool('scan_slots.py',req)),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*use.values()]
-  try:out=subprocess.run(cmd,capture_output=True,text=True,timeout=120+45*len(files))
-  except subprocess.TimeoutExpired:emit('complete',message='Looking for facts took too long. Drag the scans into the slots.');return
-  try:res=json.loads(out.stdout.strip().splitlines()[-1])
-  except (ValueError,IndexError):emit('complete',message='No slots filled in. Drag the scans into the slots.');return
+  sorter=tool('scan_slots.py',req)
+  packaging=['--'+req['packaging']] if sorter.name=='scan_cd.py' and req.get('packaging') in ('maxi','cardsleeve') else []
+  cmd=[sys.executable,str(sorter),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*packaging,*use.values()]
+  try:res=suggest_group_result(cmd,120+45*len(files))
+  except subprocess.TimeoutExpired:emit('complete',message='Automatic arrangement took too long.');return
+  if res is None:emit('complete',message='No slots could be filled automatically.');return
   back={v:k for k,v in use.items()}
   groups=[dict(g,files=[back.get(f,f) for f in g.get('files',[])]) for g in res.get('groups',[])];emit('groups',groups=groups)
   named=sum(g['part']!='unknown' for g in groups);loose=len(files)-sum(len(g['files']) for g in groups)
@@ -1086,7 +1267,11 @@ def main():
  else:raise ValueError('Unknown action.')
  if CHECKING_AFTER_PROCESS:
   audit_files(req,list(JOB_OUTPUTS.values()),action);CHECKING_AFTER_PROCESS=False
-  emit('complete',**(PENDING_COMPLETION or {'message':'Processing finished; visual check still open.'}))
+  completion=PENDING_COMPLETION or {'message':'Processing finished; visual check still open.'}
+  if action=='scan' and completion.get('path') and ' NOT MADE:' not in completion.get('message','') and not STOPPED.is_set():
+   from scan_checkpoint import FOLDER
+   shutil.rmtree(Path(completion['path'])/FOLDER,ignore_errors=True)
+  emit('complete',**completion)
 if __name__=='__main__':
  try:main()
  except SystemExit:raise

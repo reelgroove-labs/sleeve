@@ -14,14 +14,22 @@ struct StudioArrangeView: View {
                     Text("Sleeve puts the scans of one part together and names a slot only on facts. Check the names, choose a part for an unnamed slot, and drag what is wrong.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                    .help("Let Sleeve fill the slots for the scans that aren’t in a slot yet")
+                if model.suggesting {
+                    ProgressView().controlSize(.small)
+                    Button("Stop Sorting"){model.stopSuggestion()}
+                } else if !model.unassignedInputs.isEmpty && model.mediaFormat != "auto" {
+                    Button("Arrange Automatically"){model.suggestArrangement()}
+                }
                 Menu {
                     ForEach(slotParts,id:\.self){part in Button(partLabel(part)){model.addSlot(part:part)}}
                 } label:{Label("Add Slot",systemImage:"plus.rectangle")}.fixedSize()
                 Button("Clear"){model.clearArrangement()}.disabled(model.arrangedCount==0 && model.emptySlots.isEmpty)
                 Button("Done"){model.panel=nil}.keyboardShortcut(.defaultAction)
             }.padding(18)
-            if !model.suggestStatus.isEmpty {Text(model.suggestStatus).font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)}
+            if model.suggestStatus.isEmpty && model.mediaFormat=="auto" && !model.unassignedInputs.isEmpty {
+                Text("Choose CD or Vinyl in Settings to let Sleeve arrange your scans.").font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)
+            }
+            if !model.suggestStatus.isEmpty {Text(model.arrangementStatusLabel).font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)}
             Divider()
             HStack(spacing:0) {
                 tray.frame(width:230)

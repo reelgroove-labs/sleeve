@@ -260,7 +260,33 @@ def trim_fold_fringe(image, dpi):
     if confirmed.sum() < 24 or min(chunk.sum() for chunk in np.array_split(confirmed, 3)) < 6:
         return image
     depths = np.max(np.where(dark[confirmed], np.arange(1, reach+1), 0), axis=1)
-    return image[:, round(float(np.quantile(depths, .95))):]
+    trim = round(float(np.quantile(depths, .95)))
+    # An antialiased paper/shadow boundary can leave one sparse dark column after a confirmed trim.
+    if trim == reach and reach >= 2:
+        sample = gray[:, trim:trim+3]
+        reference = np.median(gray[:, trim+2:trim+6], axis=1)
+        remains = (reference >= 225) & (reference - sample[:, 0] >= 8)
+        next_column = (reference >= 225) & (reference - sample[:, 1] >= 8)
+        if remains.mean() >= .025 and next_column.sum() <= .6 * remains.sum():
+            trim += 1
+    # A fold can cast a broader, shallow shadow behind the first dark trace.
+    # Measure it only on a consistently pale, low-texture margin across the sheet.
+    span = round(2.4 * ppm)
+    if span < 12 or image.shape[1] < span:
+        return image[:, trim:]
+    wide = cv.cvtColor(image[guard:-guard, :span, :3], cv.COLOR_BGR2GRAY)
+    wide = wide.astype(np.float32) * (255 / maximum)
+    blocks = np.stack([np.median(block, axis=0) for block in np.array_split(wide, 35)])
+    pale = np.median(blocks[:, 3*span//4:], axis=1)
+    inner = blocks[:, span//6:3*span//4]
+    clean = np.quantile(wide[:, trim:], .05, axis=0).min() >= 205
+    has_shadow = ((pale >= 230) & (((pale[:, None] - inner) >= 5).sum(axis=1) >= round(.45 * ppm)))
+    if clean and has_shadow.sum() >= 24 and min(b.sum() for b in np.array_split(has_shadow, 3)) >= 6:
+        runs = (pale[has_shadow, None] - blocks[has_shadow] >= 4).mean(axis=0)
+        depths = np.flatnonzero(runs[:3*span//4] >= .25)
+        if depths.size and depths[-1] < 3*span//4 - 1:
+            trim = max(trim, int(depths[-1])+1)
+    return image[:, trim:]
 
 
 def crop_insert(scan, dpi, margin):

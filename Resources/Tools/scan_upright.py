@@ -10,6 +10,7 @@ import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__))
 OCR = os.path.join(HERE, 'sleeve_ocr')
 TESSERACT_CD = os.environ.get('SLEEVE_CD_TESSERACT') == '1'
+TESSERACT_RECORD = os.environ.get('SLEEVE_RECORD_TESSERACT') == '1'
 READABLE_MIN = 40     # without known text: at least this many letters of real text in the best orientation (as for a sleeve)
 CLEAR = 2.0          # the best orientation must give at least this many times more text than the second best
 MATCH = 0.85         # how equal a piece of text must be to a known word
@@ -313,11 +314,22 @@ def read_after_preparing(path):
             return None
 
 
-def ocr_lines(view):
+def ocr_lines(view, precise_record=False):
     """Lines that were read, with their box in pixels (x0, y0, x1, y1), through sleeve_ocr --boxes."""
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, view)
-        if TESSERACT_CD:
+        if precise_record:
+            try:
+                command = [sys.executable, os.path.join(HERE, 'cd_ocr', 'recognize.py'), p, '--boxes']
+                out = subprocess.run(command, capture_output=True, text=True, timeout=16, check=True).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = ''
+        elif TESSERACT_RECORD:
+            global FAST_READS
+            out = run_ocr([p, '--fast-boxes'], 15)
+            if out.strip():
+                FAST_READS += 1
+        elif TESSERACT_CD:
             out = run_ocr([p, '--boxes'], 15)
         else:
             out = ''
@@ -339,7 +351,6 @@ def ocr_lines(view):
                     out = more or ''
                 if out.strip() or ocr_unavailable():
                     if out.strip() and mode == '--fast-boxes':
-                        global FAST_READS
                         FAST_READS += 1                        # Sleeve 0.5.60: read in fast mode only (message in the result)
                     break
                 time.sleep(0.3 * (attempt + 1))
@@ -565,6 +576,48 @@ def level_label(label, coarse, words):
 RIM_MM = 44.0        # edge text of a 12" label runs around outside this radius (mm from the centre)
 
 
+def confirm_record_text(path, words, px_mm, result):
+    """Independently read straight track titles after the coarse orientation search."""
+    if not TESSERACT_RECORD or not _clear(result, words) or len(words) < 4:
+        return result
+    angle, scores, hits = result
+    image = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    h, w = image.shape[:2]
+    radius = min(round(LABEL_MM / 2 * px_mm), h // 2, w // 2)
+    if radius < 2:
+        return result
+    view = image[h//2-radius:h//2+radius, w//2-radius:w//2+radius, :3]
+    centre = (radius, radius)
+    turn = cv2.getRotationMatrix2D(centre, -angle, 1)
+    view = cv2.warpAffine(view, turn, (2*radius, 2*radius), flags=cv2.INTER_CUBIC,
+                          borderValue=(255, 255, 255))
+    # Keep the straight text away from the circular rim. A solid circular mask
+    # can make Tesseract segment the entire label as one graphical object.
+    y_inset, x_inset = round(.24 * radius), round(.30 * radius)
+    view = view[y_inset:2*radius-y_inset, x_inset:2*radius-x_inset]
+    tracks = {norm(title): title for title in words[2:] if len(norm(title)) >= 3}
+    longest_first = sorted(tracks, key=len, reverse=True)
+    def read_titles(preview):
+        titles = set()
+        for line in ocr_lines(preview, precise_record=True):
+            if abs(line['direction']) < 8:
+                text = norm(line['text'])
+                title = next((tracks[key] for key in longest_first if found(key, text)), None)
+                if title:
+                    titles.add(title)
+        return titles
+    titles = read_titles(view)
+    if len(titles) < 2:
+        # Pale or textured paper can hide narrow print in the normal colour view.
+        gray = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)
+        block = max(3, (round(min(view.shape[:2]) / 28) | 1))
+        clean = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, block, 12)
+        titles |= read_titles(cv2.cvtColor(clean, cv2.COLOR_GRAY2BGR))
+    if len(titles) >= 2:
+        return angle, scores, hits + ['tracklist confirmed with Tesseract: ' + ', '.join(sorted(titles))]
+    return result
+
+
 def disc_angle(path, words, px_mm):
     """Record: read only the label (centre, full resolution), turned in steps. The angle at which the known text reads
     best is upright. Returns (clockwise angle, score per tested angle, words that were read).
@@ -574,11 +627,11 @@ def disc_angle(path, words, px_mm):
     without the edge; that only counts if it is clear then (otherwise it stays DOUBT)."""
     first = _disc_angle(path, words, px_mm)
     if _clear(first, words):
-        return first
+        return confirm_record_text(path, words, px_mm, first)
     second = _disc_angle(path, words, px_mm, RIM_MM)
     if _clear(second, words):
         print('label: rim text left out, upright from the straight text', file=sys.stderr)
-        return second[0], second[1], second[2] + ['rim text left out']
+        return confirm_record_text(path, words, px_mm, (second[0], second[1], second[2] + ['rim text left out']))
     if words:
         # Vision is not invariant under a half-turn. If neither view gives
         # reliable text, read an exact half-turn of the same label pixels.
@@ -594,9 +647,10 @@ def disc_angle(path, words, px_mm):
         tracks = any(re.search(r'level: track(?:list| direction) \(([2-9]|[1-9][0-9]+) lines\)', text)
                      for text in third[2])
         if tracks and _clear(third, words):
-            return ((float(third[0]) + 180) % 360,
-                    {(float(angle) + 180) % 360: score for angle, score in third[1].items()},
-                    third[2] + ['track rows confirmed in a half-turn OCR view'])
+            translated = ((float(third[0]) + 180) % 360,
+                          {(float(angle) + 180) % 360: score for angle, score in third[1].items()},
+                          third[2] + ['track rows confirmed in a half-turn OCR view'])
+            return confirm_record_text(path, words, px_mm, translated)
     return first
 
 

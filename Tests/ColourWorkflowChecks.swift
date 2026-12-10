@@ -62,6 +62,44 @@ import SwiftUI
         let project=root.appendingPathComponent("Same.sleeveproject")
         model.rememberProject(URL(fileURLWithPath:project.path,isDirectory:false));model.rememberProject(URL(fileURLWithPath:project.path,isDirectory:true))
         try check(model.recentProjects.count==1,"A project is in the list once")
+        let review=StudioModel(libraryDirectory:root.appendingPathComponent("ReviewReturn"))
+        let front=MediaItem(url:cover,part:"front")
+        var side=MediaItem(url:a,part:"sidea",source:b)
+        side.scans=[b.path]
+        side.assignmentEvidence="Recognised side A"
+        side.verdict="DOUBT"
+        side.why=["which way is up: no text could be read clearly"]
+        side.choices=["keep","rotate90","rotate180","rotate270"]
+        review.inputs=[MediaItem(url:b,part:"sidea",group:"original-slot")]
+        review.outputs=[front,side]
+        review.updateReview(front){$0.notes="Keep this note"}
+        review.updateReview(side){$0.notes="Check the vinyl colour"}
+        review.openColourFromReview()
+        review.returnToScanReview()
+        try check(review.showReview && review.outputs==[front,side],"Returning without an edit should retain both results")
+        review.openColourFromReview()
+        review.referenceURL=resources.appendingPathComponent("Samples/Orange-reference.png")
+        review.start();try await wait(review)
+        try check(review.outputs.count==1 && review.outputs[0].url != side.url)
+        let savedReview=review.captureProject().workspace
+        try check(savedReview.mode == .scans && savedReview.outputs.count==2,"Autosave must retain the scan review")
+        review.returnToScanReview()
+        let changed=review.outputs.first{$0.id==side.id}!
+        try check(review.showReview && review.inputs.first?.group=="original-slot")
+        try check(review.outputs.first==front && review.review(for:front).notes=="Keep this note")
+        try check(changed.url != side.url && changed.previousVersion==side.url && changed.source==side.source)
+        try check(changed.assignmentEvidence==side.assignmentEvidence && review.review(for:changed).notes=="Check the vinyl colour")
+        try check(!review.review(for:changed).completed,"The new colour image must still be reviewed")
+        let beforeTurn=try Data(contentsOf:changed.url)
+        review.decide(changed,"rotate90");try await wait(review)
+        try check(review.outputs.count==2 && review.outputs.first==front,"Turning a color copy must replace its review row")
+        let turned=review.outputs.last!
+        try check(turned.previousVersion==changed.url && turned.verdict=="GOOD")
+        try check(turned.colourSource==changed.colourSource && turned.scans==side.scans)
+        try check(review.review(for:turned).audit?.colourApplied==true && review.review(for:turned).notes=="Check the vinyl colour")
+        try check(!review.review(for:turned).completed)
+        let retainedColour=try Data(contentsOf:changed.url)
+        try check(retainedColour==beforeTurn,"The previous color copy must be kept")
         print("Both sides at once, sleeves excluded, new colours visible at once, results stay together and originals are identical.")
     }
 }

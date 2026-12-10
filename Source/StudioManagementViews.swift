@@ -26,7 +26,7 @@ struct StudioQueueView: View {
                             if !item.detail.isEmpty && item.state != .done {Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(4)}
                             HStack {
                                 Button(item.state == .done ? "View Final Check" : "View Settings"){model.viewQueuedItem(item.id)}
-                                if [.failed,.cancelled,.interrupted].contains(item.state) {Button("Queue Again"){model.retryQueuedItem(item.id)}}
+                                if [.failed,.cancelled,.interrupted].contains(item.state) {Button(scanCheckpointExists(item.project.workspace.lastJobFolder) ? "Resume in Queue" : "Queue Again"){model.retryQueuedItem(item.id)}}
                                 Spacer()
                                 Button{model.moveQueuedItem(item.id,by:-1)}label:{Image(systemName:"arrow.up")}.help("Earlier in Queue")
                                 Button{model.moveQueuedItem(item.id,by:1)}label:{Image(systemName:"arrow.down")}.help("Later in Queue")
@@ -56,7 +56,11 @@ struct StudioReviewView: View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 VStack(alignment:.leading,spacing:5){Text("Final Check").font(.system(size:26,weight:.semibold,design:.serif));Text("\(model.reviewCount) of \(model.outputs.count) images approved by you · \(model.titleForEdition)").font(.caption).foregroundStyle(.secondary)}
-                Spacer();Button("Close"){model.showReview=false}.keyboardShortcut(.cancelAction)
+                Spacer()
+                if model.mode == .scans && model.outputs.contains(where:{!$0.part.hasPrefix("cd")}) {
+                    Button("Adjust Color…"){model.openColourFromReview()}.disabled(model.busy || model.queueRunning || model.outputs.contains(where:{$0.partial}))
+                }
+                Button("Close"){model.showReview=false}.keyboardShortcut(.cancelAction)
             }
             Text("Readability and round crops are measured. You judge whether the image is complete, the release is right and the color is as wanted. Processed doesn't mean approved yet.").font(.caption).foregroundStyle(.secondary)
             ScrollView {
@@ -76,11 +80,14 @@ struct StudioReviewCard:View {
     @ObservedObject var model:StudioModel
     let item:MediaItem
     @State private var dustStrength="off"
+    @State private var showingPixelReview=false
     var record:ReviewRecord{model.review(for:item)}
     var body:some View {
         HStack(alignment:.top,spacing:18) {
             VStack(spacing:10) {
                 StudioThumbnail(url:item.url,maxPixel:320).frame(width:140,height:140).background(studioPaper,in:RoundedRectangle(cornerRadius:10))
+                Button("Inspect at 1:1…"){showingPixelReview=true}.font(.caption)
+                    .sheet(isPresented:$showingPixelReview){StudioPixelReview(item:item)}
                 Button("Open Full Image"){NSWorkspace.shared.open(item.url)}.font(.caption)
                 Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([item.url])}.font(.caption)
                 if let path=item.seamDetails, FileManager.default.fileExists(atPath:path) {
@@ -124,9 +131,49 @@ struct StudioReviewCard:View {
                     Toggle("File name matches this release",isOn:Binding(get:{record.nameApproved},set:{v in model.updateReview(item){$0.nameApproved=v}}))
                     Toggle(record.audit?.colourApplied == true ? "Reference photo and color approved" : record.audit?.colourKnown == true ? "Scan color kept on purpose" : "Color of this file approved",isOn:Binding(get:{record.colourApproved},set:{v in model.updateReview(item){$0.colourApproved=v}}))
                 }.font(.system(size:12)).disabled(model.busy || record.audit?.readable != true || record.stale || item.partial)
+                if item.assignmentEvidence != nil || item.upright != nil || !(item.scans ?? []).isEmpty {
+                    StudioPartEvidence(item:item)
+                }
                 TextField("Note (optional)",text:Binding(get:{record.notes},set:{v in model.updateReview(item){$0.notes=v}}),axis:.vertical).textFieldStyle(.roundedBorder).font(.caption).disabled(model.busy)
             }
         }.padding(16).background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:12))
+    }
+}
+
+struct StudioPartEvidence: View {
+    let item:MediaItem
+
+    var body: some View {
+        DisclosureGroup("How Sleeve decided") {
+            VStack(alignment:.leading,spacing:4) {
+                if let evidence=item.assignmentEvidence {
+                    Text("Assignment").fontWeight(.semibold)
+                    Text(evidence)
+                }
+                if let scans=item.scans,!scans.isEmpty {
+                    Text("Source scans").fontWeight(.semibold)
+                    ForEach(scans,id:\.self) { path in
+                        Text(URL(fileURLWithPath:path).lastPathComponent).textSelection(.enabled)
+                    }
+                }
+                if let upright=item.upright {
+                    Text("Orientation").fontWeight(.semibold)
+                    if upright.verdict=="DOUBT" {
+                        Text("Sleeve did not confirm which way is up.")
+                    } else if let angle=upright.rotate_clockwise {
+                        let turn=(angle+360).truncatingRemainder(dividingBy:360)
+                        Text("Orientation turn: \(turn, specifier: "%.2f")° clockwise")
+                    }
+                    if let tilt=upright.text_tilt_deg ?? upright.card_tilt_deg, tilt != 0 {
+                        Text("Fine alignment: \(tilt, specifier: "%.2f")°")
+                    }
+                    ForEach(Array((upright.read_upright ?? []).enumerated()),id:\.offset) { _, line in
+                        Text(line).textSelection(.enabled)
+                    }
+                }
+            }.font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.top,4)
+        }.font(.caption)
     }
 }
 

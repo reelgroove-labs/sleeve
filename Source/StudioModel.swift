@@ -31,6 +31,13 @@ enum WorkMode: String, CaseIterable, Identifiable, Codable {
     var icon: String { switch self {case .scans:return "scanner";case .colour:return "slider.horizontal.3";case .names:return "tag"} }
     var caption: String { switch self {case .scans:return "One release · CD and vinyl separately";case .colour:return "Make color copies of the checked images";case .names:return "Check the names and save new copies"} }
 }
+struct OrientationEvidence: Hashable, Codable {
+    var rotate_clockwise: Double?
+    var text_tilt_deg: Double?
+    var card_tilt_deg: Double?
+    var read_upright: [String]?
+    var verdict: String?
+}
 struct MediaItem: Identifiable, Hashable, Codable {
     var id = UUID()
     var url: URL
@@ -51,6 +58,8 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var message:String? = nil
     var applied:String? = nil
     var seamDetails:String? = nil
+    var upright: OrientationEvidence? = nil
+    var assignmentEvidence: String? = nil
     var title: String { url.lastPathComponent }
 }
 struct NameProposal: Codable, Identifiable {
@@ -61,7 +70,7 @@ struct NameProposal: Codable, Identifiable {
     var mtime: Int64
     var id: String { source }
 }
-struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var dustSource:String?; var replace:Bool? }
+struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var upright:OrientationEvidence?; var assignmentEvidence:String?; var dustSource:String?; var replace:Bool?; var previousVersion:String? }
 struct BridgeEvent: Decodable {
     var event: String
     var message: String?
@@ -154,6 +163,9 @@ final class PipeReader: @unchecked Sendable {
     @Published var proposals: [NameProposal] = []
     @Published var outputFolder: URL?
     @Published var lastJobFolder: URL?
+    var interruptedScan: StudioProject?
+    var interruptedScanURL: URL?
+    var canResumeScan: Bool { mode == .scans && scanCheckpointExists(lastJobFolder) }
     @Published var measuredProgress: Double?
     @Published var currentPart: Int?
     @Published var totalParts: Int?
@@ -202,6 +214,7 @@ final class PipeReader: @unchecked Sendable {
     @Published var cropTarget: MediaItem?
     @Published var retryTarget: MediaItem?
     var editingSession: StudioEditingSession?
+    @Published var reviewBeforeColour: WorkspaceSnapshot?
     var lastEditingWasRetry=false
     var activeScanRecipe: StudioScanRecipe?
     var activeProcessedPaths:[URL]?
@@ -233,7 +246,7 @@ final class PipeReader: @unchecked Sendable {
     var canStart: Bool {
         guard !busy, inputCount > 0, (mode == .colour || outputFolder != nil) else { return false }
         switch mode {
-        case .scans:return true
+        case .scans:return !suggesting
         case .colour:return referenceURL != nil && !colourTargets.isEmpty
         case .names:return !proposals.isEmpty
         }
@@ -250,6 +263,11 @@ final class PipeReader: @unchecked Sendable {
     }
     func changeMode(_ newMode: WorkMode) {
         guard !busy,newMode != mode else{return}
+        if reviewBeforeColour != nil {
+            returnToScanReview()
+            if newMode == mode {return}
+            showReview=false
+        }
         let preferredURL=selected?.url
         cancelReleaseAdvice(clear:true)
         if newMode != mode && !outputs.isEmpty {inputs=mode == .colour ? mergedColourInputs : outputs.map{MediaItem(url:$0.url,part:$0.part)};outputs=[];proposals=[];stateText="Result images ready for the next step"}
@@ -259,7 +277,7 @@ final class PipeReader: @unchecked Sendable {
     func newEdition() {
         guard !busy else{return}
         cancelReleaseAdvice(clear:true);cancelReleaseLoading();cancelSuggestion()
-        saveExistingProject();restoringProject=true;defer{restoringProject=false}
+        saveExistingProject();reviewBeforeColour=nil;restoringProject=true;defer{restoringProject=false}
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
@@ -286,6 +304,10 @@ final class PipeReader: @unchecked Sendable {
         if mode == .scans {
             let folders=Set((inputs.map{$0.url}+files).map{$0.deletingLastPathComponent().path})
             guard folders.count<=1 else{errorMessage="Process one release from one source folder. Choose ‘New Release’ first for another folder.";return}
+        }
+        if mode == .scans && files.contains(where:{file in !inputs.contains(where:{$0.url==file})}) {
+            cancelSuggestion()
+            suggestStatus=""
         }
         for url in files where !inputs.contains(where:{$0.url==url}) {
             var part=inferredPart(url.lastPathComponent)
@@ -350,14 +372,21 @@ final class PipeReader: @unchecked Sendable {
     func previewNames() {proposals=[];launch(action:"namesPreview")}
     func start() {
         switch mode {
-        case .scans:launch(action:"scan")
+        case .scans:if !suggesting {launch(action:"scan",extra:resumeScanRequest())}
         case .colour:launch(action:"colour")
         case .names:launch(action:"namesApply")
         }
     }
     func decide(_ item:MediaItem,_ choice:String) {
         guard let scans=item.scans,!scans.isEmpty else{errorMessage="This part has no scans recorded; process it again with slots.";return}
-        launch(action:"decide",rowsOverride:[item],extra:["part":item.part,"scans":scans,"choice":choice,"path":item.url.path])
+        var decision:[String:Any]=["part":item.part,"scans":scans,"choice":choice,"path":item.url.path]
+        if item.colourSource != nil {
+            decision["colourCopy"]=true
+            decision["why"]=item.why ?? []
+            decision["choices"]=item.choices ?? []
+            decision["seamDetails"]=item.seamDetails
+        }
+        launch(action:"decide",rowsOverride:[item],extra:decision)
     }
     func cancel() {
         guard let p=process,p.isRunning else{return}
@@ -402,7 +431,7 @@ final class PipeReader: @unchecked Sendable {
             if let ref=referenceURL{req["reference"]=ref.path}
             if action=="namesApply" {req["proposals"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(proposals))}
             for (key,value) in extra {req[key]=value}
-            if action=="scan" {req["useColour"]=false}
+            if action=="scan" {req["useColour"]=false;req["slotReasons"]=slotNotes}
             activeScanRecipe=action=="scan" ? StudioScanRecipe(inputs:rows,discogs:req["discogs"] as? String ?? "",variant:req["variant"] as? String ?? "",useNames:req["useNames"] as? Bool ?? true,useColour:req["useColour"] as? Bool ?? false,labelExpandMM:enlargeLabel ? 1 : 0) : nil
             let request=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:req,options:.prettyPrinted).write(to:request)
             componentPhaseClocks=[:];componentDetails=[:];activePartCount=1
@@ -410,7 +439,7 @@ final class PipeReader: @unchecked Sendable {
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
             else if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(action) {outputs=[];showResults=false}
             let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
-            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
+            var env=StudioDiscogsCredential.environment();env["SLEEVE_APP_VERSION"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String;env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
             let pipe=Pipe();p.standardOutput=pipe;p.standardError=pipe;let token=UUID();currentToken=token
             let lineReader=PipeReader{[weak self] event in
                 DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.receive(event)}
@@ -433,7 +462,8 @@ final class PipeReader: @unchecked Sendable {
         switch event.event {
         case "audit":
             for var audit in event.audits ?? [] {
-                if let source=outputs.first(where:{$0.url.path==audit.path})?.source,
+                let item=outputs.first(where:{$0.url.path==audit.path})
+                if let source=item?.previousVersion ?? item?.source,
                    let previous=reviews[source.path],previous.signature==fileFingerprint(source) {
                     audit.colourApplied = audit.colourApplied || (previous.audit?.colourApplied ?? false)
                     audit.namesApplied = audit.namesApplied || (previous.audit?.namesApplied ?? false)
@@ -465,7 +495,11 @@ final class PipeReader: @unchecked Sendable {
         case "log":
             logText += (event.message ?? "")+"\n"
             if logText.count>100_000{logText=String(logText.suffix(100_000))}
-        case "destination":if let p=event.path{lastJobFolder=URL(fileURLWithPath:p)}
+        case "destination":
+            if let path=event.path {
+                lastJobFolder=URL(fileURLWithPath:path)
+                if activeAction=="scan" && editingSession==nil {saveScanDestination()}
+            }
         case "references":
             references=(event.files ?? []).map{MediaItem(url:URL(fileURLWithPath:$0.path))};referenceURL=nil;referenceFromDiscogs=true
             stateText=event.message ?? "Choose a reference photo"
@@ -473,16 +507,24 @@ final class PipeReader: @unchecked Sendable {
         case "outputs":
             for file in event.files ?? [] {
                 let url=URL(fileURLWithPath:file.path)
-                if let i=outputs.firstIndex(where:{$0.url==url}),file.verdict != nil {
-                    // decision applied: same file, new verdict (new id so the preview refreshes)
-                    var item=outputs[i];item.id=UUID();item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails
+                let previousURL=file.previousVersion.map{URL(fileURLWithPath:$0)}
+                if let i=outputs.firstIndex(where:{$0.url==(previousURL ?? url)}),file.verdict != nil {
+                    var item=outputs[i]
+                    if let previousURL {
+                        let notes=review(for:item).notes
+                        item.url=url;item.previousVersion=previousURL
+                        reviews[url.path]=ReviewRecord(signature:fileFingerprint(url),notes:notes)
+                    } else {reviews[url.path]=nil}
+                    let wasSelected=selectedID==item.id
+                    item.id=UUID();item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails;item.upright=file.upright;item.assignmentEvidence=file.assignmentEvidence ?? item.assignmentEvidence
                     if let scans=file.scans {item.scans=scans}
-                    outputs[i]=item;reviews[url.path]=nil
+                    outputs[i]=item
+                    if wasSelected {selectedID=item.id}
                 } else if !outputs.contains(where:{$0.url==url}){
                     let source=file.source.flatMap{$0.isEmpty ? nil : URL(fileURLWithPath:$0)}
                     let part=file.part ?? inferredPart(url.lastPathComponent)
                     var item=MediaItem(url:url,part:part,source:source,partial:file.partial ?? false)
-                    item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.scans=file.scans;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails
+                    item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.scans=file.scans;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails;item.upright=file.upright;item.assignmentEvidence=file.assignmentEvidence ?? item.assignmentEvidence
                     item.dustSource=file.dustSource.map{URL(fileURLWithPath:$0)}
                     if activeAction=="colour" {mergeColourOutput(item)} else {outputs.append(item)}
                 }
@@ -508,13 +550,19 @@ final class PipeReader: @unchecked Sendable {
             showResults=true;selectedID=outputs.first(where:{activeColourOutputPaths.contains($0.url.path)})?.id;compare=0
         }
         if editingSession != nil && outputs.count != 1 && status==0 && receivedComplete && !cancelled {errorMessage="The new run didn't produce exactly one image. The previous results are kept."}
-        let success=status==0 && receivedComplete && !cancelled && (editingSession==nil || outputs.count==1)
+        let success=status==0 && receivedComplete && !cancelled && errorMessage==nil && (editingSession==nil || outputs.count==1)
         if !success && ["scan","colour","namesApply","manualCrop","cdDust","cdSpot"].contains(activeAction) {for i in outputs.indices where activeAction != "colour" || activeColourOutputPaths.contains(outputs[i].url.path) {outputs[i].partial=true}}
         activeProcessedPaths=outputs.filter{activeAction != "colour" || activeColourOutputPaths.contains($0.url.path)}.map{$0.url}
+        let wasPartEdit=editingSession != nil
         let edited=finishEditing(success:success)
         if edited {showResults=true;if success{showReview=true}}
         recordFinishedRun(action:activeAction,success:success)
         saveExistingProject()
+        if activeAction=="scan" && activeQueueID==nil && !wasPartEdit {
+            if success {
+                interruptedScan=nil;interruptedScanURL=nil;persistLibrary()
+            } else if canResumeScan {saveScanDestination()}
+        }
         finishQueueItem(success:success,detail:stateText)
     }
 }

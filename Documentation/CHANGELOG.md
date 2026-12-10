@@ -1,3 +1,38 @@
+# 0.5.84 — Scan and review fixes
+
+- Keep scans with identical filenames assigned to their own parts.
+- Preserve color adjustments when turning an image in Final Check.
+- Reprocess unreadable saved parts when resuming a scan job.
+
+# 0.5.83 — Resume processing and review results
+
+- Resume interrupted scan jobs from completed parts.
+- Show scan assignment and orientation evidence in Final Check.
+- Confirm the release format and packaging before arranging scans.
+- Adjust color from Final Check and return to the same review.
+
+# 0.5.82 — Native-pixel inspection
+
+- Inspect corners, edges, and round rims at native pixel size in Final Check.
+- Show a matching source scan beside the export and mark the corresponding point.
+- Review marked vinyl seams using recorded source geometry when available.
+
+# 0.5.81 — Automatic arrangement and source checks
+
+- Improve automatic arrangement for CD packages, foldouts and record sets.
+- Refine CD edge detection and use verified tracklist text to check orientation.
+- Keep rectangular CD print square to the paper edge during text alignment.
+- Recheck deep paper-edge trims against the scan across CD packaging types.
+- Prevent large text-based turns from overriding a matched CD photo.
+- Confirm unique, exact release numbers with fast text recognition before trying the accurate reader.
+- Cross-check record alignment, rim warnings and fold seams against source scans.
+- Explain when a picture side has no label or tracklist to verify orientation.
+
+# 0.5.80 — Embossed sticker orientation
+
+- Orient dark embossed stickers automatically with the optional Tesseract reader.
+- Include the optional reader installer in the macOS download.
+
 # 0.5.79 — CD alignment
 
 - Refine CD alignment using straight text and printed frames.

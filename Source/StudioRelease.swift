@@ -10,8 +10,16 @@ struct ReleaseInfo: Codable, Equatable {
     var transparent:String?; var transparentWhy:String?   // 'yes' / 'no' / 'unknown' from Discogs (scan_release.transparency)
 }
 
-let packagingChoices:[(String,String)] = [("jewel","Jewel case"),("slimjewel","Slim jewel case"),("superjewel","Super Jewel Box"),
-                                          ("digipak","Digipak"),("digisleeve","Digisleeve"),("cardsleeve","Cardboard sleeve"),("sleeve","Sleeve (vinyl)"),("gatefold","Gatefold sleeve (vinyl)"),("unknown","Other / unknown")]
+let packagingChoices:[(String,String)] = [("jewel","Jewel case"),("slimjewel","CD single – slim jewel case"),("superjewel","Super Jewel Box"),
+                                          ("digipak","Digipak"),("digisleeve","Digisleeve"),("cardsleeve","CD single – cardboard sleeve"),("maxi","Maxi single – folded cover and insert"),("sleeve","Sleeve (vinyl)"),("gatefold","Gatefold sleeve (vinyl)"),("unknown","Other / unknown")]
+
+func packagingOptions(for format:String)->[(String,String)] {
+    packagingChoices.filter { option in
+        if format=="auto" || option.0=="unknown" {return true}
+        let vinyl=["sleeve","gatefold"].contains(option.0)
+        return format=="vinyl" ? vinyl : !vinyl
+    }
+}
 
 extension StudioModel {
     private var releaseMemoryURL:URL? { inputs.first.map{$0.url.deletingLastPathComponent().appendingPathComponent(".sleeve-release.json")} }
@@ -19,12 +27,13 @@ extension StudioModel {
     /// After dragging in: take over a release confirmed before for this folder, otherwise show the window.
     func offerReleaseConfirmation() {
         guard !inputs.isEmpty,!restoringProject,!queueRunning else{return}
-        if releaseConfirmed {return}
+        if releaseConfirmed {suggestWhenFormatIsKnown();return}
         if let saved=rememberedRelease() {
             discogs=saved.discogs;releaseYear=saved.year;packaging=saved.packaging;mediaFormat=saved.format;releaseInfo=saved.info;releaseConfirmed=true
             lightCorrection=saved.transparent ?? (saved.info?.transparent=="yes")
             releaseStatus="Release remembered for these scans: \(saved.info?.title ?? saved.discogs)"
             if emptySlots.isEmpty && arrangedCount==0, let parts=saved.info?.slots {for part in parts {addSlot(part:part)}}
+            suggestWhenFormatIsKnown()
             return
         }
         DispatchQueue.main.async {[weak self] in
@@ -38,7 +47,11 @@ extension StudioModel {
     func linkChanged(from old:String) {
         cancelReleaseAdvice();proposals=[];references=[];if referenceFromDiscogs {referenceURL=nil}
         func key(_ link:String)->String {link.range(of:#"/(release|master)/\d+"#,options:.regularExpression).map{String(link[$0])} ?? link.trimmingCharacters(in:.whitespacesAndNewlines)}
-        if key(old) != key(discogs) {forgetRelease()}
+        if key(old) != key(discogs) {
+            cancelSuggestion()
+            suggestStatus=""
+            forgetRelease()
+        }
     }
     /// What you chose yourself without a Discogs release (format, packaging) stays.
     func forgetRelease() {
@@ -86,12 +99,23 @@ extension StudioModel {
         } catch {releaseLoading=false;releaseProcess=nil;releaseStatus="The release couldn't be loaded."}
     }
 
+    /// One disc and the two printed faces of one slimline promo insert.
+    var hasTwoSidedPromoInsert: Bool {
+        guard packaging == "slimjewel", let info=releaseInfo, info.format=="cd",
+              info.formatText.range(of:"Promo",options:.caseInsensitive) != nil else{return false}
+        return info.slots.filter{$0.hasPrefix("cd")} == ["cd"] && inputs.filter{!$0.reference}.count == 3
+    }
+
+    func partForConfirmedPackaging(_ part:String) -> String {
+        hasTwoSidedPromoInsert && part=="back" ? "insert" : part
+    }
+
     /// "Yes, this is right": record format, packaging and year, make slots, remember per folder.
     func confirmRelease() {
         guard let info=releaseInfo else{return}
         if info.format=="cd" || info.format=="vinyl" {mediaFormat=info.format}
         if releaseYear.trimmingCharacters(in:.whitespaces).isEmpty {releaseYear=info.year}
-        var parts=info.slots
+        var parts=info.format=="cd" && (packaging=="maxi" || hasTwoSidedPromoInsert) ? ["front","insert"] + info.slots.filter{$0.hasPrefix("cd")} : info.slots
         if info.format=="vinyl" && packaging=="gatefold" && !parts.contains("inside") {parts.insert("inside",at:min(2,parts.count))}
         if info.format=="vinyl" && packaging != "gatefold" {parts.removeAll{$0=="inside"}}
         let existing=Set(slots.map{$0.part})
@@ -99,7 +123,7 @@ extension StudioModel {
             for part in parts where !existing.contains(part) {
                 let slot=addSlot(part:part)
                 // a scan already named after this part (front.jpeg, cd.png …) goes into this slot at once
-                if let item=unassignedInputs.first(where:{partFromName($0.url)==part}) {assign(item.id,to:slot)}
+                if let item=unassignedInputs.first(where:{partFromName($0.url).map(partForConfirmedPackaging)==part}) {assign(item.id,to:slot)}
             }
         }
         releaseConfirmed=true;panel=nil
@@ -121,7 +145,9 @@ extension StudioModel {
         findReleaseAdvice(recognize:(adviceArtist+adviceTitle+adviceBarcode+adviceCatalog).isEmpty)   // nothing to search with yet: read the scans
     }
     func skipRelease() {
-        forgetRelease();discogs="";releaseConfirmed=true;panel=nil;releaseStatus="No Discogs release. Choose CD or vinyl and the packaging yourself."
+        forgetRelease();discogs="";releaseConfirmed=true;panel=nil
+        releaseStatus=mediaFormat=="auto" ? "No Discogs release. Choose CD or Vinyl to arrange the scans automatically." : "No Discogs release."
+        suggestWhenFormatIsKnown()
     }
 }
 

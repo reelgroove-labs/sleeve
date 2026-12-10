@@ -5,6 +5,40 @@ joins partial scans and names the files from Discogs.
 
 ![Sleeve](Artwork/Sleeve.png)
 
+## New in 0.5.84
+
+- Keep scans with identical filenames assigned to their own parts.
+- Preserve color adjustments when turning an image in Final Check.
+- Reprocess unreadable saved parts when resuming a scan job.
+
+## New in 0.5.83
+
+- Resume interrupted scan jobs from completed parts.
+- Show scan assignment and orientation evidence in Final Check.
+- Confirm the release format and packaging before arranging scans.
+- Adjust color from Final Check and return to the same review.
+
+## New in 0.5.82
+
+- Inspect corners, edges, and round rims at native pixel size in Final Check.
+- Show a matching source scan beside the export and mark the corresponding point.
+- Review marked vinyl seams using recorded source geometry when available.
+
+## New in 0.5.81
+
+- Improve automatic arrangement for CD packages, foldouts and record sets.
+- Refine CD edge detection and use verified tracklist text to check orientation.
+- Keep rectangular CD print square to the paper edge during text alignment.
+- Recheck deep paper-edge trims against the scan across CD packaging types.
+- Prevent large text-based turns from overriding a matched CD photo.
+- Confirm unique, exact release numbers with fast text recognition before trying the accurate reader.
+- Cross-check record alignment, rim warnings and fold seams against source scans.
+- Explain when a picture side has no label or tracklist to verify orientation.
+
+## New in 0.5.80
+
+- Automatically orient dark embossed stickers when the optional Tesseract reader finds clear text.
+
 ## New in 0.5.79
 
 - Refine CD alignment using straight text and printed frames.
@@ -71,7 +105,7 @@ Older changes are in the [changelog](Documentation/CHANGELOG.md).
 You need a Mac with Apple Silicon and macOS 14 or later. Sleeve is a preview and has been
 tested on one Mac.
 
-1. Download `Sleeve-0.5.79.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
+1. Download `Sleeve-0.5.84-macOS-arm64.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
    unzip it and move Sleeve to your Applications folder.
 2. Install [Python 3.11](https://www.python.org/downloads/macos/).
 3. Install the image components once: choose **Code › Download ZIP** on this page, unzip it,
@@ -81,7 +115,7 @@ tested on one Mac.
 
 ### Optional CD text recognition
 
-Install Node.js with npm, then open **Install CD Text Recognition.command** in the extracted download. Sleeve uses the installed Tesseract engine for CD discs. The macOS reader is used if the optional component is absent.
+Install Node.js with npm, then open **Install CD Text Recognition.command** in the extracted download. Sleeve uses the installed Tesseract engine for CD discs and to read dark embossed stickers. The macOS reader is used if the optional component is absent.
 
 ## How it works
 

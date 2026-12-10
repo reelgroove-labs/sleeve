@@ -12,6 +12,7 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_placement.py
 "$RUNTIME_PY" Tests/check_arrange.py
 "$RUNTIME_PY" Tests/check_scan_order.py
+"$RUNTIME_PY" Tests/check_scan_resume.py
 "$RUNTIME_PY" Tests/check_edge_line.py
 "$RUNTIME_PY" Tests/check_paper_edge.py
 "$RUNTIME_PY" Tests/check_label_side_cold.py
@@ -43,6 +44,7 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_cd_upright.py
 "$RUNTIME_PY" Tests/check_cd_opencv.py
 "$RUNTIME_PY" Tests/check_cd_paper_edge.py
+"$RUNTIME_PY" Tests/check_source_checks.py "$CHECK_DIR/source-evidence"
 "$RUNTIME_PY" Tests/check_cd_coloured_paper.py
 for check in bridge audits progress cancel circle_edit memory scratch scratch_work release_advice blend fields handoff preview_cache workers facts_fixes source_checks label_material label_orientation paper_detail; do
  "$RUNTIME_PY" "Tests/check_${check}.py" "$CHECK_DIR/$check"
@@ -55,7 +57,10 @@ PLIST
 /usr/bin/swiftc -swift-version 5 -O -parse-as-library Source/StudioLegacy.swift Source/StudioModel.swift Source/StudioProjects.swift Source/StudioEditing.swift Source/StudioDiscovery.swift Source/StudioColour.swift Source/StudioArrange.swift Source/StudioRelease.swift Source/StudioDiscogsSettings.swift Tests/ProjectQueueChecks.swift -o "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" -framework SwiftUI -framework AppKit
 "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/project-queue"
 /usr/bin/swiftc -swift-version 5 -O -parse-as-library Source/StudioLegacy.swift Source/StudioModel.swift Source/StudioProjects.swift Source/StudioEditing.swift Source/StudioDiscovery.swift Source/StudioColour.swift Source/StudioArrange.swift Source/StudioRelease.swift Source/StudioDiscogsSettings.swift Tests/EditingChecks.swift -o "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" -framework SwiftUI -framework AppKit
-"$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/editing"
+# This check exercises edit state and file handling. OCR behavior is covered by the dedicated reading checks.
+mkdir "$CHECK_DIR/editing-tmp"
+touch "$CHECK_DIR/editing-tmp/sleeve-ocr-unavailable"
+TMPDIR="$CHECK_DIR/editing-tmp/" "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/editing"
 /usr/bin/swiftc -swift-version 5 -O -parse-as-library Source/StudioLegacy.swift Source/StudioModel.swift Source/StudioProjects.swift Source/StudioEditing.swift Source/StudioDiscovery.swift Source/StudioColour.swift Source/StudioArrange.swift Source/StudioRelease.swift Source/StudioDiscogsSettings.swift Tests/ColourWorkflowChecks.swift -o "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" -framework SwiftUI -framework AppKit
 "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" "$CHECK_DIR/colour-workflow"
 /usr/bin/swiftc -swift-version 5 -O -parse-as-library Source/StudioLegacy.swift Source/StudioModel.swift Source/StudioProjects.swift Source/StudioEditing.swift Source/StudioDiscovery.swift Source/StudioColour.swift Source/StudioArrange.swift Source/StudioRelease.swift Source/StudioDiscogsSettings.swift Tests/ModelChecks.swift -o "$CHECK_DIR/Checks.app/Contents/MacOS/Checks" -framework SwiftUI -framework AppKit

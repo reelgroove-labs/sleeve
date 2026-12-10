@@ -42,6 +42,23 @@ with patch.object(C, 'has_maxi_insert_outline', return_value=True):
 with patch.object(C, 'has_maxi_insert_outline', side_effect=AssertionError('no maxi front')):
     assert parts([S('square-front', 121, 121, cover=400), unknown_size])['panel'] == 'unknown'
 
+# Selecting a maxi case supplies one more fact, even without a Discogs photo.
+maxi_paper = [S('inside', 130, 120), S('cd', 120, 120, disc=120), S('outside', 166, 120)]
+assert parts(maxi_paper, {'packaging': 'maxi'}) == {'inside': 'insert', 'cd': 'cd', 'outside': 'front'}
+assert parts(maxi_paper, {'packaging': 'unknown'}) == {'inside': 'unknown', 'cd': 'cd', 'outside': 'unknown'}
+assert parts(maxi_paper + [S('other', 155, 120)], {'packaging': 'maxi'})['outside'] == 'unknown'
+
+# A cardboard sleeve has a back, also when the paper sides are the same size.
+card_paper = [S('front', 126, 125, cover=200), S('other', 126, 125), S('disc', 120, 120, disc=120)]
+assert parts(card_paper, {'packaging': 'cardsleeve'}) == {'front': 'front', 'other': 'back', 'disc': 'cd'}
+assert parts(card_paper, {'packaging': 'slimjewel'})['other'] == 'insert'
+# On a scan of an opened maxi sleeve, overall glass dimensions are not card dimensions.
+opened = [S('cover', 215, 297), S('insert', 215, 297), S('disc', 120, 120, disc=120)]
+with patch.object(C, 'has_maxi_insert_outline', side_effect=lambda path: path == 'insert'), \
+     patch.object(C, 'maxi_cover_on_glass', return_value=True) as cover_match:
+    assert parts(opened, {'packaging': 'maxi', 'cover': object()}) == {'cover': 'front', 'insert': 'insert', 'disc': 'cd'}
+    assert cover_match.call_args.args[0] == 'cover'
+
 # test_superjewel_cross: two cross-shaped back cards, one with the barcode -> back, the other inlay
 rel = {'packaging': 'superjewel', 'barcodes': ['724358117028']}
 assert parts([S('i', 156, 134), S('b', 164, 138, codes={'724358117028'})], rel) == {'i': 'inlay', 'b': 'back'}

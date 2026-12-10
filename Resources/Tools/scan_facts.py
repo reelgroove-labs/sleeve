@@ -673,6 +673,28 @@ def missing_part(result, covered, px_mm):
                          'or fill it in yourself, for example in Photoshop. Sleeve does not invent image.')
 
 
+def trim_unscanned_fringe(covered, limit):
+    """Minimum trim of a narrow uncovered fringe; never conceal an interior hole."""
+    if limit <= 0 or min(covered.shape) <= 2 * limit:
+        return (0, 0, 0, 0)
+    if not covered[limit:-limit, limit:-limit].all():
+        return (0, 0, 0, 0)
+
+    def cut(rows):
+        bad = np.flatnonzero(~rows[:limit].all(axis=1))
+        return int(bad[-1]) + 1 if bad.size else 0
+
+    top = cut(covered[:, limit:-limit])
+    right = cut(covered[limit:-limit, ::-1].T)
+    bottom = cut(covered[::-1, limit:-limit])
+    left = cut(covered[limit:-limit, :].T)
+    # Reject the proposed cut if any uncovered pixels would remain.
+    h, w = covered.shape
+    if not covered[top:h-bottom, left:w-right].all():
+        return (0, 0, 0, 0)
+    return top, right, bottom, left
+
+
 CD_EDGE_MAX_MM = 0.6    # CD: an edge piece up to this wide that deviates from the paper next to it is not print
 CD_EDGE_WIN_MM = 3.0    # CD: length of the pieces along a side on which the edge is measured
 CD_EDGE_SEG_MM = 0.25   # how wide the piece of paper is that the edge piece is compared with
@@ -1516,7 +1538,8 @@ def main():
             Rm0 = cv2.getRotationMatrix2D((W / 2, H / 2), ang, 1.0)
             fa_real = cv2.warpAffine(alpha.astype(np.uint8), Rm0, (W, H), flags=cv2.INTER_NEAREST) > 0
             covered = fa_real[int(round(T)):int(round(B)), int(round(L)):int(round(Rr))]
-            missing_part(result, covered, px_mm)
+            if fmt != 'vinyl':
+                missing_part(result, covered, px_mm)
             print('final verdict:', result['verdict'], result.get('why', ''))
             if F > 1.0:
                 # same angle and box at full resolution
@@ -1554,6 +1577,19 @@ def main():
             # CD: no cardboard edge; only a hairline (about 0.3 mm) may go, a white border stays
             crop, trimmed = trim_edge_lines(crop, px_mm * F, lid_lab, *((0.3, 0.3) if fmt.startswith('cd') else ()), cd=fmt.startswith('cd'))
             trimmed = tuple(x + y for x, y in zip(trimmed, (t0, r0, b0, l0)))
+            if fmt == 'vinyl':
+                mt, mr, mb, ml = trimmed
+                h, w = acrop.shape
+                exported = acrop[mt:h-mb, ml:w-mr]
+                if a.part in ('front', 'back') and not exported.all():
+                    dt, dr, db, dl = trim_unscanned_fringe(exported, round(.3 * px_mm * F))
+                    if dt or dr or db or dl:
+                        eh, ew = exported.shape
+                        exported = exported[dt:eh-db, dl:ew-dr]
+                        crop = crop[dt:eh-db, dl:ew-dr]
+                        trimmed = tuple(a + b for a, b in zip(trimmed, (dt, dr, db, dl)))
+                        result['unscanned_fringe_trimmed_px'] = [dt, dr, db, dl]
+                missing_part(result, exported, px_mm * F)
             # Exact raw-to-export geometry for checks after orientation and
             # optional source replacement. Do not infer it from rounded mm.
             Hf, Wf = full_bgr.shape[:2]

@@ -19,11 +19,11 @@ BUDGET = 300
 END = [0.0]
 
 
-def ocr(img):
+def ocr(img, mode='--boxes'):
     """Lines that are upright. macOS also reads upside down: the corners of the text box tell how the line stands."""
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, 't.png'); cv2.imwrite(f, img)
-        r = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), f, '--boxes'], capture_output=True, text=True,
+        r = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), f, mode], capture_output=True, text=True,
                            timeout=max(.1, END[0] - time.monotonic()))
     out = []
     for l in r.stdout.splitlines():
@@ -130,10 +130,22 @@ def arc_turn(bgr, known):
 
 def number_turn(bgr, numbers):
     """(degrees clockwise, number) or None. numbers: barcodes and catalogue numbers of the release."""
-    END[0] = time.monotonic() + BUDGET
     known = {re.sub(r'\D', '', x) for x in numbers}; known = {k.lstrip('0') for k in known if len(k) >= 7}
     if not known:
         return None
+    # An exact known number needs no fuzzy matching or accurate-model warmup.
+    END[0] = time.monotonic() + 30
+    try:
+        quick = number_votes(bgr, known, '--fast-boxes')
+    except subprocess.TimeoutExpired:
+        quick = None
+    if quick is not None:
+        return quick
+    END[0] = time.monotonic() + BUDGET
+    return number_votes(bgr, known, '--boxes')
+
+
+def number_votes(bgr, known, mode):
     hits = {}
     for deg, r in TURN.items():
         g = cv2.cvtColor(bgr if r is None else cv2.rotate(bgr, r), cv2.COLOR_BGR2GRAY)
@@ -147,9 +159,14 @@ def number_turn(bgr, numbers):
                 p = t[y:y + T, x:x + T]
                 if (p < 120).mean() < .0005:
                     continue
-                for txt in ocr(cv2.resize(p, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)):
+                if time.monotonic() >= END[0]:
+                    return None
+                for txt in ocr(cv2.resize(p, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), mode):
                     z = re.sub(r'\D', '', txt).lstrip('0')
-                    for k in known:
-                        if len(z) >= 7 and (z in k or k in z or difflib.SequenceMatcher(None, z, k).ratio() >= .85):
+                    if mode == '--fast-boxes':
+                        if z in known:
                             hits[deg] = z
+                    elif len(z) >= 7 and any(z in k or k in z or difflib.SequenceMatcher(None, z, k).ratio() >= .85
+                                             for k in known):
+                        hits[deg] = z
     return (next(iter(hits)), next(iter(hits.values()))) if len(hits) == 1 else None

@@ -149,7 +149,14 @@ struct StudioView: View {
                         .background(model.mode==mode ? studioAccent.opacity(0.11) : .clear,in:RoundedRectangle(cornerRadius:9))
                 }.buttonStyle(.plain).disabled(model.busy)
             }
-            Button{model.showReview=true} label:{VStack(alignment:.leading,spacing:2){Label("Final Check",systemImage:"checklist").lineLimit(1);if model.outputs.isEmpty {Text("After processing").font(.system(size:10)).foregroundStyle(.secondary).padding(.leading,28)}}.frame(maxWidth:.infinity,alignment:.leading).padding(11)}.buttonStyle(.plain).disabled(model.outputs.isEmpty).help(model.outputs.isEmpty ? "Available once there are results to check" : "Check every result")
+            if model.reviewBeforeColour != nil {
+                Button {model.returnToScanReview()} label:{
+                    Label("Back to Final Check",systemImage:"arrow.uturn.backward")
+                        .frame(maxWidth:.infinity,alignment:.leading).padding(11)
+                }.buttonStyle(.plain).disabled(model.busy || model.queueRunning)
+            } else {
+                Button{model.showReview=true} label:{VStack(alignment:.leading,spacing:2){Label("Final Check",systemImage:"checklist").lineLimit(1);if model.outputs.isEmpty {Text("After processing").font(.system(size:10)).foregroundStyle(.secondary).padding(.leading,28)}}.frame(maxWidth:.infinity,alignment:.leading).padding(11)}.buttonStyle(.plain).disabled(model.outputs.isEmpty).help(model.outputs.isEmpty ? "Available once there are results to check" : "Check every result")
+            }
             if !model.runs.isEmpty {
                 Menu("Earlier edits") {ForEach(model.runs.reversed()){run in Button(run.label+" · "+run.date.formatted(date:.abbreviated,time:.shortened)){model.showRun(run.id)}}}.disabled(model.busy)
             }
@@ -236,8 +243,6 @@ struct StudioView: View {
             TextField("Project / release name",text:$model.editionTitle).textFieldStyle(.roundedBorder)
             HStack{Text(model.projectURL?.lastPathComponent ?? "Project not saved yet").lineLimit(1).truncationMode(.middle);Spacer();if model.projectURL != nil {Image(systemName:"externaldrive.badge.checkmark")}}.font(.caption).foregroundStyle(.secondary)
             if model.projectURL != nil {Text(model.projectSaveText).font(.caption).foregroundStyle(.secondary)}
-            // Sleeve 0.5.59: layout in working order: 01 release (link, choice, proposals), 02 arrangement of the scans,
-            // 03 settings (format, packaging, Discogs, vinyl). Vinyl options only if it is not a CD.
             sectionTitle("01", "Release")
             TextField("Discogs link (optional for scans)",text:$model.discogs).textFieldStyle(.roundedBorder).disabled(model.busy)
             if model.mode == .scans {
@@ -258,22 +263,24 @@ struct StudioView: View {
                 }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(studioAccent.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
             }
             if model.mode == .scans {
-                sectionTitle("02", "Arrangement")
-                Text(model.inputs.isEmpty ? "Choose images first." : model.arrangementSummary).font(.caption).foregroundStyle(.secondary)
-                Button("Arrange Scans…"){model.panel = .arrange}.disabled(model.inputs.isEmpty).help("Drag the scans into slots: Front, Back, Side A, Side B …")
-            }
-            if model.mode == .scans {
-                sectionTitle("03", "Settings")
                 Text("Format").font(.system(size:12,weight:.semibold))
-                Picker("Format",selection:$model.mediaFormat){Text("Automatic").tag("auto");Text("CD").tag("cd");Text("Vinyl").tag("vinyl")}
+                Picker("Format",selection:Binding(get:{model.mediaFormat},set:{model.chooseScanFormat($0)})){Text("Automatic").tag("auto");Text("CD").tag("cd");Text("Vinyl").tag("vinyl")}
                     .pickerStyle(.segmented).labelsHidden().disabled(model.busy)
                 Text(model.mediaFormat=="auto" ? "From the Discogs link, or CD when there is a CD slot." : "You chose \(model.mediaFormat=="cd" ? "CD" : "vinyl"): Sleeve cuts to those sizes, with or without Discogs.").font(.caption).foregroundStyle(.secondary)
                 Text("Packaging").font(.system(size:12,weight:.semibold))
-                Picker("Packaging",selection:$model.packaging) {
+                Picker("Packaging",selection:Binding(get:{model.packaging},set:{model.chooseScanPackaging($0)})) {
                     Text("From Discogs").tag("auto")
-                    ForEach(packagingChoices,id:\.0) {Text($0.1).tag($0.0)}
+                    ForEach(packagingOptions(for:model.mediaFormat),id:\.0) {Text($0.1).tag($0.0)}
                 }.labelsHidden().tint(.gray).disabled(model.busy)
-                // Sleeve 0.5.61: Vinyl right below the format (it fell off screen), rotation under Processing, names at the bottom with an example
+            }
+            if model.mode == .scans {
+                sectionTitle("02", "Arrangement")
+                Text(model.inputs.isEmpty ? "Choose images first." : model.arrangementSummary).font(.caption).foregroundStyle(.secondary)
+                if !model.suggestStatus.isEmpty {Text(model.suggestStatus).font(.caption).foregroundStyle(.secondary)}
+                Button("Arrange Scans…"){model.openArrangement()}.disabled(model.inputs.isEmpty).help("Drag the scans into slots: Front, Back, Side A, Side B …")
+            }
+            if model.mode == .scans {
+                sectionTitle("03", "Processing Options")
                 if model.mediaFormat != "cd" {
                     Text("Vinyl").font(.system(size:12,weight:.semibold))
                     Toggle(isOn:$model.lightCorrection){VStack(alignment:.leading,spacing:2){Text("Transparent vinyl");Text("Turns on light correction: no scanner stripes or darker patches on clear vinyl. Covers are not changed.").font(.caption).foregroundStyle(.secondary)}}
@@ -294,7 +301,6 @@ struct StudioView: View {
                     }.font(.caption)
                     Text("Example: "+nameTemplatePreview(model.nameTemplate)).font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }
-                Text("Check your results first. Fine-tune colors afterwards under ‘Adjust Color’.").font(.caption).foregroundStyle(.secondary)
             }
             if model.mode != .scans && !model.inputs.isEmpty {
                 VStack(alignment:.leading,spacing:7) {
@@ -329,9 +335,9 @@ struct StudioView: View {
             }
             // Sleeve 0.5.60: more compact (the settings above fell off screen): one line of explanation, queue and project side by side
             Text(model.mode == .colour ? "File names end in _color. Originals are kept." : "New subfolder for every run. Originals are kept.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Button {model.start()} label:{Text(model.mode == .scans ? "Process Scans" : model.mode == .colour ? model.colourActionTitle : "Save with New Names").frame(maxWidth:.infinity).padding(.vertical,3)}.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canStart)
+            Button {model.start()} label:{Text(model.mode == .scans ? (model.canResumeScan ? "Resume Processing" : "Process Scans") : model.mode == .colour ? model.colourActionTitle : "Save with New Names").frame(maxWidth:.infinity).padding(.vertical,3)}.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canStart)
             HStack {
-                Button("Add to Queue"){model.enqueueCurrent()}.disabled(!model.canStart).help("Add this task to the queue")
+                Button("Add to Queue"){model.enqueueCurrent()}.disabled(!model.canStart || model.reviewBeforeColour != nil).help("Add this task to the queue")
                 Spacer()
                 if model.projectURL==nil {Button("Save as Project…"){model.saveProjectAs()}}
             }.font(.caption)

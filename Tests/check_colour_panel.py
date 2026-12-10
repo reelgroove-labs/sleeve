@@ -50,3 +50,40 @@ lab = lambda a: cv2.cvtColor(a[far][:, :3].astype(np.float32)[None] / 255, cv2.C
 assert lab(outs['lighter'])[0] > lab(o)[0] + 5, 'brightness does not work'
 assert np.hypot(*lab(outs['brighter'])[1:]) > np.hypot(*lab(o)[1:]) * 1.1, 'saturation does not work'
 print('colour panel: backlight, transition, brightness and saturation right')
+
+# Turning in Final Check acts on the existing color copy, including all RGBA samples and its profile.
+from pathlib import Path
+from unittest.mock import patch
+from PIL import ImageCms, PngImagePlugin
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources'))
+import studio_bridge as B
+
+with tempfile.TemporaryDirectory() as test_folder:
+    folder = Path(test_folder)
+    previous = folder / 'insert_color.png'
+    pixels = np.arange(60 * 40 * 4, dtype=np.uint8).reshape((60, 40, 4))
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text('test_geometry', 'keep')
+    Image.fromarray(pixels).save(previous, dpi=(300, 600), icc_profile=profile, pnginfo=metadata)
+    before = previous.read_bytes()
+    req = {'part': 'insert', 'path': str(previous), 'scans': [str(folder / 'raw.tif')], 'colourCopy': True,
+           'why': ['which way is up: no text could be read clearly', 'other doubt'], 'choices': ['keep', 'rotate90']}
+    for quarter in (0, 1, 2, 3):
+        events = []
+        req['choice'] = f'rotate{quarter * 90}'
+        with patch.object(B, 'facts_part', side_effect=AssertionError('The raw scan must not be reprocessed')), \
+             patch.object(B, 'emit', side_effect=lambda event, **values: events.append((event, values))):
+            B.facts_decide(req, folder)
+        file = next(values['files'][0] for event, values in events if event == 'outputs')
+        assert file['previousVersion'] == str(previous) and file['path'] != str(previous)
+        assert file['verdict'] == 'DOUBT' and file['why'] == ['other doubt'] and file['choices'] == ['keep']
+        with Image.open(file['path']) as image:
+            assert np.array_equal(np.asarray(image), np.rot90(pixels, -quarter))
+            assert image.info['icc_profile'] == profile and image.text['test_geometry'] == 'keep'
+            assert tuple(round(value) for value in image.info['dpi']) == ((600, 300) if quarter % 2 else (300, 600))
+        audit = next(values['audits'][0] for event, values in events if event == 'audit')
+        assert audit['readable'] and audit['colourApplied']
+    assert previous.read_bytes() == before
+print('Color copy rotated pixel-exactly, previous file and unrelated doubts kept.')

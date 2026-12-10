@@ -175,15 +175,43 @@ def classify(scans, release):
             if len(pair) == 1 and not a.codes and pair[0].codes:
                 front = a
                 put(a, 'front', 'the other side of this card carries the release codes; a front carries none')
-                put(pair[0], 'insert', 'the side of the front card with the release codes (ISRC/UPC/barcode)')
+                reverse_part = 'back' if release.get('packaging') == 'cardsleeve' else 'insert'
+                put(pair[0], reverse_part, 'the side of the front card with the release codes (ISRC/UPC/barcode)')
                 break
+    if not front and release.get('packaging') == 'maxi' and len(discs) == 1 and len(free()) == 2:
+        # The selected packaging and the two distinct measured sizes identify a complete folded maxi card.
+        outside = [s for s in free() if MAXI_FRONT[0][0] <= s.long <= MAXI_FRONT[0][1]
+                   and MAXI_FRONT[1][0] <= s.short <= MAXI_FRONT[1][1]]
+        inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1]
+                  and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
+        if not inside and len(outside) == 1:
+            inside = [s for s in free() if s.short > GLASS_MIN and has_maxi_insert_outline(s.path)]
+        if len(outside) == len(inside) == 1:
+            front = outside[0]
+            put(front, 'front', 'the larger card matches the selected maxi-single cover with flap')
+            put(inside[0], 'insert', 'the narrower card matches the insert of the selected maxi single')
+    if not front and release.get('packaging') == 'maxi' and release.get('cover') is not None and len(discs) == 1 and len(free()) == 2:
+        # An opened card can cover more than one panel and defeat the overall size measurement.
+        # Use the unique measured insert and a physically sized Discogs cover match on the other scan.
+        inserts = [s for s in free() if has_maxi_insert_outline(s.path)]
+        if len(inserts) == 1:
+            candidate = next(s for s in free() if s is not inserts[0])
+            if maxi_cover_on_glass(candidate.path, release['cover']):
+                front = candidate
+                put(front, 'front', 'the printed sleeve matches the Discogs photo at maxi-single size')
+                put(inserts[0], 'insert', 'the fold and notch outline match a maxi-single insert on the scanner glass')
     # 3. insert: other side of the front card
-    if front and not any(p == 'insert' for p in part.values()):
+    if front and not any(p in ('insert', 'back') for p in part.values()):
         other = [s for s in free() if s.shape == front.shape and s.shape in ('square', 'back_card') and same_card(s, front)]
         if len(other) > 1:                            # more cards of that size: only the other side without the sleeve photo on it
             other = [s for s in other if s.cover < COVER_MIN] or other
+        if release.get('packaging') == 'cardsleeve' and len(other) > 1:
+            other = [s for s in other if has_barcode(s, release)]
+            if len(other) > 1:
+                other = []
         if other:
-            put(other[0], 'insert', f'same size as the front ({other[0].long:.0f} x {other[0].short:.0f} mm): the other side of the front card')
+            reverse_part = 'back' if release.get('packaging') == 'cardsleeve' else 'insert'
+            put(other[0], reverse_part, f'same size as the front ({other[0].long:.0f} x {other[0].short:.0f} mm): the other side of the front card')
     # 3b. maxi single: one card; outside the front with flap, inside the credits with a narrow strip (owner, 29 Nov)
     if front and not any(p == 'insert' for p in part.values()) and \
             MAXI_FRONT[0][0] <= front.long <= MAXI_FRONT[0][1] and MAXI_FRONT[1][0] <= front.short <= MAXI_FRONT[1][1]:
@@ -204,7 +232,7 @@ def classify(scans, release):
     elif cards and max(s.tracks for s in cards) > 0:
         back = max(cards, key=lambda s: s.tracks)
         put(back, 'back', f'{back.tracks} track titles of the release are on this card')
-    if back:
+    if back and release.get('packaging') != 'cardsleeve':
         mate = [s for s in free() if s.shape == back.shape]
         if len(mate) == 1:
             put(mate[0], 'inlay', 'the other side of the back card (same size): the inlay')
@@ -230,6 +258,28 @@ def classify(scans, release):
 
 
 # ---------- measurements on real scans ----------
+
+def maxi_cover_on_glass(path, photo):
+    import numpy as np
+    import scan_dpi
+    import scan_discogs as D
+    import scan_slots as V
+    dpi = scan_dpi.read(path)
+    if not dpi:
+        return False
+    with tempfile.TemporaryDirectory() as work:
+        preview, scale = V.thumb(path, work)
+    if preview is None:
+        return False
+    for count, _, matrix in D.matches(preview, [photo]):
+        if count < COVER_MIN or not V.real(matrix):
+            continue
+        ppm = dpi * scale / 25.4
+        size = np.array(photo.shape[:2]) / (np.hypot(*matrix[0, :2]) * ppm)
+        if 110 <= min(size) <= 132 and 118 <= max(size) <= 172:
+            return True
+    return False
+
 
 def has_maxi_insert_outline(path):
     import cv2, numpy as np
@@ -430,8 +480,11 @@ def measure(path, work, release):
             disc = 120.0
             if not dpi:
                 w, h = 120.0, 120.0
+    if disc:
+        # The measured disc gets its own slot. Any text on it is read later when setting it upright.
+        return Scan(path, round(w, 1), round(h, 1), disc=disc)
     on_glass = open_panel = False
-    if th is not None and dpi and not disc and min(w, h) > GLASS_MIN:
+    if th is not None and dpi and min(w, h) > GLASS_MIN:
         # the whole glass plate scanned (A4, 216 x 297 mm): the size of the card on it counts, not that of the scan
         import scan_cd_sheet
         open_card = None
@@ -447,7 +500,7 @@ def measure(path, work, release):
     low = norm(text)
     tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
     cover, cover_mm = 0, None
-    if release.get('cover') is not None and not disc and not open_panel:
+    if release.get('cover') is not None and not open_panel:
         if th is not None:
             found = [(k, M) for k, n, M in D.matches(th, [release['cover']]) if V.real(M)]
             if found:
@@ -465,6 +518,9 @@ def measure(path, work, release):
 def main():
     url, scans = sys.argv[1], sys.argv[4:]
     release = release_facts(url)
+    if scans and scans[0] in ('--maxi', '--cardsleeve'):
+        release['packaging'] = scans[0][2:]
+        scans = scans[1:]
     with tempfile.TemporaryDirectory() as work:
         measured = []
         for n, s in enumerate(scans):

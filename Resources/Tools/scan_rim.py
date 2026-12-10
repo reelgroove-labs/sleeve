@@ -47,6 +47,61 @@ def edge_positions(samples, use_backing_colour):
     return DEPTHS[EDGE[pos]], strength
 
 
+def confirm_exported_edge(image, paths, dpi, angles, rotation):
+    """Corroborate flagged rim measurements against independently aligned originals."""
+    from scan_discogs import matches
+    from scan_stitch import open_srgb
+
+    if image.ndim != 3 or image.shape[2] != 4 or rotation is None or not angles:
+        return None
+    h, w = image.shape[:2]
+    fraction = min(1., 1800 / max(w, h))
+    preview = cv2.resize(image, None, fx=fraction, fy=fraction, interpolation=cv2.INTER_AREA)
+    preview[preview[:, :, 3] < 128, :3] = 255
+    preview = preview[:, :, :3].copy()
+    output_scale = np.diag([preview.shape[1]/w, preview.shape[0]/h, 1])
+    spread = np.linspace(-1., 1., 13)
+    radii = (min(w,h)-1)/2 + DEPTHS[None, :] * (dpi/25.4)
+    theta = np.deg2rad((np.asarray(angles)[:, None]+rotation+spread).reshape(-1, 1))
+    x = (w-1)/2 + np.cos(theta)*radii
+    y = (h-1)/2 + np.sin(theta)*radii
+    depths = np.flatnonzero((DEPTHS >= -2.5) & (DEPTHS <= 2.65))
+    observations = {angle: [] for angle in angles}
+    for path in paths:
+        with open_srgb(path) as original:
+            width,height = original.size
+            if min(width,height)*25.4/dpi < 150:
+                continue  # a loose label cannot corroborate the record edge
+            ratio = min(1.,1800/max(width,height))
+            small = original.resize((round(width*ratio),round(height*ratio)),Image.Resampling.LANCZOS)
+            small = cv2.cvtColor(np.asarray(small),cv2.COLOR_RGB2BGR)
+            found = matches(preview,[small],with_coverage=True)
+            if not found or found[0][0] < 100 or found[0][3]<.035:
+                continue
+            _,_,rect,_ = found[0]
+            m = (np.diag([width/small.shape[1],height/small.shape[0],1])
+                 @ np.vstack([rect,[0,0,1]]) @ output_scale)[:2]
+            if not .97 < np.linalg.norm(m[:,0]) < 1.03:
+                continue
+            samples,valid = radial_sample(np.asarray(original),x,y,m)
+        smooth = cv2.blur(samples,(5,3))
+        strength = np.linalg.norm(smooth[:,depths+3]-smooth[:,depths-3],axis=2)
+        peaks = strength.argmax(axis=1)
+        for i,angle in enumerate(angles):
+            section = slice(len(spread)*i,len(spread)*(i+1))
+            if not valid[section].all():
+                continue
+            position = DEPTHS[depths[peaks[section]]]
+            contrast = strength[np.arange(section.start,section.stop),peaks[section]]
+            if np.quantile(contrast,.2)<12 or np.ptp(np.quantile(position,[.1,.9]))>.55:
+                continue
+            observations[angle].append({'scan':Path(path).name,'minimum_margin_mm':round(float(np.quantile(position,.1)),2)})
+    if any(not reads or min(obs['minimum_margin_mm'] for obs in reads)<.3 for reads in observations.values()):
+        return None
+    return observations
+
+
+
 def choose_segments(current, candidates, use_backing_colour=False):
     """Return selected scans, improvements and matching exposure per angular sample."""
     count = len(current)
