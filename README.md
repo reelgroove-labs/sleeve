@@ -5,6 +5,12 @@ joins partial scans and names the files from Discogs.
 
 ![Sleeve](Artwork/Sleeve.png)
 
+## New in 0.5.84
+
+- Keep scans with identical filenames assigned to their own parts.
+- Preserve color adjustments when turning an image in Final Check.
+- Reprocess unreadable saved parts when resuming a scan job.
+
 ## New in 0.5.83
 
 - Resume interrupted scan jobs from completed parts.
@@ -99,7 +105,7 @@ Older changes are in the [changelog](Documentation/CHANGELOG.md).
 You need a Mac with Apple Silicon and macOS 14 or later. Sleeve is a preview and has been
 tested on one Mac.
 
-1. Download `Sleeve-0.5.83-macOS-arm64.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
+1. Download `Sleeve-0.5.84-macOS-arm64.zip` from [Releases](https://github.com/reelgroove-labs/sleeve/releases),
    unzip it and move Sleeve to your Applications folder.
 2. Install [Python 3.11](https://www.python.org/downloads/macos/).
 3. Install the image components once: choose **Code › Download ZIP** on this page, unzip it,

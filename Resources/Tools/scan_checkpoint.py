@@ -106,7 +106,7 @@ class ScanCheckpoint:
             if part.exists():
                 shutil.rmtree(part, ignore_errors=True)
 
-    def recover(self, previous, jobs):
+    def recover(self, previous, jobs, log=lambda message: None):
         previous = Path(previous).resolve()
         if previous.parent != self.output.parent.resolve():
             return {}
@@ -138,12 +138,32 @@ class ScanCheckpoint:
                         raise ValueError('Checkpoint image changed')
                     if not original.exists() or target.exists():
                         raise ValueError('Checkpoint artifact missing or colliding')
-                    copied.append((row, key, original, target))
+                    copied.append((row, key, original, target, relative))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
-            for row, key, original, target in copied:
-                copy_artifact(original, target)
-                row[key] = str(target)
-            self.save(index, result)
+            moved = []
+            try:
+                # Read everything before moving any output into the new run.
+                with tempfile.TemporaryDirectory(dir=self.output, prefix='.recovering-') as scratch:
+                    staged = Path(scratch)
+                    for _, _, original, _, relative in copied:
+                        copy_artifact(original, staged / relative)
+                    for row, key, _, target, relative in copied:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        (staged / relative).rename(target)
+                        moved.append(target)
+                        row[key] = str(target)
+            except OSError as error:
+                for target in reversed(moved):
+                    if target.is_dir():
+                        shutil.rmtree(target)
+                    else:
+                        target.unlink()
+                log(f'{part}: saved result could not be copied; processing it again: {error}')
+                continue
+            try:
+                self.save(index, result)
+            except (OSError, ValueError) as error:
+                log(f'{part}: reused the saved result, but could not save a new checkpoint: {error}')
             reused[index] = result
         return reused

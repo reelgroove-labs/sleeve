@@ -70,7 +70,7 @@ struct NameProposal: Codable, Identifiable {
     var mtime: Int64
     var id: String { source }
 }
-struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var upright:OrientationEvidence?; var assignmentEvidence:String?; var dustSource:String?; var replace:Bool? }
+struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var upright:OrientationEvidence?; var assignmentEvidence:String?; var dustSource:String?; var replace:Bool?; var previousVersion:String? }
 struct BridgeEvent: Decodable {
     var event: String
     var message: String?
@@ -379,7 +379,14 @@ final class PipeReader: @unchecked Sendable {
     }
     func decide(_ item:MediaItem,_ choice:String) {
         guard let scans=item.scans,!scans.isEmpty else{errorMessage="This part has no scans recorded; process it again with slots.";return}
-        launch(action:"decide",rowsOverride:[item],extra:["part":item.part,"scans":scans,"choice":choice,"path":item.url.path])
+        var decision:[String:Any]=["part":item.part,"scans":scans,"choice":choice,"path":item.url.path]
+        if item.colourSource != nil {
+            decision["colourCopy"]=true
+            decision["why"]=item.why ?? []
+            decision["choices"]=item.choices ?? []
+            decision["seamDetails"]=item.seamDetails
+        }
+        launch(action:"decide",rowsOverride:[item],extra:decision)
     }
     func cancel() {
         guard let p=process,p.isRunning else{return}
@@ -455,7 +462,8 @@ final class PipeReader: @unchecked Sendable {
         switch event.event {
         case "audit":
             for var audit in event.audits ?? [] {
-                if let source=outputs.first(where:{$0.url.path==audit.path})?.source,
+                let item=outputs.first(where:{$0.url.path==audit.path})
+                if let source=item?.previousVersion ?? item?.source,
                    let previous=reviews[source.path],previous.signature==fileFingerprint(source) {
                     audit.colourApplied = audit.colourApplied || (previous.audit?.colourApplied ?? false)
                     audit.namesApplied = audit.namesApplied || (previous.audit?.namesApplied ?? false)
@@ -499,11 +507,19 @@ final class PipeReader: @unchecked Sendable {
         case "outputs":
             for file in event.files ?? [] {
                 let url=URL(fileURLWithPath:file.path)
-                if let i=outputs.firstIndex(where:{$0.url==url}),file.verdict != nil {
-                    // decision applied: same file, new verdict (new id so the preview refreshes)
-                    var item=outputs[i];item.id=UUID();item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails;item.upright=file.upright;item.assignmentEvidence=file.assignmentEvidence ?? item.assignmentEvidence
+                let previousURL=file.previousVersion.map{URL(fileURLWithPath:$0)}
+                if let i=outputs.firstIndex(where:{$0.url==(previousURL ?? url)}),file.verdict != nil {
+                    var item=outputs[i]
+                    if let previousURL {
+                        let notes=review(for:item).notes
+                        item.url=url;item.previousVersion=previousURL
+                        reviews[url.path]=ReviewRecord(signature:fileFingerprint(url),notes:notes)
+                    } else {reviews[url.path]=nil}
+                    let wasSelected=selectedID==item.id
+                    item.id=UUID();item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails;item.upright=file.upright;item.assignmentEvidence=file.assignmentEvidence ?? item.assignmentEvidence
                     if let scans=file.scans {item.scans=scans}
-                    outputs[i]=item;reviews[url.path]=nil
+                    outputs[i]=item
+                    if wasSelected {selectedID=item.id}
                 } else if !outputs.contains(where:{$0.url==url}){
                     let source=file.source.flatMap{$0.isEmpty ? nil : URL(fileURLWithPath:$0)}
                     let part=file.part ?? inferredPart(url.lastPathComponent)

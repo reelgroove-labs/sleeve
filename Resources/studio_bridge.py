@@ -181,16 +181,20 @@ def layout_from_groups(rows):
  layout=[]
  for members in groups.values():
   parts={m.get('part') for m in members if m.get('part') in PARTS}
-  layout.append({'part':parts.pop() if len(parts)==1 else '','files':[Path(m['path']).name for m in members]})
+  layout.append({'part':parts.pop() if len(parts)==1 else '','files':[m['path'] for m in members]})
  return layout
 
 def remember_layout(rows,layout):
  """Remember the arrangement per source folder (.sleeve-references.json), so the slots are filled right away next
  time. If writing fails (read-only), skip it."""
- parent=Path(rows[0]['path']).parent;p=parent/'.sleeve-references.json'
+ parent=Path(rows[0]['path']).parent
+ if any(Path(row['path']).parent!=parent for row in rows):
+  emit('log',message='Layout spans multiple source folders. Use a project to keep this arrangement.')
+  return
+ p=parent/'.sleeve-references.json'
  try:
   data=scan_legacy.load(p) if os.path.exists(scan_legacy.find(p)) else {}
-  data['scan_groups']=layout
+  data['scan_groups']=[dict(group,files=[Path(path).name for path in group['files']]) for group in layout]
   data['reference_files']=[Path(r['path']).name for r in rows if r.get('reference')]
   p.write_text(json.dumps(data,ensure_ascii=False,indent=1))
  except (OSError,ValueError):
@@ -483,15 +487,15 @@ def release_resolution(files):
 def facts_scan(req,rows,layout,work):
  """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
- by_name={Path(r['path']).name:r['path'] for r in rows}
+ by_path={r['path']:r for r in rows}
  from scan_checkpoint import ScanCheckpoint, recipe
  jobs=[];assignment={}
  by_group=req.get('slotReasons') or {}
  for group in layout:
   if group.get('part') not in PARTS:raise ValueError('Give every slot its part (Front, Back, Side A …) before processing.')
-  files=[by_name[name] for name in group['files']]
+  files=group['files']
   jobs.append((group['part'],files))
-  matching=next((row for row in rows if row['path']==files[0]),{}) if files else {}
+  matching=by_path.get(files[0],{}) if files else {}
   if matching.get('group') in by_group:
    assignment[tuple(files)]=str(by_group[matching['group']])
  if not (all(part in CD_DISC_PARTS for part,_ in jobs) and cd_tesseract_available()):
@@ -515,7 +519,7 @@ def facts_scan(req,rows,layout,work):
  jobs.sort(key=lambda j:j[0].startswith(('side','cd')))
  output=job_folder(req,'Scans')
  checkpoint=ScanCheckpoint(output,recipe(req,jobs))
- reused=checkpoint.recover(req['resumeFrom'],jobs) if req.get('resumeFrom') else {}
+ reused=checkpoint.recover(req['resumeFrom'],jobs,lambda message:emit('log',message=message)) if req.get('resumeFrom') else {}
  emit('destination',path=str(output))
  if req.get('resumeFrom'):
   if reused:emit('log',message=f'Resuming with {len(reused)} saved scan parts.')
@@ -736,6 +740,39 @@ def earlier_other_side(part,earlier):
   if kept and Path(kept).exists():return Path(kept)
  return None
 
+def rotate_colour_choice(req, previous, part, scans, angle):
+ """Turn the exact color copy shown in Final Check and keep its previous version."""
+ from PIL import Image, PngImagePlugin
+ turns={90:Image.Transpose.ROTATE_270,180:Image.Transpose.ROTATE_180,270:Image.Transpose.ROTATE_90}
+ if angle not in (0,*turns) or previous.suffix.lower()!='.png':
+  raise ValueError('Choose a quarter turn for the color copy.')
+ destination=next_colour_path(previous,previous.parent)
+ temporary=destination.with_name(f'.turn-{uuid.uuid4().hex}.png')
+ try:
+  Image.MAX_IMAGE_PIXELS=None
+  with Image.open(previous) as image:
+   metadata=PngImagePlugin.PngInfo()
+   for key,value in image.text.items():metadata.add_itxt(key,value)
+   options={key:image.info[key] for key in ('icc_profile','dpi','transparency') if key in image.info}
+   if angle in (90,270) and 'dpi' in options:options['dpi']=tuple(reversed(options['dpi']))
+   rotated=image.transpose(turns[angle]) if angle else image
+   rotated.save(temporary,pnginfo=metadata,**options)
+  os.replace(temporary,destination)
+ finally:
+  temporary.unlink(missing_ok=True)
+ why=[reason for reason in req.get('why',[]) if not reason.startswith('which way is up:')]
+ choice=f'Turned {angle}° clockwise' if angle else 'Kept the shown orientation'
+ applied=f'{choice} (your decision); color kept'
+ choices=[c for c in req.get('choices',[]) if c!='keep' and not c.startswith('rotate')]
+ result={'path':str(destination),'part':part,'scans':scans,'verdict':'DOUBT' if why else 'GOOD',
+         'why':why,'choices':['keep',*choices] if why else [],'applied':applied,'seamDetails':req.get('seamDetails'),
+         'upright':{'verdict':'GOOD','read_upright':[f'{choice} from the color copy (your decision).']}}
+ file=dict(facts_file(result),replace=True,previousVersion=str(previous))
+ emit('outputs',files=[file])
+ audit_files(req,[file],'colour')
+ emit('complete',message=f'{part}: {verdict_word(result)} ({applied})')
+
+
 def facts_decide(req,work):
  """Decision of the user for one part: remember it and make that part again."""
  part=req.get('part');files=req.get('scans') or []
@@ -745,6 +782,9 @@ def facts_decide(req,work):
  elif choice.startswith('rotate'):decision['rotate']=int(choice[6:] or 0)
  else:raise ValueError('Unknown choice.')
  old=Path(req.get('path','')) if req.get('path') else None
+ if req.get('colourCopy') and 'rotate' in decision:
+  if old is None or not old.is_file():raise ValueError('The color copy is no longer available.')
+  rotate_colour_choice(req,old,part,files,decision['rotate']);return
  if choice=='keep' and old and old.exists():
   # "Leave as is" = done: the existing file stays exactly as it is, make nothing again.
   sys.path.insert(0,str(TOOLS));import scan_facts_route as FR
@@ -804,24 +844,23 @@ def scan(req,rows,work):
  fronts=[g for g in layout if g['part']=='front']
  if len(fronts)==2 and not req.get('windowDetail'):
   import scan_window_detail as WD
-  by_name_={Path(r['path']).name:r['path'] for r in rows}
-  single=[g for g in fronts if len(g['files'])==1 and WD.has_window(by_name_[g['files'][0]])]
+  single=[g for g in fronts if len(g['files'])==1 and WD.has_window(g['files'][0])]
   if len(single)==1:
-   req['windowDetail']=by_name_[single[0]['files'][0]];layout=[g for g in layout if g is not single[0]]
+   req['windowDetail']=single[0]['files'][0];layout=[g for g in layout if g is not single[0]]
    emit('log',message=f"front: {single[0]['files'][0]} is a detail scan of the window; used for the window")
  # Fact: every part exists once (two slots 'Side A' or twice 'CD' is not possible; inserts are)
  seen={}
  for g in layout:
   if g['part'] and g['part'] not in ('insert','unknown') and g['part'] in seen:
    hint=' Inside is one opened gatefold sleeve; for loose sheets or booklet pages use Insert slots (as many as you need).' if g['part']=='inside' else ''
-   raise ValueError(f"Two slots are both '{g['part']}' ({', '.join(seen[g['part']])} and {', '.join(g['files'])}). Check the slots in Arrange Scans."+hint)
+   raise ValueError(f"Two slots are both '{g['part']}' ({', '.join(Path(f).name for f in seen[g['part']])} and {', '.join(Path(f).name for f in g['files'])}). Check the slots in Arrange Scans."+hint)
   seen.setdefault(g['part'],g['files'])
  # Fact: if a scan is named after a part (…_cd.png) and lies in a slot of another part, report it
  for g in layout:
   for f in g['files']:
    last=re.split(r'[_\- ]',Path(f).stem.lower())[-1]
    if last in PARTS and g['part'] and last!=g['part'] and not (last.startswith('insert') and g['part'].startswith('insert')):
-    emit('warning',message=f"{f} is named '{last}' but lies in the slot '{g['part']}'. Check the slots.")
+    emit('warning',message=f"{Path(f).name} is named '{last}' but lies in the slot '{g['part']}'. Check the slots.")
  if not layout:
   # Fact: if every file is named after its part (front, back, cd, inlay …), every scan is its own slot (for example a
   # CD: each part fits in one scan).
@@ -829,7 +868,7 @@ def scan(req,rows,work):
   # last word of the name: 'front', '2015_hold_me_front', 'Deena cd' …
   stems=[re.split(r'[_\- ]',Path(r['path']).stem.lower())[-1] for r in named]
   if named and all(stem in PARTS for stem in stems) and len(set(stems))==len(stems):
-   layout=[{'part':stem,'files':[Path(r['path']).name]} for stem,r in zip(stems,named)]
+   layout=[{'part':stem,'files':[r['path']]} for stem,r in zip(stems,named)]
    for r,stem in zip(named,stems):r['group']=stem;r['part']=stem
    req=dict(req,slotReasons={stem:f'The source filename ends in {stem}.' for stem in stems})
    emit('status',message='Each file is named after its part; using one slot per file.')
@@ -903,10 +942,16 @@ def same_pixels(a,b):
  with Image.open(a) as x,Image.open(b) as y:
   return x.size==y.size and ImageChops.difference(x.convert('RGB'),y.convert('RGB')).getbbox() is None
 
+def next_colour_path(source,folder):
+ stem=re.sub(r'(?:'+scan_legacy.COLOUR_COPY+r'(?:_\d+)?)+$','',source.stem)+'_color'
+ destination=folder/(stem+'.png');suffix=2
+ while destination.exists():
+  destination=folder/(stem+'_'+str(suffix)+'.png');suffix+=1
+ return destination
+
 def colour_copy(row,ref,strength,scope,i,total,lightness=0.,vividness=1.,target=None):
  import scan_colour as C
- src=Path(row['path']);output=colour_destination(src);stem=re.sub(r'(?:'+scan_legacy.COLOUR_COPY+r'(?:_\d+)?)+$','',src.stem)+'_color';dst=output/(stem+'.png');suffix=2
- while dst.exists():dst=output/(stem+'_'+str(suffix)+'.png');suffix+=1
+ src=Path(row['path']);output=colour_destination(src);dst=next_colour_path(src,output)
  emit('status',message=f'New color for {i+1} of {total}: {src.name}')
  temporary=output/('.proposal-'+uuid.uuid4().hex+'.png')
  if scope=='vinyl':

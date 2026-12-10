@@ -1,3 +1,9 @@
+# 0.5.84 — Scan and review fixes
+
+- Keep scans with identical filenames assigned to their own parts.
+- Preserve color adjustments when turning an image in Final Check.
+- Reprocess unreadable saved parts when resuming a scan job.
+
 # 0.5.83 — Resume processing and review results
 
 - Resume interrupted scan jobs from completed parts.
