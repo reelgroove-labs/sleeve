@@ -1,3 +1,8 @@
+# 0.5.85 — In-app updates
+
+- Check for Sleeve updates automatically or from the Sleeve menu.
+- Download and verify signed updates using Sparkle.
+
 # 0.5.84 — Scan and review fixes
 
 - Keep scans with identical filenames assigned to their own parts.

@@ -1,9 +1,14 @@
 import SwiftUI
 import AppKit
+import Sparkle
 
 @main struct SleeveApp: App {
     @StateObject private var model = StudioModel()
     @NSApplicationDelegateAdaptor(StudioAppDelegate.self) private var delegate
+    private let updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
+
     var body: some Scene {
         WindowGroup("Sleeve") {
             // Fact (owner): dark mode is unreadable; Sleeve is designed for light.
@@ -32,6 +37,10 @@ import AppKit
                     } }
         }.defaultSize(width:1380,height:900)
         .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(controller: updaterController)
+                    .disabled(model.busy)
+            }
             CommandGroup(replacing:.newItem) {
                 Button("New Release") {model.newEdition()}.keyboardShortcut("n").disabled(model.busy)
                 Button("Open Project…") {model.pickProject()}.keyboardShortcut("o",modifiers:[.command,.shift]).disabled(model.busy)
@@ -45,6 +54,19 @@ import AppKit
         Settings { StudioDiscogsSettings() }
     }
 }
+private struct CheckForUpdatesButton: View {
+    let controller: SPUStandardUpdaterController
+    @State private var canCheckForUpdates = false
+
+    var body: some View {
+        Button("Check for Updates…") { controller.checkForUpdates(nil) }
+            .disabled(!canCheckForUpdates)
+            .onReceive(controller.updater.publisher(for: \.canCheckForUpdates)) {
+                canCheckForUpdates = $0
+            }
+    }
+}
+
 let studioInk = Color(red:0.15,green:0.20,blue:0.20)
 let studioAccent = Color(red:0.16,green:0.38,blue:0.33)
 let studioPaper = Color(red:0.96,green:0.95,blue:0.92)
