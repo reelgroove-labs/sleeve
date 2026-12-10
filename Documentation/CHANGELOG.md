@@ -1,3 +1,10 @@
+# 0.5.83 — Resume processing and review results
+
+- Resume interrupted scan jobs from completed parts.
+- Show scan assignment and orientation evidence in Final Check.
+- Confirm the release format and packaging before arranging scans.
+- Adjust color from Final Check and return to the same review.
+
 # 0.5.82 — Native-pixel inspection
 
 - Inspect corners, edges, and round rims at native pixel size in Final Check.

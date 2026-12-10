@@ -449,7 +449,8 @@ def verdict_word(result):return VERDICT_WORDS.get(result.get('verdict'),str(resu
 def facts_file(result):
  return {'path':result.get('path',''),'source':(result.get('scans') or [''])[0],'partial':False,'part':result.get('part','unknown'),
          'verdict':result.get('verdict'),'why':result.get('why',[]),'choices':result.get('choices',[]),'scans':result.get('scans',[]),
-         'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails')}
+         'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails'),
+         'upright':result.get('upright'),'assignmentEvidence':result.get('assignmentEvidence')}
 
 def warm_up_text_recognition(work):
  """Let macOS prepare its accurate text model in the background (about 1 minute the first time) while stitching and
@@ -483,10 +484,16 @@ def facts_scan(req,rows,layout,work):
  """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
  by_name={Path(r['path']).name:r['path'] for r in rows}
- jobs=[]
+ from scan_checkpoint import ScanCheckpoint, recipe
+ jobs=[];assignment={}
+ by_group=req.get('slotReasons') or {}
  for group in layout:
   if group.get('part') not in PARTS:raise ValueError('Give every slot its part (Front, Back, Side A …) before processing.')
-  jobs.append((group['part'],[by_name[name] for name in group['files']]))
+  files=[by_name[name] for name in group['files']]
+  jobs.append((group['part'],files))
+  matching=next((row for row in rows if row['path']==files[0]),{}) if files else {}
+  if matching.get('group') in by_group:
+   assignment[tuple(files)]=str(by_group[matching['group']])
  if not (all(part in CD_DISC_PARTS for part,_ in jobs) and cd_tesseract_available()):
   warm_up_text_recognition(work)
  # Fact (Discogs): which record sides the release has (tracklist A1, B1 …). If a side is missing in your slots, report
@@ -506,9 +513,21 @@ def facts_scan(req,rows,layout,work):
   except Exception as e:emit('log',message=f'Sides not checked against Discogs: {e}')
  # sleeves and sheets first: on those Sleeve measures the light pattern of the glass, which the records use afterwards
  jobs.sort(key=lambda j:j[0].startswith(('side','cd')))
- output=job_folder(req,'Scans');emit('destination',path=str(output))
- done=0;results=[]
- emit('progress',fraction=0,index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=0,activeParts=min(2,len(jobs)))
+ output=job_folder(req,'Scans')
+ checkpoint=ScanCheckpoint(output,recipe(req,jobs))
+ reused=checkpoint.recover(req['resumeFrom'],jobs) if req.get('resumeFrom') else {}
+ emit('destination',path=str(output))
+ if req.get('resumeFrom'):
+  if reused:emit('log',message=f'Resuming with {len(reused)} saved scan parts.')
+  else:emit('warning',message='No compatible saved scan parts were found. Processing this scan set from the start.')
+ done=len(reused);results=list(reused.values())
+ for result in results:
+  evidence=assignment.get(tuple(result.get('scans') or []))
+  if evidence:result['assignmentEvidence']=evidence
+  else:result.pop('assignmentEvidence',None)
+  if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
+  else:emit('outputs',files=[facts_file(result)])
+ emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
  # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
  release_dpi,unknown=release_resolution([f for _,files in jobs for f in files])
  if unknown and release_dpi:emit('log',message=f'Some scans have no reliable resolution stored; using {release_dpi:.0f} dpi from the other scans of this release.')
@@ -520,15 +539,20 @@ def facts_scan(req,rows,layout,work):
   # numbering
   occ={};seen={}
   for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
-  futures={pool.submit(facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):part for i,(part,files) in enumerate(jobs)}
+  futures={pool.submit(facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):i
+           for i,(part,files) in enumerate(jobs) if i not in reused}
   for future in CF.as_completed(futures):
+   index=futures[future];part,files=jobs[index]
    result=future.result();done+=1;results.append(result)
-   emit('status',message=f'{futures[future]}: {verdict_word(result)} ({done} of {len(jobs)})')
-   if result.get('applied'):emit('log',message=f'{futures[future]}: {result["applied"]}')   # what was applied (such as light correction) in the log
+   if tuple(files) in assignment:result['assignmentEvidence']=assignment[tuple(files)]
+   try:checkpoint.save(index,result)
+   except (OSError,ValueError) as error:emit('warning',message=f'{part}: could not save a resume checkpoint: {error}')
+   emit('status',message=f'{part}: {verdict_word(result)} ({done} of {len(jobs)})')
+   if result.get('applied'):emit('log',message=f'{part}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
    if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
    elif result.get('path'):emit('outputs',files=[facts_file(result)])
-   for why in result.get('why',[]):emit('warning',message=f'{futures[future]}: {why}')
+   for why in result.get('why',[]):emit('warning',message=f'{part}: {why}')
  # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
  # was available beforehand'), now processed once more on its own
  for i_,r_ in enumerate(list(results)):
@@ -539,7 +563,13 @@ def facts_scan(req,rows,layout,work):
    same_=[f for p,f in jobs if p==part_];k_=next((n for n,f in enumerate(same_,1) if f==(r_.get('scans') or files_)),1)
    again=facts_part(req,part_,r_.get('scans') or files_,output,work/f'again-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,k_)
    results[results.index(r_)]=again
-   if again.get('path'):emit('outputs',files=[facts_file(again)])
+   saved_index=next((i for i,(p,f) in enumerate(jobs) if p==part_ and f==again.get('scans')),None)
+   if saved_index is not None:
+    if tuple(jobs[saved_index][1]) in assignment:again['assignmentEvidence']=assignment[tuple(jobs[saved_index][1])]
+    try:checkpoint.save(saved_index,again)
+    except (OSError,ValueError) as error:emit('warning',message=f'{part_}: could not save a resume checkpoint: {error}')
+   if again.get('panels'):emit('outputs',files=[dict(facts_file(again),path=q['path'],part=q['part']) for q in again['panels']])
+   elif again.get('path'):emit('outputs',files=[facts_file(again)])
    for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
  # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
  # slots (Hotel New York 2022: slot A reads 'B', slot B reads 'A'; side B was scanned first). Fact: the side on the
@@ -557,6 +587,9 @@ def facts_scan(req,rows,layout,work):
    for tmp,new,r in moves:
     tmp.rename(new);r['path']=str(new)
    for p,r in side_res.items():
+    if p!=ren[p]:
+     reason=f'The label reads side {ren[p][-1].upper()}; the initial slot was side {p[-1].upper()}.'
+     r['assignmentEvidence']=' '.join(filter(None,[r.get('assignmentEvidence'),reason]))
     r['part']=ren[p]
     r['why']=[w for w in (r.get('why') or []) if not w.startswith('the label says side')]
     if not r['why'] and r.get('verdict')=='DOUBT':r['verdict']='GOOD'
@@ -586,6 +619,7 @@ def facts_scan(req,rows,layout,work):
    if label in existing or len(explicit)!=1:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()}')
    result=facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
+   result['assignmentEvidence']=f'Exported from a separate label scan in the side {part[-1].upper()} slot.'
    results.append(result)
    existing.add(label)
    if result.get('path'):emit('outputs',files=[facts_file(result)])
@@ -604,6 +638,7 @@ def facts_scan(req,rows,layout,work):
    if not result.get('path'):
     emit('log',message=f'{label}: no separate label from the merged side ({"; ".join(result.get("why") or [])})');continue
    result['applied']=(result.get('applied','')+' cut from the merged side (no scan shows the whole label)').strip()
+   result['assignmentEvidence']=f'Exported from the merged side {part[-1].upper()}; no separate scan showed the whole label.'
    results=[r for r in results if r.get('part')!=label]          # replace a failed separate label (without a file)
    results.append(result);existing.add(label)
    emit('outputs',files=[facts_file(result)])
@@ -796,6 +831,7 @@ def scan(req,rows,work):
   if named and all(stem in PARTS for stem in stems) and len(set(stems))==len(stems):
    layout=[{'part':stem,'files':[Path(r['path']).name]} for stem,r in zip(stems,named)]
    for r,stem in zip(named,stems):r['group']=stem;r['part']=stem
+   req=dict(req,slotReasons={stem:f'The source filename ends in {stem}.' for stem in stems})
    emit('status',message='Each file is named after its part; using one slot per file.')
  if not layout:
   raise ValueError('Put the scans in slots first (Arrange Scans…). Sleeve works only from your slots and the facts; it doesn’t guess which scans belong together.')
@@ -1186,7 +1222,11 @@ def main():
  else:raise ValueError('Unknown action.')
  if CHECKING_AFTER_PROCESS:
   audit_files(req,list(JOB_OUTPUTS.values()),action);CHECKING_AFTER_PROCESS=False
-  emit('complete',**(PENDING_COMPLETION or {'message':'Processing finished; visual check still open.'}))
+  completion=PENDING_COMPLETION or {'message':'Processing finished; visual check still open.'}
+  if action=='scan' and completion.get('path') and ' NOT MADE:' not in completion.get('message','') and not STOPPED.is_set():
+   from scan_checkpoint import FOLDER
+   shutil.rmtree(Path(completion['path'])/FOLDER,ignore_errors=True)
+  emit('complete',**completion)
 if __name__=='__main__':
  try:main()
  except SystemExit:raise

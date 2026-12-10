@@ -31,10 +31,15 @@ extension StudioModel {
     }
     var arrangedCount:Int { inputs.filter{!$0.reference && !($0.group ?? "").isEmpty}.count }
     var arrangementSummary:String {
-        let filled=slots.filter{!$0.items.isEmpty}.count
-        if arrangedCount==0 {return "Not arranged yet · drag the scans into the slots"}
-        let rest=unassignedInputs.count
-        return "\(filled) slot\(filled==1 ? "" : "s") · \(arrangedCount) scan\(arrangedCount==1 ? "" : "s")"+(rest>0 ? " · \(rest) not in a slot" : "")
+        let filled=slots.filter{!$0.items.isEmpty}
+        let automatic=filled.filter{$0.part != "unknown" && slotNotes[$0.id] != nil}.reduce(0){$0+$1.items.count}
+        let needsPart=filled.filter{$0.part=="unknown"}.reduce(0){$0+$1.items.count}
+        let unassigned=unassignedInputs.count
+        let assigned=arrangedCount-needsPart
+        var details=["\(assigned) assigned, \(automatic) automatic"]
+        if needsPart>0 {details.append("\(needsPart) need a part")}
+        if unassigned>0 {details.append("\(unassigned) outside a slot")}
+        return details.joined(separator:" · ")
     }
 
     @discardableResult func addSlot(part:String)->String {
@@ -48,6 +53,8 @@ extension StudioModel {
     func assign(_ id:UUID, to slot:String) {
         guard !busy,let i=inputs.firstIndex(where:{$0.id==id}) else{return}
         let part=slotPart(slot)
+        if let from=inputs[i].group,from != slot {slotNotes[from]=nil}
+        if inputs[i].group != slot {slotNotes[slot]=nil}
         inputs[i].group=slot;inputs[i].part=part;inputs[i].reference=false
         emptySlots.removeAll{$0.id==slot}
         proposals=[]
@@ -55,6 +62,7 @@ extension StudioModel {
     func unassign(_ id:UUID) {
         guard !busy,let i=inputs.firstIndex(where:{$0.id==id}) else{return}
         let slot=inputs[i].group;let part=inputs[i].part
+        if let slot {slotNotes[slot]=nil}
         inputs[i].group=nil;inputs[i].part="unknown"
         // last scan out of a slot: the slot stays (empty)
         if let slot,!inputs.contains(where:{$0.group==slot}),!emptySlots.contains(where:{$0.id==slot}) {emptySlots.append(ScanSlot(id:slot,part:part,items:[]))}
@@ -100,6 +108,7 @@ extension StudioModel {
             for i in free {inputs[i].group=slot;inputs[i].part=part}
             emptySlots.removeAll{$0.id==slot}
             if let why=group.why,!why.isEmpty {slotNotes[slot]=why}
+            else if part != "unknown" {slotNotes[slot]="Grouped by Sleeve’s automatic arrangement."}
         }
     }
 

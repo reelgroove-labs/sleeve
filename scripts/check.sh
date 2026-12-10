@@ -12,6 +12,7 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_placement.py
 "$RUNTIME_PY" Tests/check_arrange.py
 "$RUNTIME_PY" Tests/check_scan_order.py
+"$RUNTIME_PY" Tests/check_scan_resume.py
 "$RUNTIME_PY" Tests/check_edge_line.py
 "$RUNTIME_PY" Tests/check_paper_edge.py
 "$RUNTIME_PY" Tests/check_label_side_cold.py

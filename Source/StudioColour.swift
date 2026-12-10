@@ -3,6 +3,43 @@ import Foundation
 func colourKey(_ url:URL)->String {url.resolvingSymlinksInPath().standardizedFileURL.path}
 
 extension StudioModel {
+    func openColourFromReview() {
+        guard mode == .scans,!busy,!queueRunning else{return}
+        let workspace=captureWorkspace()
+        showReview=false
+        changeMode(.colour)
+        reviewBeforeColour=workspace
+    }
+
+    var scanReviewAfterColour: WorkspaceSnapshot? {
+        guard var workspace=reviewBeforeColour else{return nil}
+        guard !busy else{return workspace}
+        for index in workspace.outputs.indices {
+            let original=workspace.outputs[index]
+            guard let copy=outputs.first(where:{
+                !$0.partial && ($0.colourSource ?? $0.source).map(colourKey) == colourKey(original.url)
+            }) else{continue}
+            var updated=original
+            updated.url=copy.url
+            updated.previousVersion=original.url
+            updated.colourSource=original.colourSource ?? original.url
+            workspace.outputs[index]=updated
+            if var review=reviews[copy.url.path] {
+                review.notes=workspace.reviews[original.url.path]?.notes ?? review.notes
+                workspace.reviews[copy.url.path]=review
+            }
+        }
+        return workspace
+    }
+
+    func returnToScanReview() {
+        guard !busy,let workspace=scanReviewAfterColour else{return}
+        reviewBeforeColour=nil
+        restoreWorkspace(workspace)
+        showReview=true
+        saveExistingProject()
+    }
+
     var colourCandidates:[MediaItem] {
         inputs.filter{!$0.reference && (colourScope=="vinyl" ? ($0.part.hasPrefix("side") || $0.part=="unknown") : (!$0.part.hasPrefix("side") && !$0.part.hasPrefix("cd")))}
     }

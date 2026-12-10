@@ -65,6 +65,20 @@ import CryptoKit
         try JSONEncoder.studio.encode(StudioLibrary(queue:[interrupted],recentProjects:[moved])).write(to:library.appendingPathComponent("StudioLibrary.json"),options:.atomic)
         let recovered=StudioModel(libraryDirectory:library);precondition(recovered.queue[0].state == .interrupted && !recovered.busy && !recovered.queueRunning,"Interrupted job repeated automatically")
         recovered.retryQueuedItem(recovered.queue[0].id);precondition(recovered.pendingCount==1)
+        let scanLibrary=root.appendingPathComponent("ScanRecovery")
+        let scanModel=StudioModel(libraryDirectory:scanLibrary)
+        scanModel.mode = .scans
+        scanModel.inputs=[MediaItem(url:sample,part:"front",group:"front-slot")]
+        scanModel.slotNotes=["front-slot":"Orientation test assignment"]
+        let interruptedFolder=out.appendingPathComponent("Interrupted")
+        let checkpoint=interruptedFolder.appendingPathComponent(".sleeve-resume/0")
+        try FileManager.default.createDirectory(at:checkpoint,withIntermediateDirectories:true)
+        try Data("{}".utf8).write(to:checkpoint.appendingPathComponent("result.json"))
+        scanModel.lastJobFolder=interruptedFolder
+        scanModel.saveScanDestination()
+        let resumedScan=StudioModel(libraryDirectory:scanLibrary)
+        precondition(resumedScan.canResumeScan && resumedScan.resumeScanRequest()["resumeFrom"] as? String == interruptedFolder.path)
+        precondition(resumedScan.inputs.first?.url==sample && resumedScan.slotNotes==scanModel.slotNotes)
         let bad=root.appendingPathComponent("Invalid.sleeveproject");try FileManager.default.createDirectory(at:bad,withIntermediateDirectories:true);try Data("not a project".utf8).write(to:bad.appendingPathComponent("Project.json"))
         let previousID=reopened.projectID;reopened.openProject(bad);precondition(reopened.projectID==previousID && reopened.errorMessage != nil,"An invalid project clears the workspace")
         let corruptLibrary=root.appendingPathComponent("CorruptLibrary");try FileManager.default.createDirectory(at:corruptLibrary,withIntermediateDirectories:true);try Data("broken".utf8).write(to:corruptLibrary.appendingPathComponent("StudioLibrary.json"));let corrupt=StudioModel(libraryDirectory:corruptLibrary);precondition(!corrupt.libraryWritable && corrupt.errorMessage != nil)
