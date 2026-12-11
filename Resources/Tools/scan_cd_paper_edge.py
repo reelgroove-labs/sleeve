@@ -76,3 +76,59 @@ def recover_print_margin(image, bounds, trimmed, ppm):
     if min(measured) < 0 or trimmed[side] - measured[side] < .5*ppm:
         return None
     return measured, offsets
+
+
+def preserve_card_print(image, bounds, trimmed, ppm):
+    """Reduce a deep trim only when a measured card edge and continuous ink support it."""
+    reach = round(2.6 * ppm)
+    left, top, right, bottom = bounds
+    if max(trimmed) < .7 * ppm or min(left, top, image.shape[1] - right, image.shape[0] - bottom) < reach:
+        return trimmed
+    from kartonnen_single import edge_shadow_inset, fit_card_edge
+
+    px = lambda mm: max(1, round(mm * ppm))
+    result = list(trimmed)
+    for side, (band, trim) in enumerate(zip(side_bands(image, bounds, reach), trimmed)):
+        if not px(.7) <= trim < reach - px(.35):
+            continue
+        try:
+            line, samples = fit_card_edge(band, ppm)
+        except ValueError:
+            continue
+        if len(samples) < 12:
+            continue
+        columns = np.arange(band.shape[1])
+        edge = np.polyval(line, columns)
+        if np.ptp(edge) > .45 * ppm:
+            continue
+        independent = paper_edge(band, ppm)
+        if independent is None or abs(np.median(edge) - reach - independent) > .45 * ppm:
+            continue
+        inset = max(0, int(np.ceil(edge.max() - reach + .12 * ppm)))
+        if trim - inset < px(.48) or edge.min() < 0 or edge.max() + px(.44) >= len(band):
+            continue
+        lab = cv2.cvtColor(band, cv2.COLOR_BGR2LAB).astype(np.float32)
+        edge_rows = np.rint(edge).astype(int)[None, :] + np.arange(px(.22), px(.44))[:, None]
+        at_edge = lab[edge_rows, columns]
+        cut = reach + trim
+        outside = lab[cut-px(.33):cut-px(.06)]
+        inside = lab[cut+px(.06):cut+px(.33)]
+        profiles = [cv2.GaussianBlur(np.median(rows, axis=0)[None], (0, 1), sigmaX=px(.10))[0]
+                    for rows in (at_edge, outside, inside)]
+        detail = [p - cv2.GaussianBlur(p[None], (0, 1), sigmaX=px(2.2))[0] for p in profiles]
+        amount = [np.linalg.norm(p, axis=1) for p in detail]
+        # A printed stroke can be paler near the cut face. Compare its
+        # contrast with the surrounding print on both sides of the snip.
+        continuity = np.linalg.norm(profiles[1] - profiles[2], axis=1) < 13
+        continuity &= (amount[0] > 15) & (amount[1] > 14) & (amount[2] > 14)
+        continuity &= (detail[0] * detail[2]).sum(axis=1) > .70 * amount[0] * amount[2]
+        guard = px(3)
+        continuity[:guard] = continuity[-guard:] = False
+        runs = np.flatnonzero(np.diff(np.r_[False, continuity, False])).reshape(-1, 2)
+        if not any(px(.30) <= end - start <= px(6) for start, end in runs):
+            continue
+        # If the proposed cut again contains a sustained shadow, keep the old edge.
+        exposed = band[reach + inset:reach + inset + px(1.1)]
+        if not edge_shadow_inset(cv2.cvtColor(exposed, cv2.COLOR_BGR2GRAY), ppm):
+            result[side] = inset
+    return tuple(result)

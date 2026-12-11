@@ -131,32 +131,31 @@ def fit_card_edge(band, ppm):
     return np.polyfit(points[:, 0], points[:, 1], 1), points
 
 
-def residual_shadow_inset(image, dpi):
-    """Measure a narrow, sustained shadow that remains inside the card crop."""
-    ppm = dpi / 25.4
+def edge_shadow_inset(edge, ppm):
+    """Measure a sustained shadow in a grayscale band, with the edge first."""
     depth = max(10, round(1.1 * ppm))
     block = max(16, round(3 * ppm))
+    measurements = []
+    for x in range(block, edge.shape[1] - 2*block, block):
+        profile = np.median(edge[:depth, x:x+block], axis=1)
+        plateau = np.median(profile[round(.65*depth):round(.96*depth)])
+        monotone = np.mean(np.diff(profile[:max(4, round(.5*depth))]) >= -2) > .70
+        if plateau >= 115 and plateau - profile[0] >= 45 and monotone:
+            clean = np.flatnonzero(profile >= plateau-15)
+            if len(clean):
+                measurements.append(int(clean[0]))
+    if len(measurements) < max(8, round(.22 * edge.shape[1] / block)):
+        return 0
+    low, high = np.percentile(measurements, (10, 90))
+    inset = round(float(np.quantile(measurements, .80)))
+    return inset if high-low <= .25*ppm and 0 < inset <= .60*ppm else 0
+
+
+def residual_shadow_inset(image, dpi):
+    """Measure a narrow, sustained shadow on each side inside the card crop."""
     tone = cv.cvtColor(image, cv.COLOR_BGR2GRAY).astype(np.float32)
     tone *= 255 / np.iinfo(image.dtype).max
-    insets = []
-    for side in range(4):
-        edge = np.rot90(tone, side)
-        measurements = []
-        for x in range(block, edge.shape[1] - 2*block, block):
-            profile = np.median(edge[:depth, x:x+block], axis=1)
-            plateau = np.median(profile[round(.65*depth):round(.96*depth)])
-            monotone = np.mean(np.diff(profile[:max(4, round(.5*depth))]) >= -2) > .70
-            if plateau >= 115 and plateau - profile[0] >= 45 and monotone:
-                clean = np.flatnonzero(profile >= plateau-15)
-                if len(clean):
-                    measurements.append(int(clean[0]))
-        if len(measurements) < max(8, round(.22 * edge.shape[1] / block)):
-            insets.append(0)
-            continue
-        low, high = np.percentile(measurements, (10, 90))
-        inset = round(float(np.quantile(measurements, .80)))
-        insets.append(inset if high-low <= .25*ppm and 0 < inset <= .60*ppm else 0)
-    return tuple(insets)
+    return tuple(edge_shadow_inset(np.rot90(tone, side), dpi / 25.4) for side in range(4))
 
 
 def crop_card(scan, dpi, margin):

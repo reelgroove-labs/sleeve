@@ -9,7 +9,7 @@ import numpy as np
 from hoesje_uitsnijden import detect_outline, fit_edge, inset_edges, scan_dpi, trim_maxi_edges
 
 
-def find_fold(preview):
+def find_fold(preview, *, compact=False):
     height, width = preview.shape[:2]
     blue, green, red = np.moveaxis(preview.astype(np.int16), 2, 0)
     purple = (red-green > 2) & (blue-red > 8)
@@ -18,7 +18,8 @@ def find_fold(preview):
         np.ones((1, max(3, round(width*.034))), np.uint8),
     )
     center = width//2
-    flank = max(4, round(width*.025))
+    flank = max(4, round(width*(.012 if compact else .025)))
+    widest = (.96 if compact else .74)*width
     candidates = []
     for row, values in enumerate(closed):
         if not values[center]:
@@ -28,7 +29,7 @@ def find_fold(preview):
         if not len(left) or not len(right):
             continue
         a, b = left[-1]+1, right[0]+center
-        if not (.34*width < b-a < .74*width and a >= flank and b+flank <= width):
+        if not (.34*width < b-a < widest and a >= flank and b+flank <= width):
             continue
         if purple[row, a-flank:a].mean() > .65 and purple[row, b:b+flank].mean() > .65:
             candidates.append((row, a, b))
@@ -202,12 +203,12 @@ def refine_white_notches(image, dpi):
     return image
 
 
-def extend_backing_to_fold(preview, fold):
+def extend_backing_to_fold(preview, fold, *, compact=False):
     """Continue the observed side edges across a short gap in the backing."""
     height, width = preview.shape[:2]
     b, g, r = np.moveaxis(preview.astype(np.int16), 2, 0)
     purple = (r-g > 2) & (b-r > 8)
-    flank = width//7
+    flank = width//30 if compact else width//7
     flanks = purple[:, :flank].mean(axis=1) > .5
     flanks &= purple[:, -flank:].mean(axis=1) > .5
     fold_row = int(np.ceil(fold[:,1].max()*(height-1)))
@@ -224,7 +225,7 @@ def extend_backing_to_fold(preview, fold):
         if not len(left) or not len(right):
             continue
         a, b = left[-1]+1, right[0]+middle
-        if width*.34 < b-a < width*.74:
+        if width*.34 < b-a < width*(.96 if compact else .74):
             edges[0].append((row,a))
             edges[1].append((row,b))
     if len(edges[0]) < 12:
@@ -298,8 +299,31 @@ def crop_insert(scan, dpi, margin):
     purple = (r-g > 2) & (b-r > 8)
     outline_preview = cv.resize(scan, (round(width*1280/height), 1280), interpolation=cv.INTER_AREA)
     outline_preview = np.rint(outline_preview.astype(np.float32)*(255/maximum)).astype(np.uint8)
-    white_backing = purple.mean() < .23
-    if not white_backing:
+    backing_coverage = purple.mean()
+    white_backing = backing_coverage < .23
+    compact_outline = None
+    if .04 < backing_coverage < .23:
+        # A few millimetres of backing can still identify both paper
+        # edges and the fold, even if it is a small fraction of the scan.
+        candidates = []
+        for quarter in (0, 2):
+            probe = np.ascontiguousarray(np.rot90(preview, quarter))
+            outline_probe = np.ascontiguousarray(np.rot90(outline_preview, quarter))
+            try:
+                crease = find_fold(probe, compact=True)
+                detector = extend_backing_to_fold(outline_probe, crease, compact=True)
+                geometry = detect_outline(detector, crease, compact_coloured=True)
+                candidates.append((quarter, outline_probe, geometry, crease))
+            except ValueError:
+                continue
+        if len(candidates) == 1:
+            quarter, outline_preview, compact_outline, fold = candidates[0]
+            if quarter:
+                scan = cv.rotate(scan, cv.ROTATE_180)
+            white_backing = False
+    if compact_outline is not None:
+        outline = compact_outline
+    elif not white_backing:
         side_columns = np.r_[np.arange(preview.shape[1]//7), np.arange(preview.shape[1]*6//7,preview.shape[1])]
         coverage = purple[:,side_columns]
         if coverage[-200:].mean()-coverage[:200].mean() > .35:

@@ -1,0 +1,191 @@
+"""Measure both die-cut shoulders of a maxi single on the scanned paper."""
+
+import cv2 as cv
+import numpy as np
+
+
+def edge_samples(band, outside, ppm):
+    """Sample the first sustained step between the lid and the print."""
+    step = max(1, round(.10 * ppm))
+    x = np.arange(0, band.shape[1], step)
+    lab = cv.cvtColor(band[:, :, :3], cv.COLOR_BGR2LAB).astype(np.float32)
+    lab = cv.GaussianBlur(lab, (0, 0), sigmaX=max(1., .18 * ppm), sigmaY=max(.75, .045 * ppm))[:, x]
+    ref = np.median(lab[:max(3, round(.55 * ppm))], axis=0)
+    distance = np.linalg.norm(lab - ref, axis=2)
+    radius = max(2, round(.14 * ppm))
+    blend = max(3, round(.32 * ppm))
+    rows = np.arange(blend + 1, len(lab) - 2 * blend - 1)
+    jump = np.linalg.norm(lab[rows + radius] - lab[rows - radius], axis=2)
+    before = np.maximum(distance[rows - blend], distance[rows - blend // 2])
+    after = np.minimum(distance[rows + blend], distance[rows + 2 * blend])
+    plausible = (jump >= 8) & (before <= 14) & (after >= 16) & (after - before >= 10)
+    # Take the strongest local transition while it is still close to the lid.
+    strength = np.where(plausible, jump - .5 * before, -np.inf)
+    best = strength.argmax(axis=0)
+    index = np.arange(len(x))
+    seen = plausible[best, index]
+    return x[seen], rows[best[seen]] - outside
+
+
+def line_fit(x, y):
+    """Return a nearly horizontal edge supported along the strip."""
+    if len(x) < 6:
+        return None
+    line = np.polyfit(x, y, 1)
+    for _ in range(3):
+        error = y - np.polyval(line, x)
+        keep = abs(error - np.median(error)) < .24
+        if keep.sum() < max(6, .60 * len(x)):
+            return None
+        line = np.polyfit(x[keep], y[keep], 1)
+    if abs(line[0]) > .024:
+        return None
+    return line
+
+
+def bevel_fit(x, y, depth):
+    """Find a straight outer bevel even if one end blends into the lid."""
+    i, j = np.triu_indices(len(x), 1)
+    span = x[j] - x[i]
+    keep = span >= 2.3
+    i, j, span = i[keep], j[keep], span[keep]
+    slope = (y[j] - y[i]) / span
+    intercept = y[i] - slope * x[i]
+    plausible = (slope >= -.60) & (slope <= -.10)
+    slope, intercept = slope[plausible], intercept[plausible]
+    if not len(slope):
+        return None
+    error = abs(y - (slope[:, None] * x + intercept[:, None]))
+    supported = error < .15
+    supported = supported[supported.sum(axis=1).argmax()]
+    if (supported.sum() < max(12, .5 * len(x)) or np.ptp(x[supported]) < 2.5
+            or x[supported].min() > 3.5):
+        return None
+    bevel = np.polyfit(x[supported], y[supported], 1)
+    if 1 <= (depth - bevel[1]) / bevel[0] <= 9:
+        return bevel
+    return None
+
+
+def shoulder_profile(band, outside, ppm, front, opposing_depth=None):
+    """Fit the recessed edge, sloped shoulder and adjacent straight edge."""
+    x, observed = edge_samples(band, outside, ppm)
+    x = x / ppm
+    y = observed / ppm
+    max_end = 48 if front else 24
+    main_span = (x > max_end + 1) & (x < max_end + 20)
+    if main_span.sum() < 45:
+        return None
+    main = line_fit(x[main_span], y[main_span])
+    if main is None:
+        return None
+    delta = y - np.polyval(main, x)
+    outer_plane = (x >= (8 if front else .09)) & (x <= (23 if front else .66))
+    if not front and outer_plane.sum() < 5:
+        # If the outer tip is blank, look for a short flat run before the
+        # slope. A run on the slope itself cannot establish the depth.
+        for start in x[(x > .6) & (x < 4)]:
+            local = (x >= start) & (x <= start + .60)
+            if local.sum() >= 6 and np.median(delta[local]) >= .8 and np.ptp(delta[local]) < .16:
+                outer_plane = local
+                break
+    if outer_plane.sum() >= (44 if front else 5):
+        depth = np.median(delta[outer_plane])
+        if not .8 <= depth <= 4.7 or np.quantile(abs(delta[outer_plane] - depth), .70) > .27:
+            return None
+    elif opposing_depth is not None and not front:
+        # A short blank tip can hide the plateau. For this case the
+        # opposite notch supplies its depth, and the slope still has
+        # to be measured on this edge.
+        depth = opposing_depth
+    else:
+        return None
+
+    # Across the shoulder choose the location and run of the sloped
+    # edge by maximizing agreement with the measured native pixels.
+    near = x <= max_end + 1
+    end, rise = np.meshgrid(np.arange(19 if front else 1.5, max_end, .17), np.arange(.85, 6, .17))
+    end, rise = end.ravel(), rise.ravel()
+    expected = depth * np.clip((end[:, None] - x[near]) / rise[:, None], 0, 1)
+    disagreement = abs(delta[near] - expected)
+    penalty = np.minimum(disagreement, .75).mean(axis=1)
+    winning = int(np.argmin(penalty))
+    length, ramp = end[winning], rise[winning]
+    fit = expected[winning]
+    slope_points = (fit > .15 * depth) & (fit < .85 * depth) & (disagreement[winning] < .28)
+    if slope_points.sum() < 4 or np.ptp(x[near][slope_points]) < .29 * ramp:
+        return None
+    plateau = (x[near] >= (8 if front else .28)) & (x[near] < length - ramp)
+    if plateau.any():
+        if (disagreement[winning][plateau] < .28).mean() < .70:
+            return None
+    elif opposing_depth is None or slope_points.sum() < 8:
+        return None
+
+    columns = np.arange(band.shape[1]) / ppm
+    predicted = np.polyval(main, columns) + depth * np.clip((length - columns) / ramp, 0, 1)
+    # Some dies bevel the outer corner. Retain the bevel only when
+    # measurements support it. Shorten it to the measured span.
+    if front:
+        tip = (x < 9) & (delta > depth + .20)
+        bevel = bevel_fit(x[tip], delta[tip], depth)
+        if bevel is not None:
+            outer_edge = np.polyval(main, columns) + np.polyval(bevel, columns)
+            predicted = np.maximum(outer_edge, predicted)
+    # Measure the insert's clearance perpendicular to its diagonal, so
+    # an oblique cut does not retain the narrow strip of cast shadow.
+    margin = .25 if front else .30 * np.hypot(1, np.gradient(predicted) * ppm)
+    line = np.maximum(0, np.rint((predicted + margin) * ppm)).astype(int)
+    return line, length, depth
+
+
+def measured_notches(full, bounds, legacy, ppm, *, front):
+    """Replace a suspect corner outline only when the two shoulders agree."""
+    left, top, right, bottom = bounds
+    transposed = legacy.shape[0] > legacy.shape[1]
+    if transposed:
+        full = full.transpose(1, 0, 2)
+        left, top, right, bottom = top, left, bottom, right
+        legacy = legacy.T
+    width, height = (right - left) / ppm, (bottom - top) / ppm
+    width_range = (147, 176) if front else (117, 139)
+    if not (width_range[0] <= width <= width_range[1] and 113 <= height <= 130):
+        return None
+    reach = round((70 if front else 47) * ppm)
+    pad = min(round(4.5 * ppm), top, full.shape[0] - bottom)
+    depth = round(6.7 * ppm)
+    if pad < 2.5 * ppm or legacy.shape != (bottom - top, right - left):
+        return None
+    for end in (False, True):
+        start, stop = (right - reach, right) if end else (left, left + reach)
+        upper = full[top - pad:top + depth, start:stop]
+        lower = full[bottom - depth:bottom + pad, start:stop][::-1]
+        bands = (upper[:, ::-1], lower[:, ::-1]) if end else (upper, lower)
+        fits = [shoulder_profile(band, pad, ppm, front) for band in bands]
+        if fits.count(None) == 1 and not front:
+            index = fits.index(None)
+            fits[index] = shoulder_profile(bands[index], pad, ppm, front, fits[1 - index][2])
+        if any(fit is None for fit in fits):
+            continue
+        if abs(fits[0][1] - fits[1][1]) > 4 or abs(fits[0][2] - fits[1][2]) > .9:
+            continue
+        span = min(reach, round((max(fit[1] for fit in fits) + .30) * ppm))
+        old = legacy[:, start - left:stop - left]
+        old = old[:, ::-1] if end else old
+        # Restore the print where the old mask extends down a crease
+        # or into the halftone. Keep it where the fit sees no material change.
+        row = np.arange(depth)[:, None]
+        proposed = [(row < p[0][:span]) for p in fits]
+        existing = (old[:depth, :span], old[:-depth-1:-1, :span])
+        changes = [np.count_nonzero(have != wanted, axis=0)
+                   for have, wanted in zip(existing, proposed)]
+        consequential = any(np.count_nonzero(d > .22 * ppm) >= .7 * ppm or d.max() > .85 * ppm
+                            for d in changes)
+        if not consequential:
+            return None
+        corrected = legacy.copy()
+        swath = corrected[:, start - left:stop - left]
+        swath = swath[:, ::-1] if end else swath
+        swath[:depth, :span], swath[:-depth-1:-1, :span] = proposed
+        return corrected.T if transposed else corrected
+    return None

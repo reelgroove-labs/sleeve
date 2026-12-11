@@ -69,6 +69,7 @@ SHAPES['cd-maxi'] = dict(SHAPES['cd'], insert=_INSERT)
 SHAPES['cd-maxi']['front'] = ('rect', (150, 172), (115, 126), False)      # front card with flap (maxi single)
 # the inside of that front card is the same card: same size as the front (Hail, Everything: 157 x 121)
 SHAPES['cd-maxi-inside'] = dict(SHAPES['cd-maxi'], insert=SHAPES['cd-maxi']['front'])
+SHAPES['cd-foldout'] = dict(SHAPES['cd'], inside=('rect', (258, 313), (112, 132), False))
 SHAPES['cd-frontfree'] = dict(SHAPES['cd'], front=('rect', (117, 128), (115, 128), False))   # free rectangle: the paper edge itself; only if the normal insert measures about 128 x 121 (scan_cd_route)
 SHAPES['cd-digisleeve'] = dict(SHAPES['cd-digipak'])          # cardboard without tray: same sizes as a digipak
 for _fmt in [k for k in SHAPES if k.startswith('cd')]:
@@ -2219,6 +2220,19 @@ def main():
                     crop = big_rot[t_+dt:b_-db, l_+dl:r_-dr]
                     result['paper_edge_inset_mm'] = 0.5
                     print('full-resolution paper edge offsets (top, right, bottom, left px):', offsets)
+            if (fmt == 'cd-cardsleeve' and F > 1 and not NOTCH_MM
+                    and not any((t0, r0, b0, l0)) and max(trimmed) >= .7 * px_mm * F):
+                from scan_cd_paper_edge import preserve_card_print
+
+                bounds = tuple(int(round(v * F)) for v in (L, T, Rr, B))
+                protected = preserve_card_print(big_rot, bounds, trimmed, px_mm * F)
+                if protected != trimmed:
+                    result['print_margin_saved_px'] = [old - new for old, new in zip(trimmed, protected)]
+                    print('kept print near the measured card edges (top, right, bottom, left px):',
+                          result['print_margin_saved_px'])
+                    l_, t_, r_, b_ = bounds
+                    dt, dr, db, dl = trimmed = protected
+                    crop = big_rot[t_+dt:b_-db, l_+dl:r_-dr]
             ac_ = acrop[t0:acrop.shape[0] - b0, l0:acrop.shape[1] - r0]
             MISSING['full'] = ~ac_[trimmed[0]:ac_.shape[0] - trimmed[2], trimmed[3]:ac_.shape[1] - trimmed[1]]   # not scanned, on the cut
             trimmed = tuple(x + y for x, y in zip(trimmed, (t0, r0, b0, l0)))
@@ -2383,6 +2397,21 @@ def main():
                 recess = coloured_flap_recesses(crop, px_mm * F)
                 if recess is not None:
                     notch_ |= recess
+            maxi_front = fmt == 'cd-maxi' and a.part == 'front'
+            possible_insert = fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and a.part == 'insert'
+            if ((maxi_front or possible_insert) and not NOTCH_MM and lid_lab is not None
+                    and np.linalg.norm(lid_lab[1:] - 128) < 8):
+                from scan_cd_notches import measured_notches
+
+                rectified = big_rot if F > 1.0 else full
+                dt, dr, db, dl = trimmed
+                bounds = (round(L * F) + dl, round(T * F) + dt,
+                          round(Rr * F) - dr, round(B * F) - db)
+                measured = measured_notches(rectified, bounds, notch_, px_mm * F, front=maxi_front)
+                if measured is not None:
+                    notch_ = measured
+                    result['measured_maxi_notches'] = True
+                    print('both maxi notches cut along the measured paper shoulders')
             if notch_.any():
                 crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
                 crop[notch_, 3] = 0

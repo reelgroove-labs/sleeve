@@ -1,3 +1,9 @@
+# 0.5.89 — Maxi sleeve notches and CD edges
+
+- Measure paired maxi sleeve notches on the raw scan and preserve the printed paper around them.
+- Follow the printed CD rim while fitting the spindle hole separately.
+- Preserve artwork at a measured cardboard edge without bringing back a cast shadow.
+
 # 0.5.88 — Faint CD track text
 
 - Use fast macOS text recognition as a second check when Tesseract cannot level a dark CD.

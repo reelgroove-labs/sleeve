@@ -117,6 +117,96 @@ def trim_reflective_ring(scan, circle, scale):
     return (np.max(depth[adjacent])+1)*scale
 
 
+def printed_rim_circle(scan, coarse, dpi):
+    """Measure the edge of a light printed field followed by a reflective rim."""
+    ppm = dpi / 25.4
+    step = max(1, round(ppm / 24))
+    depths = np.arange(-round(3.3 * ppm), round(3 * ppm), step)
+    angles = np.arange(3600) * (2 * np.pi / 3600)
+    unit = np.column_stack((np.cos(angles), np.sin(angles)))
+    gray = cv.cvtColor(scan, cv.COLOR_BGR2GRAY)
+    radii = coarse[2] + depths[:, None]
+    samples = cv.remap(gray, (coarse[0] + radii * unit[:, 0]).astype(np.float32),
+                       (coarse[1] + radii * unit[:, 1]).astype(np.float32), cv.INTER_LINEAR)
+    profiles = np.median(samples.reshape(len(depths), 360, 10), axis=2)
+    profiles *= 255 / np.iinfo(scan.dtype).max
+    profiles = np.median([np.roll(profiles, i, axis=1) for i in (-1, 0, 1)], axis=0)
+    profiles = cv.GaussianBlur(profiles, (1, 0), sigmaX=max(.65, .045 * ppm / step))
+    px = lambda mm: max(1, round(mm * ppm / step))
+    rows = np.arange(px(.55), len(depths) - px(1.25))
+    if not len(rows):
+        return None
+
+    paper = np.stack([np.median(profiles[row-px(.46):row-px(.13)], axis=0) for row in rows])
+    trough = np.stack([np.median(profiles[row+px(.08):row+px(.30)], axis=0) for row in rows])
+    reflection = np.stack([np.quantile(profiles[row+px(.38):row+px(1.2)], .75, axis=0) for row in rows])
+    fade = -np.gradient(profiles, axis=0)[rows]
+    peaks = fade >= cv.dilate(fade, np.ones((3, 1), np.uint8)) - .002
+    positions = depths[rows, None]
+    possible = peaks & (positions >= -2.75 * ppm) & (positions <= .65 * ppm)
+    strong = possible & (paper > 184) & (paper - trough >= 36) & (reflection - trough >= 17) & (fade >= 4)
+    spokes = unit[::10]
+    rays = np.arange(len(spokes))
+    first = np.argmax(np.where(strong, fade, -1), axis=0)
+    supported = strong[first, rays]
+    if supported.sum() < .55 * len(rays):
+        return None
+    points = coarse[:2] + (coarse[2] + positions[first]) * spokes
+    try:
+        fitted = fit_label_circle(points[supported], coarse[:2], coarse[2])
+    except ValueError:
+        return None
+
+    # Follow the same transition through weaker reflections. A stronger
+    # edge at another radius can be the physical edge of the disc.
+    confirmed = possible & (paper >= 175) & (paper - trough >= 18) & (reflection - trough >= 12) & (fade >= 3)
+    for _ in range(4):
+        shift = fitted[:2] - coarse[:2]
+        along = spokes @ shift
+        expected = along + np.sqrt(fitted[2]**2 - shift @ shift + along**2) - coarse[2]
+        distance = abs(positions - expected)
+        near = confirmed & (distance <= .30 * ppm)
+        index = np.argmax(np.where(near, fade - 1.6 * distance / step, -np.inf), axis=0)
+        vectors = coarse[:2] + (coarse[2] + positions[index]) * spokes - fitted[:2]
+        lengths = np.linalg.norm(vectors, axis=1)
+        error = lengths - fitted[2]
+        supported = near[index, rays] & (abs(error) <= .18 * ppm)
+        if supported.sum() < .63 * len(rays):
+            return None
+        design = np.column_stack((vectors[supported] / lengths[supported, None], np.ones(supported.sum())))
+        fitted += np.linalg.lstsq(design, error[supported], rcond=None)[0]
+
+    if min(sector.sum() for sector in np.array_split(supported, 8)) < 10:
+        return None
+    gap = coarse[2] - fitted[2]
+    displacement = np.linalg.norm(coarse[:2] - fitted[:2])
+    # Retain smaller corrections handled by the established thin-rim path.
+    # The measured circle must not add anything farther out than the old cut.
+    if not .73 * ppm <= gap <= 1.55 * ppm or displacement > gap + .15 * ppm:
+        return None
+    if not 57.4 * ppm <= fitted[2] <= 59.4 * ppm:
+        return None
+    fitted[2] -= max(.13 * ppm, -np.quantile(error[supported], .08), displacement - gap)
+
+    # A shallow arc can still meet the circle if the printed edge isn't
+    # perfectly round. Require the reflection along a continuous arc
+    # before moving the cut past it.
+    shift = fitted[:2] - coarse[:2]
+    along = spokes @ shift
+    cut_depth = along + np.sqrt(fitted[2]**2 - shift @ shift + along**2) - coarse[2]
+    from_cut = positions - cut_depth
+    remaining = (confirmed & (paper - trough >= 26) & (reflection - trough >= 14) &
+                 (fade >= 4) & (from_cut >= -.50 * ppm) & (from_cut <= .08 * ppm))
+    strongest = np.argmax(np.where(remaining, fade, -1), axis=0)
+    remaining_arc = remaining[strongest, rays]
+    neighbors = sum(np.roll(remaining_arc, i).astype(int) for i in range(-7, 8))
+    continuous = remaining_arc & (neighbors >= 12)
+    if continuous.any():
+        extra = .10 * ppm - np.quantile(from_cut[strongest, rays][continuous], .03)
+        fitted[2] -= np.clip(extra, 0, .42 * ppm)
+    return fitted
+
+
 def read_dpi(path):
     try:
         info = subprocess.run(["sips", "-g", "dpiWidth", "-g", "dpiHeight", str(path.resolve())],
@@ -402,7 +492,12 @@ def crop_disc(scan,dpi):
         label = align_to_printed_text(scan, label, observed, scale)
     label_x, label_y, label_radius = label
     inset = trim_reflective_ring(scan, label, scale) if white_background else 0
-    outline = (np.array([label_x,label_y])+directions*(label_radius-.15-inset))/scale
+    legacy_cut = np.array([label_x, label_y, label_radius-.15-inset])
+    printed = printed_rim_circle(scan, legacy_cut / scale, dpi) if white_background else None
+    if printed is None:
+        outline = (legacy_cut[:2] + directions * legacy_cut[2]) / scale
+    else:
+        outline = printed[:2] + directions * printed[2]
 
     # The physical hole must not share the label center or its fit.
     hole = fit_center_hole(gray, seed, radius, dpi*scale, directions)
@@ -420,8 +515,9 @@ def crop_disc(scan,dpi):
     # Remove residual purple color spill from mixed pixels at the outer edge.
     # Preserve their luminance and leave the center and printed label alone.
     if white_background:
-        center = np.array([label_x,label_y])/scale-(x,y)
-        clean_thin_rim(result,alpha,center,(label_radius-.15-inset)/scale,dpi)
+        if printed is None:
+            center = legacy_cut[:2] / scale - (x,y)
+            clean_thin_rim(result,alpha,center,legacy_cut[2] / scale,dpi)
     else:
         edge_distance = cv.distanceTransform(alpha, cv.DIST_L2, 5)
         colors = result[:, :, :3].astype(np.float32) * (255/maximum)

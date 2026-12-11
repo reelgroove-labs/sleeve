@@ -112,7 +112,8 @@ def fit_edge(band, ppm):
     return np.polyfit(x[keep], y[keep], 1), samples[keep]
 
 
-def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_side=None):
+def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_side=None,
+                   flap_edge_fit=None, preview_border=cv.BORDER_CONSTANT):
     ppm = dpi / 25.4
     validate_jewelcase_size = coarse is None
     if coarse is None:
@@ -124,7 +125,7 @@ def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_si
 
     p = max(8, round(3.2*ppm))
     transform = cv.getPerspectiveTransform(coarse, box + p)
-    preview = cv.warpPerspective(scan, transform, (w+2*p, h+2*p))
+    preview = cv.warpPerspective(scan, transform, (w+2*p, h+2*p), borderMode=preview_border)
     preview = np.rint(preview.astype(np.float32)*(255/np.iinfo(scan.dtype).max)).astype(np.uint8)
     bands = (preview[:2*p+1, p:p+w],
              preview[p:p+h, -(2*p+1):][:, ::-1].transpose(1, 0, 2),
@@ -140,7 +141,8 @@ def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_si
             points[:, 1] += p - radius
             results.append(((slope, intercept + p - radius), points))
         else:
-            results.append(edge_fit(band, ppm))
+            fit_side = flap_edge_fit if side == 3 and flap_edge_fit is not None else edge_fit
+            results.append(fit_side(band, ppm))
     projected = []
     for side, ((slope, intercept), samples) in enumerate(results):
         span = w if side % 2 == 0 else h

@@ -81,11 +81,24 @@ def open_maxi_part(corners, shape, ppm):
     width, height, before, after = panel_extent(corners, shape, ppm)
     if not (123 <= width <= 173 and 113 <= height <= 130):
         return None
-    if before >= max(150, width + 1) and 25 <= after < 120:
+    if before >= max(150, width + 1) and 25 <= after < 145:
         return 'front'
     if 29 <= before <= width - 3 and after >= 123:
         return 'insert'
     return None
+
+
+def open_maxi_reference(corners, ppm, paper_height):
+    """Use the paper height when the picture is shorter or taller than the measured card."""
+    direction = corners[2] - corners[1]
+    height = np.linalg.norm(direction) / ppm
+    missing = paper_height - height
+    if 106 <= height <= 136 and not 113 <= height <= 130 and 114 <= paper_height <= 128 and abs(missing) <= 13:
+        corners = corners.copy()
+        offset = direction * (missing / (2 * height))
+        corners[:2] -= offset
+        corners[2:] += offset
+    return corners
 
 
 def round_sticker_on_cover(small, corners, photo, ppm):
@@ -176,14 +189,14 @@ def quiet_paper_edge(band, ppm, *, try_normal=True):
     raise ValueError('The outside edge is only visible on part of the scan')
 
 
-def open_maxi_corners(small, photo, ppm, part):
+def open_maxi_corners(small, photo, ppm, part, paper_height=0):
     """Find an open leaf on a reduced scan, then pass the four edges to the native cropper."""
     from scan_discogs import matches
 
     matched = matches(small, [photo], with_coverage=True)
     if not matched or matched[0][0] < 50 or matched[0][3] < .07:
         return None
-    reference = cover_corners(matched[0][2], photo)
+    reference = open_maxi_reference(cover_corners(matched[0][2], photo), ppm, paper_height)
     width, height, before, after = panel_extent(reference, small.shape, ppm)
     if open_maxi_part(reference, small.shape, ppm) != part:
         return None
@@ -209,6 +222,8 @@ def open_maxi_corners(small, photo, ppm, part):
     if not is_front:
         band = band[::-1]
     (slope, intercept), _ = quiet_paper_edge(band, pm)
+    if is_front:
+        slope, intercept = printed_flap_edge(band, pm, (slope, intercept))
     edge = lambda y: (low + slope * y + intercept if is_front
                       else high - 1 - (slope * y + intercept))
 
@@ -247,11 +262,53 @@ def open_maxi_corners(small, photo, ppm, part):
     return cv2.transform(corners[None], cv2.invertAffineTransform(transform))[0]
 
 
-def notch_depths(depth, ppm):
+def printed_flap_edge(band, ppm, detected, *, inset=0):
+    """Prefer a continuous paper edge outside ink crossing the proposed cut."""
+    slope, offset = detected
+    along = np.arange(band.shape[1])
+    line = np.rint(slope * along + offset + inset * ppm).astype(int)
+    sample = max(2, round(.18 * ppm))
+    line = line.clip(2 * sample, len(band) - 2 * sample - 1)
+    gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    dark = (gray[line - sample, along] < 145) & (gray[line + sample, along] < 145)
+    if dark.mean() < .015:
+        return detected
+
+    guard = round(7 * ppm)
+    patches = np.array_split(band[:, guard:-guard], 15, axis=1)
+    profiles = np.stack([np.median(part, axis=1) for part in patches], axis=1).astype(np.float32)
+    smooth = cv2.GaussianBlur(profiles, (1, 0), .8)
+    change = np.linalg.norm(np.gradient(smooth, axis=0), axis=2)
+    radius = max(2, round(.25 * ppm))
+    kernel = np.ones((2 * radius + 1, 1), np.uint8)
+    peaks = (change >= .65) & (change == cv2.dilate(change, kernel))
+    support = cv2.dilate(peaks.astype(np.uint8), kernel).sum(axis=1)
+    middle = slope * band.shape[1] / 2 + offset
+    positions = np.flatnonzero((support >= 11) & (support == cv2.dilate(
+        support.astype(np.float32)[:, None], kernel)[:, 0]))
+    for pos in positions:
+        if not (2 * radius < pos and (.6 if inset else 1.5) * ppm <= middle - pos <= 9 * ppm):
+            continue
+        if np.median(smooth[pos-radius:pos+radius+1]) < 215:
+            continue
+        rows, columns = np.nonzero(peaks[pos-radius:pos+radius+1])
+        step = (band.shape[1] - 2 * guard) / 15
+        points = np.column_stack((guard + step * (columns + .5), pos - radius + rows))
+        if len(np.unique(columns)) >= 11:
+            return np.polyfit(*points.T, 1)
+    return detected
+
+
+def fit_flap_edge(band, ppm):
+    line, samples = quiet_paper_edge(band, ppm)
+    return printed_flap_edge(band, ppm, line, inset=.5), samples
+
+
+def notch_depths(depth, ppm, *, min_length=8):
     """Keep the continuous step at the flap end, excluding transitions in the print."""
     side = depth[:round(.35 * len(depth))]
     ends = np.flatnonzero(side == 0)
-    if not len(ends) or not 8 * ppm <= ends[0] <= 40 * ppm:
+    if not len(ends) or not min_length * ppm <= ends[0] <= 40 * ppm:
         raise ValueError('The flap notch does not have a continuous paper edge')
     end = int(ends[0])
     start_depth = side[:end // 3]
@@ -285,7 +342,8 @@ def crop_open_maxi(path, photos, dpi, part):
     scan = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     ppm = dpi / 25.4
     if (scan is None or scan.ndim != 3 or scan.shape[2] != 3
-            or scan.dtype not in (np.uint8, np.uint16) or min(scan.shape[:2]) < 175 * ppm):
+            or scan.dtype not in (np.uint8, np.uint16)
+            or min(scan.shape[:2]) < 115 * ppm or max(scan.shape[:2]) < 180 * ppm):
         return None
     maximum = np.iinfo(scan.dtype).max
     scale = min(1.0, 1600 / max(scan.shape[:2]))
@@ -298,32 +356,50 @@ def crop_open_maxi(path, photos, dpi, part):
         mm = ppm * scale
         from scan_cd import card_on_glass
         card = card_on_glass(small, mm)
-        if not card or not (180 <= max(card) <= 291 and 112 <= min(card) <= 130):
+        long, short = sorted((n / ppm for n in scan.shape[:2]), reverse=True)
+        if card is None and not (180 <= long <= 300 and 115 <= short <= 150):
             return None
-        coarse = open_maxi_corners(small, photos[0], mm, part)
+        if card is not None and not (180 <= max(card) <= 291 and 112 <= min(card) <= 130):
+            return None
+        # A cropped scan of an open card can miss its overall silhouette.
+        # Measure the individual leaf when the cover and fold locate it.
+        coarse = open_maxi_corners(small, photos[0], mm, part, min(card) if card else 0)
         if coarse is None:
             return None
         corners = coarse / scale
     pad = round(4 * ppm)
     bounds = np.array(scan.shape[1::-1])
-    if np.any(corners < pad) or np.any(corners > bounds - pad):
+    clearance = round(1.0 * ppm)
+    if np.any(corners < clearance) or np.any(corners > bounds - clearance):
         return None
     if paired is not None:
-        matrix, (w, h), _ = paper_geometry(scan, dpi, .5, coarse=corners)
+        matrix, (w, h), _ = paper_geometry(scan, dpi, .5, coarse=corners, flap_edge_fit=fit_flap_edge,
+                                           preview_border=cv2.BORDER_REPLICATE)
     else:
         matrix, (w, h), _ = paper_geometry(scan, dpi, .5, edge_fit=quiet_paper_edge,
-                                           coarse=corners, fold_side=3 if part == 'insert' else None)
+                                           coarse=corners, fold_side=3 if part == 'insert' else None,
+                                           flap_edge_fit=fit_flap_edge if part == 'front' else None,
+                                           preview_border=cv2.BORDER_REPLICATE)
     min_w, max_w = (149, 173) if part == 'front' else (122, 138)
     if not (min_w <= w / ppm <= max_w and 114 <= h / ppm <= 129):
         return None
+    # A trimmed scan may lack some of the surroundings used by the edge
+    # detector. Every pixel of the actual crop must still lie on the source.
+    output_corners = np.float32([[[0, 0], [w-1, 0], [w-1, h-1], [0, h-1]]])
+    source_corners = cv2.perspectiveTransform(output_corners, np.linalg.inv(matrix))
+    if np.any(source_corners < 2) or np.any(source_corners > bounds - 3):
+        return None
     matrix[:2] += pad * matrix[2]
-    padded = cv2.warpPerspective(scan, matrix, (w + 2 * pad, h + 2 * pad), flags=cv2.INTER_CUBIC)
+    padded = cv2.warpPerspective(scan, matrix, (w + 2 * pad, h + 2 * pad), flags=cv2.INTER_CUBIC,
+                                 borderMode=cv2.BORDER_REPLICATE)
     for_edges = np.rint(padded.astype(np.float32) * (255 / maximum)).astype(np.uint8) if maximum > 255 else padded
     edges = lid_outline(for_edges, pad, pad, pad + w, pad + h, ppm)
     if edges is None:
         return None
     if part == 'insert':
-        top, bottom = (notch_depths(edges[side][::-1], ppm)[::-1] for side in ('t', 'b'))
+        # An insert's two recesses can be shorter than the ones on the
+        # outside flap. Both ends still have to agree.
+        top, bottom = (notch_depths(edges[side][::-1], ppm, min_length=5)[::-1] for side in ('t', 'b'))
     else:
         top, bottom = (notch_depths(edges[side], ppm) for side in ('t', 'b'))
     if abs(np.count_nonzero(top) - np.count_nonzero(bottom)) > 2 * ppm:
@@ -575,8 +651,8 @@ def panel(path, photos, dpi):
     if img is None:
         return None
     pm = dpi / 25.4; f = min(1.0, 1600 / max(img.shape[:2]))
-    if min(img.shape[:2]) / pm < 175:
-        return None                                        # not a scan of the whole glass plate
+    if min(img.shape[:2]) < 115 * pm or max(img.shape[:2]) < 180 * pm:
+        return None                                        # no room for an open CD card
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     bg = sheet_colour(small)
     got = cover_fold(small, f, photos) if bg is not None else None

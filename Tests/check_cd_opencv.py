@@ -56,7 +56,7 @@ with patch.object(cv2,'imread',return_value=card), \
      patch('jewelcase_uitsnijden.crop_paper',side_effect=ValueError('no reliable edge')):
     assert scan_cd_opencv.crop('promo.tif','front','cd',254) is None
 # A continuous metallic rim qualifies. A short stroke or a dark band without recovery does not.
-from cd_uitsnijden import reflective_rim_inset
+from cd_uitsnijden import printed_rim_circle, reflective_rim_inset
 tone = np.full((22, 72), 150.)
 alpha = np.full_like(tone, 255.)
 tone[3:9, 20:34] = 110.
@@ -65,4 +65,23 @@ tone[3:9, 26:34] = 150.
 assert reflective_rim_inset(tone, alpha, 600/25.4) == 0
 tone[3:, 20:34] = 110.
 assert reflective_rim_inset(tone, alpha, 600/25.4) == 0
+
+# A light printed field and a broad dark rim with a reflection have
+# different centers. Fit the boundary of the field even when the seed is offset.
+dpi = 300
+ppm = dpi / 25.4
+print_center = np.array([748, 753])
+print_radius = 58.6 * ppm
+y, x = np.ogrid[:1500, :1500]
+depth = np.hypot(x - print_center[0], y - print_center[1]) - print_radius
+gray = np.select(
+    [depth < 0, depth < .35 * ppm, depth < .65 * ppm, depth < 1.6 * ppm],
+    [229, 50, 207, 127], default=245,
+).astype(np.uint8)
+coarse = np.array([751, 750, print_radius + ppm])
+fitted = printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi)
+assert np.linalg.norm(fitted[:2] - print_center) < .5, fitted
+assert print_radius - .25 * ppm < fitted[2] < print_radius, fitted
+gray[depth >= 0] = 70
+assert printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi) is None
 print('CD crop handoff: native pixels and DPI, vinyl isolation and the cardsleeve insert slot.')

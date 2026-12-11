@@ -86,10 +86,10 @@ def white_maxi_outline(gray, rect):
     ]).astype(np.int32)
 
 
-def detect_outline(preview, fold=None, white_maxi=False):
+def detect_outline(preview, fold=None, white_maxi=False, *, compact_coloured=False):
     height, width = preview.shape[:2]
     # Ignore the scanner border. A sleeve touching this region needs review.
-    margin = round(min(height, width) * .035)
+    margin = max(3, round(min(height, width) * (.008 if compact_coloured else .035)))
     inner = preview[margin:-margin, margin:-margin]
     b, g, r = np.moveaxis(inner.astype(np.int16), 2, 0)
     purple = (r - g > 2) & (b - r > 8)
@@ -104,7 +104,7 @@ def detect_outline(preview, fold=None, white_maxi=False):
         edge = y1 + (xx - x1) * (y2 - y1) / (x2 - x1)
         keep[:] = np.arange(gray.shape[0])[:, None] <= edge
 
-    if purple.mean() > .27:
+    if compact_coloured or purple.mean() > .27:
         foreground = (~purple).astype(np.uint8) & keep
         border = np.zeros_like(foreground)
         border[[0, -1]] = 1
@@ -332,7 +332,18 @@ def crop_cover(scan, dpi, margin=.5, maxi_front=False, guide=None):
     if "contour" in guide:
         outline = np.rint(np.float32(guide["contour"]) * (preview.shape[1]-1, preview.shape[0]-1)).astype(np.int32)
     else:
-        outline = detect_outline(preview, guide.get("vouw"), guide.get("maxi_inkepingen") == "links")
+        try:
+            outline = detect_outline(preview, guide.get("vouw"), guide.get("maxi_inkepingen") == "links")
+        except ValueError:
+            # With only a small border around the scan, the scanner-border
+            # exclusion can itself touch the paper. Keep the same contour
+            # checks and require observed coloured backing for a closer look.
+            if not maxi_front:
+                raise
+            b, g, r = np.moveaxis(preview.astype(np.int16), 2, 0)
+            if np.mean((r - g > 2) & (b - r > 8)) <= .07:
+                raise
+            outline = detect_outline(preview, guide.get("vouw"), compact_coloured=True)
     if len(outline) < 3 or cv.contourArea(outline.astype(np.float32)) <= 0:
         raise ValueError("Ongeldige contour")
 
