@@ -10,6 +10,8 @@ joins overlapping scans and can name the finished files using Discogs.
 
 Apple Silicon · macOS 14 or later · Python 3.11
 
+![Sleeve Adjust Color workspace showing a sample vinyl scan and an orange reference](Artwork/Workspace.jpg)
+
 ## Install
 
 1. Unzip the download and move **Sleeve.app** to **Applications**.
