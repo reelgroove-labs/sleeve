@@ -192,3 +192,46 @@ for angle in (-4.2, 0, 3.1):
     measured = straight_ink_angle(image, (35, 75, 565, 155))
     assert measured is not None and abs(angle + measured) < .3, (angle, measured)
 assert straight_ink_angle(np.full_like(ink, 128), (35, 75, 565, 155)) is None
+
+# A second reader may confirm faint print only with two distinct, parallel
+# release tracks in one direction. Bright labels never enter this fallback.
+from unittest.mock import patch
+from scan_disc_baseline import faint_track_turn, release_track
+
+track_names = ['Winter Journey (Radio Version)', 'Through the Morning']
+assert release_track('Winter Journey (Radio Version)', track_names) == track_names[0]
+assert release_track('rhrough the mnrning', track_names) == track_names[1]
+assert release_track('Radio Version', track_names) is None
+assert release_track('Through the Morning', ['Through the Morning', 'Through the Morning (Live)']) is None
+
+dark = np.full((1000, 1000, 4), 12, np.uint8)
+dark[:, :, 3] = 255
+cv2.putText(dark, track_names[0], (225, 300), cv2.FONT_HERSHEY_SIMPLEX, .9, (110, 110, 110, 255), 2)
+cv2.putText(dark, track_names[1], (225, 355), cv2.FONT_HERSHEY_SIMPLEX, .9, (110, 110, 110, 255), 2)
+
+def vision_line(text, x0, y0, x1, y1):
+    return '0.5\t' + text + '\t' + ';'.join(
+        f'{(x - 140) / 720},{1 - (y - 80) / 840}' for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+
+first = vision_line(track_names[0], 223, 278, 674, 309)
+second = vision_line(track_names[1], 223, 333, 568, 364)
+input_disc = cv2.rotate(dark, cv2.ROTATE_90_COUNTERCLOCKWISE)
+terms = ['Sample Artist', 'A release', *track_names]
+for readings, expected in (([[], [first, second], [], []], True),
+                           ([[], [first], [], []], False),
+                           ([[], [first, second], [], [first, second]], False),
+                           ([[], None, [], []], False)):
+    with patch('scan_disc_baseline.fast_vision_rows', side_effect=readings):
+        with patch('scan_disc_baseline.straight_ink_angle', return_value=0.6):
+            got = faint_track_turn(input_disc, terms)
+    assert (got is not None) == expected, got
+    if expected:
+        assert got == (89.4, track_names), got
+
+with patch('scan_disc_baseline.fast_vision_rows', side_effect=[[], [first, second], [], []]):
+    with patch('scan_disc_baseline.straight_ink_angle', side_effect=[-.5, .5]):
+        assert faint_track_turn(input_disc, terms) is None
+
+with patch('scan_disc_baseline.fast_vision_rows') as read:
+    assert faint_track_turn(np.full_like(input_disc, 200), terms) is None
+    read.assert_not_called()

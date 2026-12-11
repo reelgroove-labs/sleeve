@@ -2898,12 +2898,32 @@ def main():
         result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
+    # A dark label can show broken light print in Tesseract. Before trying
+    # other orientation fallbacks, verify two track baselines with fast Vision.
+    confirmed_faint_tracks = False
+    if (opencv_kind == 'disc' and not fixed_opencv_turn and _R.TESSERACT_CD
+            and (result.get('upright') or {}).get('verdict') == 'DOUBT'
+            and any('no track rows could be levelled' in note for note in why)):
+        from scan_disc_baseline import faint_track_turn
+
+        native = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        recovered = faint_track_turn(native, words) if native is not None else None
+        if recovered is not None:
+            angle, tracks = recovered
+            result['upright'] = {'verdict': 'GOOD', 'rotate_clockwise': angle,
+                                 'read_upright': tracks + ['parallel track baselines confirmed with macOS text recognition']}
+            check_rotation = angle
+            confirmed_faint_tracks = True
+            why[:] = [note for note in why if 'no track rows could be levelled' not in note]
+            result['applied'] = (result.get('applied', '') + ' upright from faint printed tracks').strip()
+
     # level the label (owner, 29 Nov). Fact: straight text lines on a CD label are horizontal, and a small printed
     # frame (logo) is straight. Order: normal text, text on a contrast-enhanced channel (copper/metallic print, GF
     # cd), the edges of a frame. Also if the orientation of the text was read but could not be levelled.
     up_ = result.get('upright') or {}
     level_failed = any(k in w_ for w_ in why for k in LEVEL_ONLY_DOUBTS)
-    if not fixed_opencv_turn and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why):
+    if (not confirmed_faint_tracks and not fixed_opencv_turn and disc and fmt.startswith('cd')
+            and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why)):
         flat_ = img[:, :, :3] if img.ndim == 3 and img.shape[2] == 4 else img
         if img.ndim == 3 and img.shape[2] == 4:
             a_ = img[:, :, 3:4] / 255.0
@@ -2942,7 +2962,8 @@ def main():
                                     for item in (up_.get('read_upright') or []))):
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOOD'
-    elif not fixed_opencv_turn and disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None:
+    elif (not confirmed_faint_tracks and not fixed_opencv_turn and disc and fmt.startswith('cd')
+          and img is not None and decision.get('rotate') is None):
         # Orientation not certain (text not clearly read), but two equal printed dots with parallel edges do give the
         # horizontal axis (GF CDX cd; owner, 2 Dec). Level only (at most 45 degrees, never turn over); the doubt about
         # the orientation remains.
@@ -3197,7 +3218,7 @@ def main():
             elif conflict:
                 upright['verdict'] = 'DOUBT'
                 why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
-        if not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
+        if not confirmed_faint_tracks and not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
             from scan_disc_baseline import printed_baseline
             photo_aligned = any(line.startswith('Discogs photo (') for line in (upright.get('read_upright') or []))
             printed = printed_baseline(img, words, allow_title=photo_aligned)

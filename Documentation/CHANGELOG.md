@@ -1,3 +1,8 @@
+# 0.5.88 — Faint CD track text
+
+- Use fast macOS text recognition as a second check when Tesseract cannot level a dark CD.
+- Confirm the orientation only when two distinct release tracks share the same printed baseline direction.
+
 # 0.5.87 — Open CD sleeves and disc alignment
 
 - Identify complete panels on scans of unfolded maxi sleeves and two-panel Digipaks.

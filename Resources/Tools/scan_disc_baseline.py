@@ -1,4 +1,4 @@
-"""Measure printed text after a Discogs photo has established the CD's orientation."""
+"""Measure the direction and baseline of printed CD text."""
 
 import difflib
 import math
@@ -42,9 +42,26 @@ def straight_ink_angle(grey, box, peak_gain=.025):
     return float(angles[best])
 
 
+def fast_vision_rows(photo, timeout=8):
+    """Use Vision directly, even when Sleeve's primary reader is Tesseract."""
+    from scan_upright import OCR
+
+    vision = Path(OCR).with_name('sleeve_ocr_vision')
+    with tempfile.TemporaryDirectory() as work:
+        source = str(Path(work) / 'print.png')
+        if not cv2.imwrite(source, photo):
+            return None
+        try:
+            result = subprocess.run([str(vision if vision.is_file() else OCR), source, '--fast-boxes'],
+                                    capture_output=True, text=True, timeout=timeout, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return result.stdout.splitlines()
+
+
 def printed_baseline(image, release_words, *, allow_title=False):
     """Return a clockwise correction supported by parallel track rows or the full release title."""
-    from scan_upright import OCR, ocr_unavailable
+    from scan_upright import ocr_unavailable
 
     if len(release_words) < 2 or ocr_unavailable():
         return None
@@ -60,17 +77,9 @@ def printed_baseline(image, release_words, *, allow_title=False):
     contrasted = np.clip((tile.astype(np.float32) - lo) * (255 / (hi - lo)), 0, 255).astype(np.uint8)
     photo = cv2.resize(contrasted, None, fx=min(1., 1600 / tile.shape[1]),
                        fy=min(1., 1600 / tile.shape[1]), interpolation=cv2.INTER_AREA)
-    with tempfile.TemporaryDirectory() as work:
-        source = str(Path(work) / 'print.png')
-        cv2.imwrite(source, photo)
-        # Use the same axis-aligned Vision boxes with either primary OCR
-        # engine. This extra measurement never starts the accurate reader.
-        vision = Path(OCR).with_name('sleeve_ocr_vision')
-        try:
-            rows = subprocess.run([str(vision if vision.is_file() else OCR), source, '--fast-boxes'],
-                                  capture_output=True, text=True, timeout=8).stdout.splitlines()
-        except (OSError, subprocess.TimeoutExpired):
-            return None
+    rows = fast_vision_rows(photo)
+    if rows is None:
+        return None
     title = normal(release_words[1])
     tracks = [normal(t) for t in release_words[2:] if len(normal(t)) >= 8]
     votes, headings = {}, []
@@ -119,3 +128,115 @@ def printed_baseline(image, release_words, *, allow_title=False):
     if not angles and len(headings) == 1:
         return round(-headings[0], 2)
     return None
+
+
+def release_track(text, tracks):
+    """A clipped OCR line can identify a track if it contains enough of its name."""
+    read = normal(text)
+    if len(read) < 12:
+        return None
+    matches = []
+    for track in tracks:
+        core = normal(track.split('(', 1)[0])
+        full = difflib.SequenceMatcher(None, read, normal(track))
+        # A qualifier such as Radio Version can recur without the track name.
+        core_chars = sum(max(0, min(pos + size, len(core)) - pos)
+                         for _, pos, size in full.get_matching_blocks())
+        score = full.ratio() if core_chars >= 4 else 0
+        if len(core) >= 12:
+            score = max(score, difflib.SequenceMatcher(None, read[:12], core[:12]).ratio())
+        matches.append((score, track))
+    matches.sort(reverse=True)
+    if not matches or matches[0][0] < .83:
+        return None
+    if len(matches) > 1 and matches[0][0] - matches[1][0] < .07:
+        return None
+    return matches[0][1]
+
+
+def light_track_rows(rows, grey, region, tracks, offset):
+    """Match distinct release tracks and measure the baseline on the original light ink."""
+    height, width = grey.shape
+    x0, y0 = offset
+    rh, rw = region.shape
+    votes = {}
+    inverted = 255 - grey
+    for row in rows:
+        try:
+            _, text, quad = row.split('	')
+            points = [tuple(map(float, s.split(','))) for s in quad.split(';')]
+            xs, ys = zip(*points)
+            if len(xs) != 4 or not all(0 <= v <= 1 for v in (*xs, *ys)):
+                continue
+        except ValueError:
+            continue
+        track = release_track(text, tracks)
+        if track is None:
+            continue
+        left, right = (round(x0 + x * rw) for x in (min(xs), max(xs)))
+        top, bottom = (round(y0 + (1 - y) * rh) for y in (max(ys), min(ys)))
+        if not (.11 * width <= right - left <= .65 * width
+                and .008 * height <= bottom - top <= .055 * height):
+            continue
+        if any(math.hypot(x / width - .5, y / height - .5) > .43
+               for x in (left, right) for y in (top, bottom)):
+            continue
+        angle = straight_ink_angle(inverted, (left, top, right, bottom), .005)
+        if angle is None:
+            continue
+        if track in votes:
+            return None
+        votes[track] = angle, top, bottom
+    if len(votes) < 2:
+        return None
+    spans = sorted((top, bottom) for _, top, bottom in votes.values())
+    if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+        return None
+    angles = [angle for angle, _, _ in votes.values()]
+    if max(angles) - min(angles) > .45:
+        return None
+    return float(np.mean(angles)), list(votes)
+
+
+def faint_track_turn(image, release_words):
+    """Second opinion for dark CDs. Require parallel release tracks in exactly one direction."""
+    tracks = list(dict.fromkeys(t for t in release_words[2:] if len(normal(t)) >= 8))
+    if len(tracks) < 2 or image.dtype not in (np.uint8, np.uint16) or image.ndim != 3 or image.shape[2] != 4:
+        return None
+    grey = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    max_value = np.iinfo(image.dtype).max
+    if image.dtype == np.uint16:
+        grey = np.rint(grey * (255 / max_value)).astype(np.uint8)
+    h, w = grey.shape
+    # Keep transparent regions and the circular copyright text out of the OCR.
+    yy, xx = np.ogrid[:h, :w]
+    mask = ((xx / w - .5)**2 + (yy / h - .5)**2 < .43**2) & (image[:, :, 3] > 220 / 255 * max_value)
+    if not np.any(mask) or np.median(grey[mask]) > 35:
+        return None
+    votes = []
+    rotations = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    for quarter, turn in enumerate(rotations):
+        rotated = cv2.rotate(grey, turn) if turn is not None else grey
+        visible = cv2.rotate(mask.astype(np.uint8), turn).astype(bool) if turn is not None else mask
+        height, width = rotated.shape
+        x0, x1 = round(.14 * width), round(.86 * width)
+        y0, y1 = round(.08 * height), round(.92 * height)
+        tile = rotated[y0:y1, x0:x1]
+        region = visible[y0:y1, x0:x1]
+        lo, hi = np.percentile(tile[region], (12, 99.5))
+        if hi - lo < 10:
+            continue
+        photo = np.clip((tile.astype(np.float32) - lo) * 255 / (hi - lo), 0, 255).astype(np.uint8)
+        photo[~region] = 0
+        # The ROI retains small track lettering while fast Vision stays bounded.
+        scale = min(1., 2400 / max(photo.shape))
+        if scale < 1:
+            photo = cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        rows = fast_vision_rows(photo, timeout=4)
+        if rows is None:
+            return None
+        match = light_track_rows(rows, rotated, region, tracks, (x0, y0))
+        if match:
+            angle, found = match
+            votes.append((round((90 * quarter - angle) % 360, 2), found))
+    return votes[0] if len(votes) == 1 else None
