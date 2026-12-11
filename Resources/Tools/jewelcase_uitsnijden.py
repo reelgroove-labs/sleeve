@@ -112,12 +112,14 @@ def fit_edge(band, ppm):
     return np.polyfit(x[keep], y[keep], 1), samples[keep]
 
 
-def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge):
+def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_side=None):
     ppm = dpi / 25.4
-    coarse = coarse_corners(scan)
+    validate_jewelcase_size = coarse is None
+    if coarse is None:
+        coarse = coarse_corners(scan)
     w, h, box = rectangle(coarse)
     short, long = sorted((w / ppm, h / ppm))
-    if not (110 <= short <= 135 and (110 <= long <= 165 or 225 <= long <= 256)):
+    if validate_jewelcase_size and not (110 <= short <= 135 and (110 <= long <= 165 or 225 <= long <= 256)):
         raise ValueError(f'Onverwacht formaat voor jewelcase-drukwerk: {short:.1f} × {long:.1f} mm')
 
     p = max(8, round(3.2*ppm))
@@ -128,7 +130,17 @@ def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge):
              preview[p:p+h, -(2*p+1):][:, ::-1].transpose(1, 0, 2),
              preview[-(2*p+1):, p:p+w][::-1],
              preview[p:p+h, :2*p+1].transpose(1, 0, 2))
-    results = [edge_fit(band, ppm) for band in bands]
+    results = []
+    for side, band in enumerate(bands):
+        if side == fold_side:
+            # The crease has already been found near the registered cover
+            # seam. The opposite leaf can also have parallel print lines.
+            radius = round(1.35 * ppm)
+            (slope, intercept), points = edge_fit(band[p-radius:p+radius+1], ppm)
+            points[:, 1] += p - radius
+            results.append(((slope, intercept + p - radius), points))
+        else:
+            results.append(edge_fit(band, ppm))
     projected = []
     for side, ((slope, intercept), samples) in enumerate(results):
         span = w if side % 2 == 0 else h

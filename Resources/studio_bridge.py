@@ -13,7 +13,7 @@ import scan_legacy
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
 EXTS={'.png','.jpg','.jpeg','.tif','.tiff','.bmp','.webp'}
 # CD names; vinyl does not use them
-CD_PARTS={'tray','outside','spine','obi','innersleeve','poster','slipcasefront','slipcaseback'}|{f'{p}_{n:02d}' for p in ('booklet','extra','inside') for n in range(1,41)}
+CD_PARTS={'tray','outside','spine','obi','innersleeve','poster','slipcasefront','slipcaseback','extra'}|{f'{p}_{n:02d}' for p in ('booklet','extra','inside') for n in range(1,41)}
 PARTS|=CD_PARTS
 EVENT_STREAM=sys.stdout
 CHECKING_AFTER_PROCESS=False

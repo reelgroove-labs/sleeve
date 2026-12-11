@@ -178,3 +178,17 @@ with patch.object(_N, 'number_votes', return_value=(0, '5099950922321')) as vote
 with patch.object(_N, 'number_votes', side_effect=[None, (180, '5099950922321')]) as votes:
     assert _N.number_turn(card, ['5099950922321']) == (180, '5099950922321')
     assert [c.args[2] for c in votes.call_args_list] == ['--fast-boxes', '--boxes']
+
+# Baselines are measured on ink. Axis-aligned OCR bounds deliberately overestimate the height.
+import cv2
+import numpy as np
+from scan_disc_baseline import straight_ink_angle
+
+ink = np.full((220, 650), 228, np.uint8)
+cv2.putText(ink, '01 A printed tracklist', (38, 129), cv2.FONT_HERSHEY_SIMPLEX, 1.65, 16, 3, cv2.LINE_AA)
+for angle in (-4.2, 0, 3.1):
+    image = cv2.warpAffine(ink, cv2.getRotationMatrix2D((325, 110), angle, 1),
+                           (650, 220), borderMode=cv2.BORDER_REPLICATE)
+    measured = straight_ink_angle(image, (35, 75, 565, 155))
+    assert measured is not None and abs(angle + measured) < .3, (angle, measured)
+assert straight_ink_angle(np.full_like(ink, 128), (35, 75, 565, 155)) is None

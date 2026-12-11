@@ -59,6 +59,24 @@ with patch.object(C, 'has_maxi_insert_outline', side_effect=lambda path: path ==
     assert parts(opened, {'packaging': 'maxi', 'cover': object()}) == {'cover': 'front', 'insert': 'insert', 'disc': 'cd'}
     assert cover_match.call_args.args[0] == 'cover'
 
+# Two measured leaves supply the missing assignment on white as well as coloured glass.
+a = C.Scan('fold-front', 245, 120, on_glass=True, opened='front')
+b = C.Scan('fold-insert', 224, 120, on_glass=True, opened='insert')
+c = C.Scan('promo-card', 127, 78, on_glass=True)
+assert parts([a, b, c]) == {'fold-front': 'front', 'fold-insert': 'insert', 'promo-card': 'extra'}
+assert parts([a, c]) == {'fold-front': 'unknown', 'promo-card': 'unknown'}
+s = C.Scan('round-sticker-on-case', 288, 206, on_glass=True, opened='sticker')
+assert parts([a, b, s])['round-sticker-on-case'] == 'sticker'
+duplicate = C.Scan('second-front', 250, 121, on_glass=True, opened='front')
+assert parts([a, b, duplicate])['fold-front'] == 'unknown'
+
+# With a confirmed outer cover, the other equally wide foldout is the inside.
+digipak = {'packaging': 'digipak'}
+o = C.Scan('outer', 286, 125, on_glass=True, opened='outside')
+i = C.Scan('inner', 287, 125, on_glass=True)
+assert parts([o, i], digipak) == {'outer': 'outside', 'inner': 'inside'}
+assert parts([o, i]) == {'outer': 'unknown', 'inner': 'unknown'}
+
 # test_superjewel_cross: two cross-shaped back cards, one with the barcode -> back, the other inlay
 rel = {'packaging': 'superjewel', 'barcodes': ['724358117028']}
 assert parts([S('i', 156, 134), S('b', 164, 138, codes={'724358117028'})], rel) == {'i': 'inlay', 'b': 'back'}

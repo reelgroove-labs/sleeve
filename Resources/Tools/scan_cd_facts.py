@@ -56,14 +56,15 @@ SHAPES['cd-superjewel'] = {'front': _BOOKLET, 'insert': _BOOKLET, 'inside': _BOO
                            'back': ('rect', (150, 157), (129, 136), False), 'inlay': ('rect', (150, 157), (129, 136), False),
                            'cd': _DISC, 'cd1': _DISC, 'cd2': _DISC}
 SHAPES['cd-digipak'] = {'front': ('rect', (136, 144), (122, 128), False), 'back': ('rect', (136, 144), (122, 128), False),
-                        'inside': ('rect', (268, 290), (122, 128), False), 'insert': _BOOKLET,
+                        'inside': ('rect', (268, 290), (122, 128), False),
+                        'outside': ('rect', (268, 290), (122, 128), False), 'insert': _BOOKLET,
                         'cd': _DISC, 'cd1': _DISC, 'cd2': _DISC}
 SHAPES['cd-cardsleeve'] = {'front': ('rect', (123, 131), (123, 131), True), 'back': ('rect', (123, 131), (123, 131), True),
                            'insert': _BOOKLET, 'inside': ('rect', (123, 131), (123, 131), True),
                            'cd': _DISC, 'cd1': _DISC, 'cd2': _DISC}
 # maxi single (owner, 29 Nov): the inside of the front card is a square with a narrow strip (Together Alone IT: 128 x
 # 121); a normal insert (120 x 120) fits in it too
-_INSERT = ('rect', (117, 136), (117, 124), False)
+_INSERT = ('rect', (117, 138), (117, 124), False)
 SHAPES['cd-maxi'] = dict(SHAPES['cd'], insert=_INSERT)
 SHAPES['cd-maxi']['front'] = ('rect', (150, 172), (115, 126), False)      # front card with flap (maxi single)
 # the inside of that front card is the same card: same size as the front (Hail, Everything: 157 x 121)

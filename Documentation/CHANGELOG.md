@@ -1,3 +1,9 @@
+# 0.5.87 — Open CD sleeves and disc alignment
+
+- Identify complete panels on scans of unfolded maxi sleeves and two-panel Digipaks.
+- Keep the printed flap on maxi fronts and follow the original notches on the insert.
+- Check the angle of straight disc text directly against the printed pixels.
+
 # 0.5.86 — CD recognition and scan arrangement
 
 - Switch to fast text recognition when the accurate macOS reader is slow to start during CD processing.

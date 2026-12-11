@@ -55,6 +55,7 @@ class Scan:
     sticker: bool = False         # sticker shape (scan_slots.is_sticker)
     cover_mm: tuple = None        # (long, short) mm covered by the Discogs sleeve photo on this scan
     on_glass: bool = False        # w, h is the card on the glass plate, not the whole scan
+    opened: str = None     # a complete leaf identified from the fold and the available glass
 
     @property
     def long(self):
@@ -163,12 +164,36 @@ def classify(scans, release):
         put(s, 'cd' if len(discs) == 1 else f'cd{n}', f'a {s.disc:.0f} mm disc lies on this scan')
     free = lambda: [s for s in scans if s.path not in part]
 
+    packaging = release.get('packaging')
+    if packaging in ('digipak', 'digisleeve'):
+        spreads = [s for s in free() if s.on_glass and 268 <= s.long <= 290 and 122 <= s.short <= 128]
+        outside = [s for s in spreads if s.opened == 'outside']
+        if len(spreads) == 2 and len(outside) == 1:
+            put(outside[0], 'outside', 'the Discogs cover fills one half of the open outer spread')
+            other = next(s for s in spreads if s is not outside[0])
+            put(other, 'inside', 'the other full-width spread of the opened package')
+
+    # An opening can put an extra panel on the glass. Use the paired scans
+    # only when they show opposite complete leaves of the same fold.
+    front = None
+    if packaging in ('maxi', 'slimjewel', 'jewel', 'unknown', None):
+        fronts = [s for s in free() if s.opened == 'front']
+        inserts = [s for s in free() if s.opened == 'insert']
+        if len(fronts) == len(inserts) == 1:
+            front = fronts[0]
+            put(front, 'front', 'the cover photo and the continuation of the open card identify the front with its flap')
+            put(inserts[0], 'insert', 'the full leaf beyond the fold is visible, and the cover leaf runs off the glass')
+            extras = [s for s in free() if s.on_glass and 70 <= s.short <= 100 and 100 <= s.long <= 150]
+            if len(extras) == 1:
+                put(extras[0], 'extra', 'a separate piece of print, smaller than both leaves of the open card')
+
     # 2. front
-    front = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
+    cover = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
                  and cover_fits(s)), key=lambda s: s.cover, default=None)
-    if front:
+    if not front and cover:
+        front = cover
         put(front, 'front', f'matches the Discogs cover photo ({front.cover} points)')
-    else:
+    if not front:
         sq = [s for s in free() if s.shape == 'square']
         for a in sq:
             pair = [b for b in sq if b is not a and same_card(a, b)]
@@ -248,7 +273,9 @@ def classify(scans, release):
             put(s, f'booklet_{n:02d}', 'a further page of the booklet')
     # 7. sticker
     for s in free():
-        if s.sticker and s.shape == 'small':
+        if s.opened == 'sticker':
+            put(s, 'sticker', 'a closed round sticker over the cover, absent from the artwork')
+        elif s.sticker and s.shape == 'small':
             put(s, 'sticker', 'a small shape with rounded corners (a sticker)')
     out = []
     for s in scans:
@@ -500,6 +527,7 @@ def measure(path, work, release):
     low = norm(text)
     tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
     cover, cover_mm = 0, None
+    opened = 'insert' if open_panel else None
     if release.get('cover') is not None and not open_panel:
         if th is not None:
             found = [(k, M) for k, n, M in D.matches(th, [release['cover']]) if V.real(M)]
@@ -510,9 +538,23 @@ def measure(path, work, release):
                     s = float(np.hypot(M[0, 0], M[1, 0])); ppm = dpi * scale / 25.4
                     ch, cw = release['cover'].shape[:2]
                     cover_mm = (max(cw, ch) / s / ppm, min(cw, ch) / s / ppm)
+                    if cover >= 50 and on_glass and 180 <= max(w, h) <= 291 and 112 <= min(w, h) <= 130:
+                        from scan_cd_sheet import cover_corners, open_maxi_part, panel_extent
+                        corners = cover_corners(M, release['cover'])
+                        if release.get('packaging') in ('digipak', 'digisleeve'):
+                            long, short, before, _ = panel_extent(corners, th.shape, ppm)
+                            if (130 <= long <= 147 and 119 <= short <= 132 and before >= long
+                                    and np.all(corners >= 0) and np.all(corners < th.shape[1::-1])):
+                                opened = 'outside'
+                        else:
+                            opened = open_maxi_part(corners, th.shape, ppm)
+                    elif cover >= 60 and on_glass and min(w, h) >= 180:
+                        from scan_cd_sheet import cover_corners, round_sticker_on_cover
+                        if round_sticker_on_cover(th, cover_corners(M, release['cover']), release['cover'], ppm):
+                            opened = 'sticker'
     sticker = bool(w and max(w, h) < SMALL and V.is_sticker(path, work))
     return Scan(path, round(w, 1), round(h, 1), disc, codes, cover, tracks, sticker,
-                tuple(round(x, 1) for x in cover_mm) if cover_mm else None, on_glass)
+                tuple(round(x, 1) for x in cover_mm) if cover_mm else None, on_glass, opened)
 
 
 def main():
@@ -529,7 +571,7 @@ def main():
     groups = classify(measured, release)
     print(json.dumps({'groups': [{'part': p, 'files': g, 'why': r} for p, g, r in groups],
                       'why': {g[0]: r for _, g, r in groups},
-                      'measured': {m.path: [m.w, m.h, m.shape, sorted(m.codes), m.cover, m.tracks, m.cover_mm, m.on_glass]
+                      'measured': {m.path: [m.w, m.h, m.shape, sorted(m.codes), m.cover, m.tracks, m.cover_mm, m.on_glass, m.opened]
                                    for m in measured}},
                      ensure_ascii=False))
 

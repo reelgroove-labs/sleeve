@@ -141,6 +141,20 @@ def find_circle(im):
     return s, -D / 2, -E / 2, math.sqrt(max(D * D / 4 + E * E / 4 - F, 1))
 
 
+def circle_crop(full, cx, cy, r):
+    """Cut just inside a measured round sticker, with antialiasing at its edge."""
+    n = int(2 * r) + 2
+    x0, y0 = int(round(cx - r)), int(round(cy - r))
+    crop = np.zeros((n, n, 4), np.uint8)
+    sx0, sy0 = max(0, x0), max(0, y0)
+    sub = full[sy0:y0 + n, sx0:x0 + n]
+    crop[sy0 - y0:sy0 - y0 + sub.shape[0], sx0 - x0:sx0 - x0 + sub.shape[1], :3] = sub
+    yy, xx = np.mgrid[0:n, 0:n]
+    distance = np.hypot(xx - (cx - x0), yy - (cy - y0))
+    crop[:, :, 3] = (np.clip(r - .7 - distance + .5, 0, 1) * 255).astype(np.uint8)
+    return crop
+
+
 def main():
     p = argparse.ArgumentParser(); p.add_argument('scan'); p.add_argument('--out', required=True); p.add_argument('--dpi', type=float, default=0.0)
     a = p.parse_args()
@@ -206,12 +220,7 @@ def main():
     if choice[0] == 'circle':
         _, rim, cx, cy, r = choice
         cx, cy, r = cx / s, cy / s, r / s
-        n = int(2 * r) + 2; x0, y0 = int(round(cx - r)), int(round(cy - r))
-        crop = np.zeros((n, n, 4), np.uint8)
-        sx0, sy0 = max(0, x0), max(0, y0); sub = full[sy0:y0 + n, sx0:x0 + n]
-        crop[sy0 - y0:sy0 - y0 + sub.shape[0], sx0 - x0:sx0 - x0 + sub.shape[1], :3] = sub
-        yy, xx = np.mgrid[0:n, 0:n]; d = np.hypot(xx - (cx - x0), yy - (cy - y0))
-        crop[:, :, 3] = (np.clip(r - .7 - d + .5, 0, 1) * 255).astype(np.uint8)   # just inside the edge, soft edge of one pixel
+        crop = circle_crop(full, cx, cy, r)
         # a circle is not skewed: no rotation here (same fields as for a rectangle)
         res.update(shape='circle', angle=0.0, rim_seen=round(rim, 2), area_frac=round(math.pi * r * r / (W * H), 4))
         if rim < .75:

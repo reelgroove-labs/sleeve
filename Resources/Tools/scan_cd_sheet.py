@@ -21,6 +21,318 @@ CREASE_MM = 4.0        # without a step in the print: how far from that edge the
 CREASE_WIDTH_MM = .34  # the crease is a dark line narrower than this on each side (R U Kiddin' Me: 2 mm from the photo edge)
 
 
+def matching_front(small, photos, scale, ppm):
+    """Find a maxi front whose right edge meets a separately matched panel."""
+    from scan_discogs import matches
+
+    panels = {}
+    for count, index, matrix, coverage in matches(small, photos, with_coverage=True):
+        if count < 50 or coverage < .08 or np.hypot(*matrix[0, :2]) <= .05:
+            continue
+        h, w = photos[index].shape[:2]
+        corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+        panels[index] = cv2.transform(corners[None], cv2.invertAffineTransform(matrix))[0] / scale
+    front = panels.pop(0, None)
+    if front is None:
+        return None
+    width, height = np.linalg.norm(np.diff(front[:3], axis=0), axis=1) / ppm
+    if not (149 <= width <= 173 and 114 <= height <= 129):
+        return None
+    fold = front[[1, 2]]
+    dx, dy = fold[1] - fold[0]
+    for panel in panels.values():
+        x, y = panel.mean(axis=0) - fold[0]
+        if dx * y - dy * x >= 0:
+            continue  # another image of the right-hand panel must lie beyond the fold
+        for i in range(4):
+            edge = panel[[i, (i + 1) % 4]]
+            if min(np.linalg.norm(edge - fold, axis=1).max(),
+                   np.linalg.norm(edge[::-1] - fold, axis=1).max()) <= 2.5 * ppm:
+                return front
+    return None
+
+
+def cover_corners(matrix, photo):
+    """Project the upright reference onto the scanner glass."""
+    h, w = photo.shape[:2]
+    corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    return cv2.transform(corners[None], cv2.invertAffineTransform(matrix))[0]
+
+
+def panel_extent(corners, shape, ppm):
+    """Locate the glass boundary in the direction in which the card opens."""
+    axis = corners[1] - corners[0]
+    width = np.linalg.norm(axis) / ppm
+    height = np.linalg.norm(corners[2] - corners[1]) / ppm
+    axis /= np.linalg.norm(axis)
+    normal = np.float32((-axis[1], axis[0]))
+    extent = []
+    for end in (corners[1] + 8 * ppm * normal, corners[2] - 8 * ppm * normal):
+        for direction in (-1, 1):
+            delta = direction * axis
+            boundary = np.where(delta > 0, np.array(shape[1::-1]) - 1, 0)
+            distances = np.divide(boundary - end, delta, out=np.full(2, np.inf), where=abs(delta) > .001)
+            extent.append(float(min(distances) / ppm))
+    return width, height, min(extent[::2]), min(extent[1::2])
+
+
+def open_maxi_part(corners, shape, ppm):
+    """Which leaf is complete when a folded CD card is larger than the glass?"""
+    width, height, before, after = panel_extent(corners, shape, ppm)
+    if not (123 <= width <= 173 and 113 <= height <= 130):
+        return None
+    if before >= max(150, width + 1) and 25 <= after < 120:
+        return 'front'
+    if 29 <= before <= width - 3 and after >= 123:
+        return 'insert'
+    return None
+
+
+def round_sticker_on_cover(small, corners, photo, ppm):
+    """Confirm a small closed circle on a case scan, absent from the reference artwork."""
+    from scan_sticker import find_circle
+
+    width, height = np.rint(np.linalg.norm(np.diff(corners[:3], axis=0), axis=1)).astype(int)
+    if not (110 <= width / ppm <= 176 and 108 <= height / ppm <= 135
+            and np.all(corners >= 0) and np.all(corners < small.shape[1::-1])):
+        return None
+    transform = cv2.getAffineTransform(corners[:3], np.float32([[0, 0], [width, 0], [width, height]]))
+    circle = find_circle(cv2.warpAffine(small, transform, (width, height)))
+    if circle is None:
+        return None
+    support, x, y, radius = circle
+    if support < .72 or not 27 <= 2 * radius / ppm <= 63:
+        return None
+    if min(x, y, width - x, height - y) < radius:
+        return None
+    other = find_circle(cv2.resize(photo, (width, height), interpolation=cv2.INTER_AREA))
+    if (other is not None and other[0] >= .55
+            and np.linalg.norm(np.asarray(other[1:]) - (x, y, radius)) <= 2 * ppm):
+        return None
+    centre = cv2.transform(np.float32([[[x, y]]]), cv2.invertAffineTransform(transform))[0, 0]
+    return (support, *centre, radius)
+
+
+def crop_round_sticker(path, cover, dpi):
+    """A closed sticker on the jewel case can be smaller than the full case outline."""
+    from scan_cd import card_on_glass
+    from scan_discogs import matches
+    from scan_sticker import circle_crop
+
+    scan = cv2.imread(path, cv2.IMREAD_COLOR)
+    if scan is None or min(scan.shape[:2]) * 25.4 / dpi < 180:
+        return None
+    scale = min(1.0, 1600 / max(scan.shape[:2]))
+    small = cv2.resize(scan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    ppm = dpi * scale / 25.4
+    outer = card_on_glass(small, ppm)
+    if outer is None or min(outer) < 180:
+        return None
+    hits = matches(small, [cover])
+    if not hits or hits[0][0] < 60:
+        return None
+    circle = round_sticker_on_cover(small, cover_corners(hits[0][2], cover), cover, ppm)
+    if circle is None:
+        return None
+    support, x, y, radius = circle
+    return circle_crop(scan, x / scale, y / scale, radius / scale), float(support), radius / ppm
+
+
+def quiet_paper_edge(band, ppm, *, try_normal=True):
+    """Find a long, low-contrast edge of white or lightly printed stock on a scanner lid."""
+    from jewelcase_uitsnijden import fit_edge
+
+    if try_normal:
+        try:
+            return fit_edge(band, ppm)
+        except ValueError:
+            pass
+    chunks = np.array_split(band[:, round(7 * ppm):-round(7 * ppm)], 15, axis=1)
+    profiles = np.stack([np.median(part, axis=1) for part in chunks]).astype(np.float32)
+    smooth = cv2.GaussianBlur(profiles.transpose(1, 0, 2), (1, 0), sigmaX=.8, sigmaY=.8)
+    gradient = np.linalg.norm(np.gradient(smooth, axis=0), axis=2)
+    radius = max(1, round(.16 * ppm))
+    peaks = cv2.dilate(gradient, np.ones((2 * radius + 1, 1), np.uint8))
+    # A faint contrast change must recur on several separated parts of the same straight edge.
+    step = (band.shape[1] - 2 * round(7 * ppm)) / 15
+    for threshold, min_patches, limit_mm in ((2.2, 7, None), (.50, 9, .85)):
+        support = (gradient >= threshold) & (gradient == peaks)
+        coverage = cv2.dilate(support.astype(np.uint8), np.ones((2 * radius + 1, 1), np.uint8))
+        support_count = coverage.sum(axis=1)
+        positions = np.flatnonzero(support_count >= min_patches)
+        positions = positions[(positions > 2 * radius) & (positions < len(band) - 2 * radius)]
+        if limit_mm is not None:
+            # Faint edges need tighter position and stronger agreement. Some
+            # white-on-white scanners show the shoulder of the paper only.
+            positions = positions[abs(positions - len(band) / 2) <= limit_mm * ppm]
+        for position in positions:
+            if support_count[position] < support_count[position:position + radius + 1].max():
+                continue
+            rows, columns = np.nonzero(support[position - radius:position + radius + 1])
+            if len(np.unique(columns)) < min_patches or np.ptp(columns) < 8:
+                continue
+            points = np.column_stack((round(7 * ppm) + step * (columns + .5), rows + position - radius))
+            return np.polyfit(*points.T, 1), points
+    raise ValueError('The outside edge is only visible on part of the scan')
+
+
+def open_maxi_corners(small, photo, ppm, part):
+    """Find an open leaf on a reduced scan, then pass the four edges to the native cropper."""
+    from scan_discogs import matches
+
+    matched = matches(small, [photo], with_coverage=True)
+    if not matched or matched[0][0] < 50 or matched[0][3] < .07:
+        return None
+    reference = cover_corners(matched[0][2], photo)
+    width, height, before, after = panel_extent(reference, small.shape, ppm)
+    if open_maxi_part(reference, small.shape, ppm) != part:
+        return None
+
+    pm = 12.
+    fold, top = round(180 * pm), round(8 * pm)
+    bottom = round(top + height * pm)
+    transform = cv2.getAffineTransform(reference[:3], np.float32(
+        [[fold - width * pm, top], [fold, top], [fold, bottom]]))
+    view = cv2.warpAffine(small, transform, (fold + round(150 * pm), bottom + top),
+                          borderMode=cv2.BORDER_REPLICATE)
+    # The edge search is confined to the physical size of the leaf and the visible glass.
+    is_front = part == 'front'
+    if is_front:
+        low = fold - round(min(174, before - 1.5) * pm)
+        high = fold - round(max(148, width - 2) * pm)
+    else:
+        low = fold + round(117 * pm)
+        high = fold + round(min(143, after - 1.5) * pm)
+    if high - low < 3 * pm:
+        return None
+    band = view[top:bottom, low:high].transpose(1, 0, 2)
+    if not is_front:
+        band = band[::-1]
+    (slope, intercept), _ = quiet_paper_edge(band, pm)
+    edge = lambda y: (low + slope * y + intercept if is_front
+                      else high - 1 - (slope * y + intercept))
+
+    # Use the physical print-to-fold transition close to the match. The
+    # orientation from the reference is kept in the final quadrilateral.
+    search = round(3 * pm)
+    profile = cv2.cvtColor(view[top:bottom, fold-search:fold+search], cv2.COLOR_BGR2GRAY)
+    profile = np.median(profile, axis=0)
+    gradient = abs(np.gradient(cv2.GaussianBlur(profile[:, None], (1, 0), .8)[:, 0]))
+    central = slice(search - round(2 * pm), search + round(2 * pm) + 1)
+    peaks = gradient[central]
+    if peaks.max() < .5:
+        return None
+    crease = fold - round(2 * pm) + int(np.argmax(peaks))
+    if is_front:
+        left, right = int(round(edge(height * pm / 2))), crease
+    else:
+        left, right = crease, int(round(edge(height * pm / 2)))
+    if right <= left:
+        return None
+
+    def horizontal(y, reverse=False):
+        pad = round(6 * pm)
+        strip = view[y-pad:y+pad+1, left:right]
+        if reverse:
+            strip = strip[::-1]
+        (m, b), _ = quiet_paper_edge(strip, pm)
+        shift = -1 if reverse else 1
+        return lambda x: y + shift * (m * (x - left) + b - pad)
+
+    upper, lower = horizontal(top), horizontal(bottom, True)
+    left_top, left_bottom = (edge(0), edge(bottom - top)) if is_front else (crease, crease)
+    right_top, right_bottom = (crease, crease) if is_front else (edge(0), edge(bottom - top))
+    corners = np.float32([[left_top, upper(left_top)], [right_top, upper(right_top)],
+                          [right_bottom, lower(right_bottom)], [left_bottom, lower(left_bottom)]])
+    return cv2.transform(corners[None], cv2.invertAffineTransform(transform))[0]
+
+
+def notch_depths(depth, ppm):
+    """Keep the continuous step at the flap end, excluding transitions in the print."""
+    side = depth[:round(.35 * len(depth))]
+    ends = np.flatnonzero(side == 0)
+    if not len(ends) or not 8 * ppm <= ends[0] <= 40 * ppm:
+        raise ValueError('The flap notch does not have a continuous paper edge')
+    end = int(ends[0])
+    start_depth = side[:end // 3]
+    level = np.median(start_depth)
+    if np.quantile(abs(start_depth - level), .90) <= .3 * ppm:
+        profile = np.minimum(side[:end], level + .10 * ppm)
+    else:
+        # Rounded outside corners are deeper than the straight run between
+        # them and the sloped end of the notch.
+        straight = side[round(.18 * end):round(.85 * end)]
+        level = np.quantile(straight, .30)
+        agreeing = np.flatnonzero(abs(straight - level) <= .34 * ppm)
+        if (len(agreeing) < .36 * len(straight) or level < .55 * ppm
+                or np.ptp(agreeing) < .31 * len(straight)):
+            raise ValueError('The flap notch does not have a consistent depth')
+        profile = np.minimum(side[:end], level + .12 * ppm)
+        corner = min(round(5 * ppm), end)
+        profile[:corner] = side[:corner]
+    # lid_outline already places its edge 0.2 mm inside the paper.
+    inner = np.rint(profile + .30 * ppm).astype(int)
+    return np.pad(inner, (0, len(depth) - end))
+
+
+def crop_open_maxi(path, photos, dpi, part):
+    """Use matching photos to locate the fold and measure the paper on the scan itself."""
+    if not dpi or not photos:
+        return None
+    from jewelcase_uitsnijden import paper_geometry
+    from scan_cd_facts import lid_outline
+
+    scan = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    ppm = dpi / 25.4
+    if (scan is None or scan.ndim != 3 or scan.shape[2] != 3
+            or scan.dtype not in (np.uint8, np.uint16) or min(scan.shape[:2]) < 175 * ppm):
+        return None
+    maximum = np.iinfo(scan.dtype).max
+    scale = min(1.0, 1600 / max(scan.shape[:2]))
+    small = cv2.resize(scan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    small = np.rint(small.astype(np.float32) * (255 / maximum)).astype(np.uint8)
+    paired = matching_front(small, photos, scale, ppm) if part == 'front' and len(photos) > 1 else None
+    if paired is not None:
+        corners = paired
+    else:
+        mm = ppm * scale
+        from scan_cd import card_on_glass
+        card = card_on_glass(small, mm)
+        if not card or not (180 <= max(card) <= 291 and 112 <= min(card) <= 130):
+            return None
+        coarse = open_maxi_corners(small, photos[0], mm, part)
+        if coarse is None:
+            return None
+        corners = coarse / scale
+    pad = round(4 * ppm)
+    bounds = np.array(scan.shape[1::-1])
+    if np.any(corners < pad) or np.any(corners > bounds - pad):
+        return None
+    if paired is not None:
+        matrix, (w, h), _ = paper_geometry(scan, dpi, .5, coarse=corners)
+    else:
+        matrix, (w, h), _ = paper_geometry(scan, dpi, .5, edge_fit=quiet_paper_edge,
+                                           coarse=corners, fold_side=3 if part == 'insert' else None)
+    min_w, max_w = (149, 173) if part == 'front' else (122, 138)
+    if not (min_w <= w / ppm <= max_w and 114 <= h / ppm <= 129):
+        return None
+    matrix[:2] += pad * matrix[2]
+    padded = cv2.warpPerspective(scan, matrix, (w + 2 * pad, h + 2 * pad), flags=cv2.INTER_CUBIC)
+    for_edges = np.rint(padded.astype(np.float32) * (255 / maximum)).astype(np.uint8) if maximum > 255 else padded
+    edges = lid_outline(for_edges, pad, pad, pad + w, pad + h, ppm)
+    if edges is None:
+        return None
+    if part == 'insert':
+        top, bottom = (notch_depths(edges[side][::-1], ppm)[::-1] for side in ('t', 'b'))
+    else:
+        top, bottom = (notch_depths(edges[side], ppm) for side in ('t', 'b'))
+    if abs(np.count_nonzero(top) - np.count_nonzero(bottom)) > 2 * ppm:
+        return None
+    rows = np.arange(h)[:, None]
+    alpha = ((rows >= top) & (rows < h - bottom)).astype(scan.dtype) * maximum
+    return np.dstack((padded[pad:pad+h, pad:pad+w], alpha))
+
+
 def sheet_colour(small):
     """Lab colour of the coloured paper along the scan edge, or None."""
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)

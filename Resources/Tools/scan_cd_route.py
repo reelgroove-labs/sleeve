@@ -700,11 +700,23 @@ def sticker_route(a, decision):
         result['why'].append(f'a sticker is one scan; only {os.path.basename(a.scans[0])} was used')
     dpi = scan_resolution(a.scans[0], a.release_dpi) or 0.0
     step('finding the edge of the sticker')
-    r = subprocess.run([PY, os.path.join(HERE, 'scan_sticker.py'), a.scans[0], '--out', crop] + (['--dpi', str(dpi)] if dpi else []), capture_output=True, text=True)
-    try:
-        st = json.loads(r.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        st = {'verdict': 'FAILED', 'why': [(r.stderr or 'sticker not found').strip().splitlines()[-1]]}
+    fitted = None
+    if dpi and a.format.startswith('cd') and a.discogs:
+        from scan_cd_sheet import crop_round_sticker
+        photos = release_photos(a.discogs)
+        if photos:
+            fitted = crop_round_sticker(a.scans[0], photos[0], dpi)
+    if fitted is not None:
+        image, rim, radius_mm = fitted
+        cv2.imwrite(crop, image)
+        st = {'verdict': 'GOOD', 'why': [], 'shape': 'circle',
+              'rim_seen': round(rim, 2), 'size_mm': [round(2 * radius_mm, 1)] * 2}
+    else:
+        r = subprocess.run([PY, os.path.join(HERE, 'scan_sticker.py'), a.scans[0], '--out', crop] + (['--dpi', str(dpi)] if dpi else []), capture_output=True, text=True)
+        try:
+            st = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            st = {'verdict': 'FAILED', 'why': [(r.stderr or 'sticker not found').strip().splitlines()[-1]]}
     if st.get('verdict') == 'FAILED' or not os.path.exists(crop):
         # A small scan (at most 140 mm) that the scanner cropped to the sticker itself: no edge can be found all
         # around, the scan is the sticker (Hotel New York 2023, 00 18: 55 x 86 mm)
@@ -2275,6 +2287,14 @@ def main():
         except (ValueError, cv2.error, IndexError, np.linalg.LinAlgError) as error:
             print(f'OpenCV crop unavailable: {error}',file=sys.stderr)
             opencv = None
+        if opencv is None and a.part in ('front', 'insert') and fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and a.discogs:
+            from scan_cd_sheet import crop_open_maxi
+            try:
+                opened = crop_open_maxi(a.scans[0], release_photos(a.discogs), dpi0, a.part)
+                if opened is not None:
+                    opencv = opened, f'maxi {a.part} (open fold)'
+            except (ValueError, cv2.error, np.linalg.LinAlgError) as error:
+                print(f'Open maxi {a.part} not confirmed: {error}', file=sys.stderr)
         if opencv is not None:
             image, opencv_kind = opencv
             already = (image, {'mm': [round(p*25.4/dpi0,1) for p in image.shape[1::-1]],
@@ -3178,14 +3198,20 @@ def main():
                 upright['verdict'] = 'DOUBT'
                 why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
         if not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
-            residual = (confirmed_disc_baseline_tilt(img, fine=True) or parallel_print_frames_tilt(img)
+            from scan_disc_baseline import printed_baseline
+            photo_aligned = any(line.startswith('Discogs photo (') for line in (upright.get('read_upright') or []))
+            printed = printed_baseline(img, words, allow_title=photo_aligned)
+            residual = (printed if printed is not None else
+                        confirmed_disc_baseline_tilt(img, fine=True) or parallel_print_frames_tilt(img)
                         or confirmed_disc_baseline_tilt(img, fine=True, contrast=True))
             measured_separately = False
-            if (not residual and a.format == 'cd-slimjewel'
+            if printed is not None and abs(printed) < .35:
+                residual = 0.0
+            if (printed is None and not residual and a.format == 'cd-slimjewel'
                     and any(line.startswith('level: largest text:') for line in (upright.get('read_upright') or []))):
                 residual = separated_print_tilt(img)
                 measured_separately = bool(residual)
-            if not residual and 'artist and title printed in an arc' in result.get('applied', ''):
+            if printed is None and not residual and 'artist and title printed in an arc' in result.get('applied', ''):
                 residual = metallic_frame_tilt(img)
             if residual:
                 upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
@@ -3199,6 +3225,8 @@ def main():
                     img = scan_cd_opencv.rotate_disc(base, total)
                 trimmed = trim_dark_outer_line(img, dpi)
                 method = 'straight print above and below the hub' if measured_separately else 'fine alignment of straight print'
+                if printed is not None:
+                    method = 'levelled the confirmed printed text'
                 result['applied'] += f'; {method} ({residual:+.2f}°)'
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()

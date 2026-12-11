@@ -5,7 +5,7 @@
 Sleeve prepares vinyl and CD scans on your Mac. It crops covers and labels,
 joins overlapping scans and can name the finished files using Discogs.
 
-**[Download Sleeve for Mac](https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.86/Sleeve-0.5.86-macOS-arm64.zip)** ·
+**[Download Sleeve for Mac](https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.87/Sleeve-0.5.87-macOS-arm64.zip)** ·
 [Release notes](https://github.com/reelgroove-labs/sleeve/releases)
 
 Apple Silicon · macOS 14 or later · Python 3.11

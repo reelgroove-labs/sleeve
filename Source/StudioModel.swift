@@ -10,11 +10,11 @@ func durationText(_ interval:TimeInterval)->String {
 }
 let supportedExtensions: Set<String> = ["png","jpg","jpeg","tif","tiff","bmp","webp"]
 // CD names; vinyl does not use them
-let cdParts = ["tray","outside","spine","obi","innersleeve","poster","slipcasefront","slipcaseback"]
+let cdParts = ["tray","outside","spine","obi","innersleeve","poster","slipcasefront","slipcaseback","extra"]
     + (1...12).map{String(format:"booklet_%02d",$0)} + (1...6).map{String(format:"extra_%02d",$0)} + (1...4).map{String(format:"inside_%02d",$0)}
 let partChoices = ["unknown","front","back","inside","insert","insert_left","insert_right","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker","labela","labelb","labelc","labeld"] + cdParts
 func partLabel(_ value: String) -> String {
-    ["unknown":"Unassigned","front":"Front","back":"Back","inside":"Inside","insert":"Insert","insert_left":"Insert Left","insert_right":"Insert Right","inlay":"Inlay","sidea":"Side A","sideb":"Side B","sidec":"Side C","sided":"Side D","cd":"CD","cd1":"CD 1","cd2":"CD 2","sticker":"Sticker","labela":"Label A","labelb":"Label B","labelc":"Label C","labeld":"Label D","tray":"Tray","outside":"Outside","spine":"Spine","obi":"Obi","innersleeve":"Inner Sleeve","poster":"Poster","slipcasefront":"Slipcase Front","slipcaseback":"Slipcase Back"][value]
+    ["unknown":"Unassigned","front":"Front","back":"Back","inside":"Inside","insert":"Insert","insert_left":"Insert Left","insert_right":"Insert Right","inlay":"Inlay","sidea":"Side A","sideb":"Side B","sidec":"Side C","sided":"Side D","cd":"CD","cd1":"CD 1","cd2":"CD 2","sticker":"Sticker","labela":"Label A","labelb":"Label B","labelc":"Label C","labeld":"Label D","tray":"Tray","outside":"Outside","spine":"Spine","obi":"Obi","innersleeve":"Inner Sleeve","poster":"Poster","slipcasefront":"Slipcase Front","slipcaseback":"Slipcase Back","extra":"Extra Print"][value]
         ?? numberedPartLabel(value) ?? value
 }
 func numberedPartLabel(_ value: String) -> String? {
