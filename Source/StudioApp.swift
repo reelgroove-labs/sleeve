@@ -125,6 +125,10 @@ struct StudioView: View {
                             }
                         }.padding(.horizontal,22).padding(.bottom,10).disabled(model.busy)
                     }
+                    if model.mode == .scans && model.suggesting {
+                        StudioArrangementStatus(suggesting:true,detail:model.suggestStatus)
+                            .padding(.horizontal,22).padding(.bottom,10)
+                    }
                     preview.frame(maxWidth:.infinity,maxHeight:.infinity)
                     if !model.displayItems.isEmpty {filmstrip}
                 }.frame(minWidth:500,maxWidth:.infinity)
@@ -298,7 +302,9 @@ struct StudioView: View {
             if model.mode == .scans {
                 sectionTitle("02", "Arrangement")
                 Text(model.inputs.isEmpty ? "Choose images first." : model.arrangementSummary).font(.caption).foregroundStyle(.secondary)
-                if !model.suggestStatus.isEmpty {Text(model.suggestStatus).font(.caption).foregroundStyle(.secondary)}
+                if !model.suggesting && !model.suggestStatus.isEmpty {
+                    StudioArrangementStatus(suggesting:false,detail:model.suggestStatus)
+                }
                 Button("Arrange Scans…"){model.openArrangement()}.disabled(model.inputs.isEmpty).help("Drag the scans into slots: Front, Back, Side A, Side B …")
             }
             if model.mode == .scans {

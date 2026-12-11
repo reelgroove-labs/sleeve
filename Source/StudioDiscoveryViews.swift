@@ -3,12 +3,16 @@ import SwiftUI
 struct ReleaseAdviceView:View {
     @ObservedObject var model:StudioModel
     @State private var showSearch=true
+    @State private var hasToken=StudioDiscogsCredential.hasToken
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Text("Which release is this?").font(.system(size:12,weight:.semibold))
                 Spacer()
                 if model.discovering {ProgressView().controlSize(.small)}
+            }
+            if !hasToken {
+                DiscogsTokenNotice(message:"Add a personal access token to search from Sleeve. You can also paste a Discogs release link.")
             }
             if !model.adviceStatus.isEmpty {Text(model.adviceStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
             if model.discovering {Button("Stop Search"){model.cancelReleaseAdvice()}.font(.caption)}
@@ -19,7 +23,7 @@ struct ReleaseAdviceView:View {
                     TextField("Barcode",text:$model.adviceBarcode).accessibilityLabel("Search barcode")
                     TextField("Catalog number",text:$model.adviceCatalog).accessibilityLabel("Search catalog number")
                     Picker("Format",selection:$model.adviceFormat) {Text("All formats").tag("");Text("Vinyl").tag("Vinyl");Text("Cd").tag("CD")}
-                    Button("Find Release Suggestions"){model.findReleaseAdvice(recognize:false)}.disabled(model.inputs.isEmpty)
+                    Button("Find Release Suggestions"){model.findReleaseAdvice(recognize:false)}.disabled(!hasToken || model.inputs.isEmpty)
                     Button("Read Scans Again"){model.findReleaseAdvice(recognize:true)}.disabled(model.inputs.isEmpty)
                 }.textFieldStyle(.roundedBorder).disabled(model.discovering).padding(.top,5)
             }
@@ -37,7 +41,12 @@ struct ReleaseAdviceView:View {
             }
             if let url=model.discogsSearchURL {Link("Search on Discogs ↗",destination:url).font(.caption)}
             Text("Suggestions, not confirmation. Check format, pressing and color in particular. Text recognition happens on your Mac; only search terms are sent to Discogs.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.onChange(of:model.adviceStatus){if !model.discovering && model.adviceCandidates.isEmpty && !model.adviceStatus.isEmpty {showSearch=true}}
+        }
+        .onAppear {hasToken=StudioDiscogsCredential.hasToken}
+        .onReceive(NotificationCenter.default.publisher(for:StudioDiscogsCredential.changed)) {_ in
+            hasToken=StudioDiscogsCredential.hasToken
+        }
+        .onChange(of:model.adviceStatus){if !model.discovering && model.adviceCandidates.isEmpty && !model.adviceStatus.isEmpty {showSearch=true}}
     }
 }
 

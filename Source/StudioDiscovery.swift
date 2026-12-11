@@ -7,7 +7,7 @@ struct ReleaseCandidate:Decodable,Identifiable {
     var catno:String;var variant:String;var url:String;var reasons:[String]
     var detail:String {[year,country,format,variant].filter{!$0.isEmpty}.joined(separator:" · ")}
 }
-struct ReleaseAdvice:Decodable {var hints:ReleaseHints;var candidates:[ReleaseCandidate];var message:String}
+struct ReleaseAdvice:Decodable {var hints:ReleaseHints;var candidates:[ReleaseCandidate];var message:String;var needsDiscogsToken:Bool?}
 
 extension StudioModel {
     func cancelReleaseAdvice(clear:Bool=false) {
@@ -38,16 +38,17 @@ extension StudioModel {
             process.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3")
             process.arguments=[resources.appendingPathComponent("studio_bridge.py").path,path.path]
             var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";process.environment=env
+            let hasToken = !(env["SLEEVE_DISCOGS_TOKEN"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
                 guard let self,self.adviceGeneration==generation else{return}
                 if let advice=event.advice {
                     if recognize {self.adviceArtist=advice.hints.artist;self.adviceTitle=advice.hints.title;self.adviceBarcode=advice.hints.barcode;self.adviceCatalog=advice.hints.catno}
-                    self.adviceCandidates=advice.candidates;self.adviceStatus=advice.message
+                    self.adviceCandidates=advice.candidates;self.adviceStatus=advice.needsDiscogsToken == true ? "" : advice.message
                 }
                 if event.event=="error" {self.adviceStatus=event.message ?? "The search didn't succeed."}
             }}
-            let searching=["Reading text and barcodes; then searching Discogs…","Searching Discogs for possible releases…"]
+            let searching=[hasToken ? "Reading text and barcodes; then searching Discogs…" : "Reading text and barcodes…","Searching Discogs for possible releases…"]
             adviceProcess=process;discovering=true;adviceStatus=recognize ? searching[0] : searching[1]
             try process.run()
             DispatchQueue.global(qos:.utility).async {[weak self] in

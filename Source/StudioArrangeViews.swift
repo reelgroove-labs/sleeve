@@ -1,10 +1,35 @@
 import SwiftUI
 
+struct StudioArrangementStatus: View {
+    let suggesting: Bool
+    let detail: String
+
+    var body: some View {
+        if suggesting {
+            HStack(alignment:.top,spacing:10) {
+                ProgressView().controlSize(.small).padding(.top,2).accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:3) {
+                    Text("Arranging scans automatically…").font(.system(size:14,weight:.semibold))
+                    if !detail.isEmpty {
+                        Text(detail).font(.callout).foregroundStyle(.secondary)
+                    }
+                }.fixedSize(horizontal:false,vertical:true)
+            }
+            .padding(10).frame(maxWidth:.infinity,alignment:.leading)
+            .background(studioAccent.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
+            .accessibilityElement(children:.combine)
+        } else if !detail.isEmpty {
+            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+}
+
 /// Arrange screen: drag the scans of one release into slots (Front, Back, Side A …).
 /// Sleeve follows that arrangement exactly and guesses nothing (no 'Suggest': the old rules are gone)
 /// filled in advance with Sleeve's own proposal, which you then correct.
 struct StudioArrangeView: View {
     @ObservedObject var model: StudioModel
+    @State private var hasToken=StudioDiscogsCredential.hasToken
     private let columns=[GridItem(.adaptive(minimum:250),spacing:14)]
     var body: some View {
         VStack(spacing:0) {
@@ -15,7 +40,6 @@ struct StudioArrangeView: View {
                 }
                 Spacer()
                 if model.suggesting {
-                    ProgressView().controlSize(.small)
                     Button("Stop Sorting"){model.stopSuggestion()}
                 } else if !model.unassignedInputs.isEmpty && model.mediaFormat != "auto" {
                     Button("Arrange Automatically"){model.suggestArrangement()}
@@ -29,7 +53,15 @@ struct StudioArrangeView: View {
             if model.suggestStatus.isEmpty && model.mediaFormat=="auto" && !model.unassignedInputs.isEmpty {
                 Text("Choose CD or Vinyl in Settings to let Sleeve arrange your scans.").font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)
             }
-            if !model.suggestStatus.isEmpty {Text(model.arrangementStatusLabel).font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)}
+            if model.suggesting || !model.suggestStatus.isEmpty {
+                StudioArrangementStatus(suggesting:model.suggesting,detail:model.arrangementStatusLabel)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)
+            }
+            if !hasToken && !model.releaseConfirmed && model.discogs.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                && !model.unassignedInputs.isEmpty {
+                DiscogsTokenNotice(message:"Automatic arrangement uses your scans and the chosen format. Add a token if you also want to search Discogs for the release.")
+                    .padding(.horizontal,18).padding(.bottom,8)
+            }
             Divider()
             HStack(spacing:0) {
                 tray.frame(width:230)
@@ -48,6 +80,10 @@ struct StudioArrangeView: View {
                 Text("Scans without a slot are not used.").font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal,18).padding(.vertical,10)
         }.frame(minWidth:900,minHeight:620).disabled(model.busy)
+        .onAppear {hasToken=StudioDiscogsCredential.hasToken}
+        .onReceive(NotificationCenter.default.publisher(for:StudioDiscogsCredential.changed)) {_ in
+            hasToken=StudioDiscogsCredential.hasToken
+        }
     }
     var tray: some View {
         VStack(alignment:.leading,spacing:8) {
@@ -65,7 +101,7 @@ struct StudioArrangeView: View {
         }
     }
     @ViewBuilder var emptyHint: some View {
-        if model.slots.isEmpty {
+        if model.slots.isEmpty && !model.suggesting {
             VStack(alignment:.leading,spacing:8) {
                 Text("No slots yet").font(.headline)
                 Text("Use ‘Add Slot’ to make the slots yourself (for example Front, Back, Side A and Side B), then drag the scans in.").font(.caption).foregroundStyle(.secondary)

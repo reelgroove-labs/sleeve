@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OCR = os.path.join(HERE, 'sleeve_ocr')
 TESSERACT_CD = os.environ.get('SLEEVE_CD_TESSERACT') == '1'
 TESSERACT_RECORD = os.environ.get('SLEEVE_RECORD_TESSERACT') == '1'
+CD_OCR_JOB = os.environ.get('SLEEVE_CD_OCR_JOB')
 READABLE_MIN = 40     # without known text: at least this many letters of real text in the best orientation (as for a sleeve)
 CLEAR = 2.0          # the best orientation must give at least this many times more text than the second best
 MATCH = 0.85         # how equal a piece of text must be to a known word
@@ -28,7 +29,7 @@ def found(known, line):
     return best >= MATCH
 
 
-DEAD_FLAG = os.path.join(tempfile.gettempdir(), 'sleeve-ocr-unavailable')
+DEAD_FLAG = os.path.join(CD_OCR_JOB or tempfile.gettempdir(), 'sleeve-ocr-unavailable')
 
 
 def ocr_unavailable():
@@ -263,7 +264,7 @@ def text_level(label, angle, r_px, hole_px):
     return best[1]
 
 
-SLOW_FLAG = os.path.join(tempfile.gettempdir(), 'sleeve-accurate-ocr-slow')
+SLOW_FLAG = os.path.join(CD_OCR_JOB or tempfile.gettempdir(), 'sleeve-accurate-ocr-slow')
 
 
 FAST_READS = 0       # Sleeve 0.5.60: how many times this process read text in fast mode only (accurate macOS model not available)
@@ -314,6 +315,42 @@ def read_after_preparing(path):
             return None
 
 
+def read_boxes(path, *, fast_only=False):
+    """Read text and corners, sharing the macOS fallback across all reads for a part."""
+    global FAST_READS
+    if fast_only or TESSERACT_RECORD:
+        out = run_ocr([path, '--fast-boxes'], 15)
+        if out.strip() and not fast_only:
+            FAST_READS += 1
+        return out
+    if TESSERACT_CD:
+        return run_ocr([path, '--boxes'], 15)
+
+    accurate_wait = float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8))
+    slow = accurate_is_slow()
+    for attempt in range(3):  # Vision sometimes returns no text the first time.
+        mode = '--fast-boxes' if slow or attempt > 0 else '--boxes'
+        started = time.monotonic()
+        out = run_ocr([path, mode], accurate_wait if mode == '--boxes' else 15)
+        if mode == '--boxes' and not out.strip() and time.monotonic() - started >= accurate_wait - .5:
+            more = None
+            if CD_OCR_JOB:
+                print('SLEEVE_STEP accurate macOS reading is still starting; trying fast text recognition',
+                      file=sys.stderr, flush=True)
+            elif 'SLEEVE_OCR_ACCURATE_WAIT' not in os.environ:
+                more = read_after_preparing(path)
+            if more is None:
+                mark_accurate_slow()
+                slow = True
+            out = more or ''
+        if out.strip() or ocr_unavailable():
+            if out.strip() and mode == '--fast-boxes':
+                FAST_READS += 1
+            return out
+        time.sleep(0.3 * (attempt + 1))
+    return out
+
+
 def ocr_lines(view, precise_record=False):
     """Lines that were read, with their box in pixels (x0, y0, x1, y1), through sleeve_ocr --boxes."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -324,36 +361,8 @@ def ocr_lines(view, precise_record=False):
                 out = subprocess.run(command, capture_output=True, text=True, timeout=16, check=True).stdout
             except (OSError, subprocess.SubprocessError):
                 out = ''
-        elif TESSERACT_RECORD:
-            global FAST_READS
-            out = run_ocr([p, '--fast-boxes'], 15)
-            if out.strip():
-                FAST_READS += 1
-        elif TESSERACT_CD:
-            out = run_ocr([p, '--boxes'], 15)
         else:
-            out = ''
-            slow = accurate_is_slow()
-            for attempt in range(3):                           # Vision sometimes (often the first time) returns nothing: again
-                # Accurate reading runs on the Neural Engine: normally 0.5 s, but longer if macOS must prepare its model
-                # again. So try briefly, then wait for that once (read_after_preparing); if it really hangs, read in fast
-                # mode (CPU) for 10 minutes.
-                mode = '--fast-boxes' if (slow or attempt >= 1) else '--boxes'
-                t0 = time.time()
-                # SLEEVE_OCR_ACCURATE_WAIT: a second attempt may wait longer (cold start TA black sticker: 98 s, then 0.4
-                # s)
-                out = run_ocr([p, mode], float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) if mode == '--boxes' else 15)
-                if mode == '--boxes' and not out.strip() and time.time() - t0 >= float(os.environ.get('SLEEVE_OCR_ACCURATE_WAIT', 8)) - .5:
-                    # with SLEEVE_OCR_ACCURATE_WAIT this already was the long wait
-                    more = None if 'SLEEVE_OCR_ACCURATE_WAIT' in os.environ else read_after_preparing(p)
-                    if more is None:
-                        mark_accurate_slow(); slow = True
-                    out = more or ''
-                if out.strip() or ocr_unavailable():
-                    if out.strip() and mode == '--fast-boxes':
-                        FAST_READS += 1                        # Sleeve 0.5.60: read in fast mode only (message in the result)
-                    break
-                time.sleep(0.3 * (attempt + 1))
+            out = read_boxes(p)
     h, w = view.shape[:2]; lines = []
     for row in out.splitlines():
         try:

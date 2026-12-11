@@ -4,6 +4,12 @@ import SwiftUI
 // The app is signed ad hoc, so the keychain asked for the password again after every build and at every processing
 // step. The token is only for reading Discogs.
 enum StudioDiscogsCredential {
+    static let changed = Notification.Name("StudioDiscogsCredentialChanged")
+    static var hasToken: Bool {
+        token() != nil || !(ProcessInfo.processInfo.environment["SLEEVE_DISCOGS_TOKEN"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static var file: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("com.repriselabs.Sleeve", isDirectory: true).appendingPathComponent("discogs-token")
@@ -26,6 +32,7 @@ enum StudioDiscogsCredential {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(token.utf8).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            NotificationCenter.default.post(name: changed, object: nil)
             return true
         } catch { return false }
     }
@@ -33,8 +40,23 @@ enum StudioDiscogsCredential {
     static func remove() -> Bool {
         do {
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            NotificationCenter.default.post(name: changed, object: nil)
             return true
         } catch { return false }
+    }
+}
+
+struct DiscogsTokenNotice: View {
+    let message: String
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Label("Discogs token missing",systemImage:"exclamationmark.triangle")
+                .font(.caption.weight(.semibold))
+            Text(message).font(.caption).fixedSize(horizontal:false,vertical:true)
+            SettingsLink { Text("Open Sleeve Settings…") }.controlSize(.small)
+        }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
+            .background(Color.orange.opacity(0.10),in:RoundedRectangle(cornerRadius:7))
     }
 }
 

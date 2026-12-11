@@ -1,3 +1,9 @@
+# 0.5.86 — CD recognition and scan arrangement
+
+- Switch to fast text recognition when the accurate macOS reader is slow to start during CD processing.
+- Explain when Discogs search needs a token and keep local scan arrangement available.
+- Show automatic scan arrangement progress above the preview and in Arrange Scans.
+
 # 0.5.85 — In-app updates
 
 - Check for Sleeve updates automatically or from the Sleeve menu.

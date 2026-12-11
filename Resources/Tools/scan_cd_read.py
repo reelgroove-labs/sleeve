@@ -9,6 +9,7 @@ number_turn: a small number between printed lines on a card (Who's Your Momma). 
 number must be a number of this release and readable in exactly one orientation. (Claude, 3 Dec 2026)"""
 import difflib, os, re, subprocess, sys, tempfile, time
 import cv2, numpy as np
+import scan_upright as R
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 TURN = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
@@ -21,12 +22,17 @@ END = [0.0]
 
 def ocr(img, mode='--boxes'):
     """Lines that are upright. macOS also reads upside down: the corners of the text box tell how the line stands."""
+    if R.CD_OCR_JOB and (R.ocr_unavailable() or time.monotonic() >= END[0]):
+        return []
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, 't.png'); cv2.imwrite(f, img)
-        r = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), f, mode], capture_output=True, text=True,
-                           timeout=max(.1, END[0] - time.monotonic()))
+        if R.CD_OCR_JOB:
+            lines = R.read_boxes(f, fast_only=mode == '--fast-boxes')
+        else:
+            lines = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), f, mode], capture_output=True, text=True,
+                                   timeout=max(.1, END[0] - time.monotonic())).stdout
     out = []
-    for l in r.stdout.splitlines():
+    for l in lines.splitlines():
         q = l.split('\t')
         if len(q) < 3:
             continue
@@ -142,6 +148,8 @@ def number_turn(bgr, numbers):
     if quick is not None:
         return quick
     END[0] = time.monotonic() + BUDGET
+    if R.CD_OCR_JOB and (R.accurate_is_slow() or R.ocr_unavailable()):
+        return None
     return number_votes(bgr, known, '--boxes')
 
 

@@ -26,3 +26,28 @@ with tempfile.TemporaryDirectory() as d:
     assert text == 'fast' and R.FAST_READS == 1 and R.accurate_is_slow() and time.time() - t0 < 25, (text, time.time() - t0)
     t0 = time.time(); assert R.ocr_lines(img)[0]['text'] == 'fast' and time.time() - t0 < 5
 print('reading model being prepared: waits and reads accurately; really hanging: fast mode')
+
+import scan_cd_read as CD
+import scan_cd_route as route
+from unittest.mock import patch
+
+with tempfile.TemporaryDirectory() as d:
+    R.CD_OCR_JOB = d
+    R.SLOW_FLAG, R.DEAD_FLAG = (os.path.join(d, name) for name in ('slow', 'dead'))
+    calls = []
+
+    def macos_reader(args, timeout):
+        calls.append(args[1])
+        if args[1] == '--boxes':
+            return ''
+        return '1\tfast\t0,1;1,1;1,0;0,0\n'
+
+    with patch.object(R, 'run_ocr', side_effect=macos_reader), patch.object(
+            R, 'read_after_preparing', side_effect=AssertionError('CD must not wait for preparation')):
+        with patch.object(R, 'time') as clock:
+            clock.monotonic.side_effect = [0, 9, 10, 11]
+            assert route.text_rows(img)[0][0] == 'fast'
+        CD.END[0] = time.monotonic() + 10
+        assert CD.ocr(img) == ['fast']
+        assert calls == ['--boxes', '--fast-boxes', '--fast-boxes'], calls
+print('CD route: text leveling and difficult text both use the same fast fallback')

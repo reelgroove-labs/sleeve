@@ -397,6 +397,8 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  if STOPPED.is_set():return {'part':part,'scans':files,'verdict':'FAILED','why':['stopped by you']}
  work.mkdir(parents=True,exist_ok=True)
  env=dict(os.environ)
+ if route.name=='scan_cd_route.py':
+  env['SLEEVE_CD_OCR_JOB']=str(work.parent)
  if route.name=='scan_cd_route.py' and part in CD_DISC_PARTS and cd_tesseract_available():
   env['SLEEVE_CD_TESSERACT']='1'
  else:
@@ -704,7 +706,12 @@ def facts_scan(req,rows,layout,work):
   if r.get('panels'):files+=[dict(facts_file(r),path=q['path'],part=q['part']) for q in r['panels']]
   elif r.get('path'):files.append(facts_file(r))
  fast=[r.get('part') for r in results if r.get('ocr_fast_only')]
- if fast:emit('warning',message=f"Text was read in fast mode only for {', '.join(p for p in fast if p)}: the accurate macOS text recognition was unavailable. Check which way up the labels and stickers are, and the sides. Free up disk space if the disk is nearly full, or restart the Mac; that usually brings it back.")
+ if fast:
+  parts=', '.join(p for p in fast if p)
+  if run_format.startswith('cd'):
+   emit('warning',message=f'Sleeve used fast text recognition for {parts}. Review their orientation in Final Check.')
+  else:
+   emit('warning',message=f"Text was read in fast mode only for {parts}: the accurate macOS text recognition was unavailable. Check which way up the labels and stickers are, and the sides. Free up disk space if the disk is nearly full, or restart the Mac; that usually brings it back.")
  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':run_format,'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':results,'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
  if not files:raise ValueError('No processed images were made: '+' '.join(f"{r.get('part')}: {'; '.join(r.get('why') or ['no reason'])}." for r in results))
  # A part that could not be made has no file and so is not in the final check: report it here clearly, with the reason

@@ -96,6 +96,17 @@ assert sent('https://api.discogs.com/database/search?q=x','abc')=='Discogs token
 assert sent('https://api.discogs.com/database/search?q=x','') is None
 assert sent('https://example.com/search','abc') is None
 assert sent('http://api.discogs.com/database/search','abc') is None
+# Missing credentials keep the local OCR hints and skip the network; rejected credentials give a separate message.
+with patch.dict(os.environ, {'SLEEVE_DISCOGS_TOKEN': ' '}), \
+     patch('urllib.request.urlopen', side_effect=AssertionError('No Discogs request without a token')), \
+     patch.object(A, 'recognize', return_value={'artist':'Anouk','title':"Nobody's Wife",'catno':'','barcode':'0743215500124'}):
+ missing=A.advice({'recognize':True},[])
+ assert missing['needsDiscogsToken'] and not missing['candidates']
+ assert missing['hints']['barcode']=='0743215500124' and 'Sleeve Settings' in missing['message']
+with patch.dict(os.environ, {'SLEEVE_DISCOGS_TOKEN': 'fixture'}), \
+     patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('https://api.discogs.com/database/search',401,'Unauthorized',None,None)):
+ rejected=A.advice(req,[])
+ assert 'rejected' in rejected['message'] and not rejected.get('needsDiscogsToken')
 # Facts route: without slots Sleeve does not guess the arrangement, but asks for it.
 sys.path.insert(0,str(root/'Resources'));import studio_bridge as B
 with tempfile.TemporaryDirectory(dir=work) as folder:

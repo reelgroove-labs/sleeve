@@ -204,7 +204,7 @@ def api_get(url):
   with urllib.request.urlopen(request,timeout=8) as response:return json.load(response)
  except urllib.error.HTTPError as error:
   if error.code==429:raise RuntimeError('Discogs is receiving too many searches right now. Try again later.') from None
-  if error.code in (401,403):raise RuntimeError('Discogs doesn’t allow searching from the app right now. Use ‘Search on Discogs’ and paste the release link.') from None
+  if error.code in (401,403):raise RuntimeError('Discogs rejected the search. Check your personal access token in Sleeve Settings, or paste a Discogs release link.') from None
   raise RuntimeError('Discogs search is temporarily unavailable.') from None
  except (OSError,ValueError):raise RuntimeError('No connection to Discogs. You can keep the search details and search again later.') from None
 
@@ -264,6 +264,9 @@ def search(hints,format_filter='',get=api_get):
 
 def advice(req,rows,runner=None,get=api_get):
  hints=recognize(rows,runner) if req.get('recognize',True) else {k:req.get(k,'') for k in ('artist','title','barcode','catno')}
+ if get is api_get and not os.environ.get('SLEEVE_DISCOGS_TOKEN','').strip():
+  return {'hints':hints,'candidates':[],'message':'Add a Discogs token in Sleeve Settings to search.',
+          'needsDiscogsToken':True}
  candidates,message=search(hints,req.get('format',''),get)
  if req.get('recognize',True) and any(reason in c['reasons'] for c in candidates for reason in ('Barcode matches','Catalog number matches','ISRC matches')):
   hints['artist']='';hints['title']=''     # certain hit: show no misread text

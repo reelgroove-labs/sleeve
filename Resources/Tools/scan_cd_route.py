@@ -271,6 +271,9 @@ def face_orientation(img):
     15% of the width or height), clearly recognised, tilted within 20 degrees of a quarter turn, and all large
     faces agree (GF booklet: only a face and a logo, no text). Returns the clockwise rotation (0/90/180/270) or
     None."""
+    import scan_upright as R
+    if R.CD_OCR_JOB and R.ocr_unavailable():
+        return None
     im = img
     if im.ndim == 3 and im.shape[2] == 4:
         a = im[:, :, 3:4] / 255.0; im = (im[:, :, :3] * a + 255 * (1 - a)).astype(np.uint8)
@@ -278,7 +281,7 @@ def face_orientation(img):
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, 'face.png'); cv2.imwrite(path, sm)
         try:
-            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), path, '--faces'], capture_output=True, text=True, timeout=60).stdout
+            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), path, '--faces'], capture_output=True, text=True, timeout=10 if R.CD_OCR_JOB else 60).stdout
             faces = json.loads(out or '[]')
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
@@ -743,7 +746,7 @@ def sticker_route(a, decision):
                 return {'verdict': 'DOUBT'}
         upright = read_upright()
         import scan_upright as RT
-        if upright.get('verdict') not in ('GOOD', 'READABLE') and RT.accurate_is_slow():
+        if upright.get('verdict') not in ('GOOD', 'READABLE') and not RT.CD_OCR_JOB and RT.accurate_is_slow():
             # Fact (TA black sticker, black relief on black): only accurate reading reads that text, fast reading
             # gives nothing. Accurate reading was off because an earlier attempt did not make the 8 s (cold start: 98
             # s, then 0.4 s). Once more, with room to start up.
@@ -1560,16 +1563,19 @@ def disc_text_tilt(rows, min_width=.12, min_agree=3, *, max_angle=60):
 def text_rows(img, corners=False, *, optional=False):
     """Text lines with their angle (degrees, y up) and width (part of the image), through sleeve_ocr --boxes. With
     corners also the corner points (part of the image, y up)."""
+    import scan_upright as R
     with tempfile.TemporaryDirectory() as tmp:
         p_ = os.path.join(tmp, 'disc.png'); cv2.imwrite(p_, img)
         try:
-            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), p_, '--boxes'],
-                                 capture_output=True, text=True, timeout=8 if optional else 60).stdout
+            if R.CD_OCR_JOB:
+                out = R.read_boxes(p_)
+            else:
+                out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), p_, '--boxes'],
+                                     capture_output=True, text=True, timeout=8 if optional else 60).stdout
         except subprocess.TimeoutExpired:
             if optional:
                 return []
-            import scan_upright as R_
-            out = R_.read_after_preparing(p_) or ''
+            out = R.read_after_preparing(p_) or ''
         except OSError:
             return []
     rows = []
