@@ -51,3 +51,39 @@ with tempfile.TemporaryDirectory() as d:
         assert CD.ocr(img) == ['fast']
         assert calls == ['--boxes', '--fast-boxes', '--fast-boxes'], calls
 print('CD route: text leveling and difficult text both use the same fast fallback')
+
+# A successful bridge job may exit before macOS responds. The warm-up
+# process must have the same lifetime as the job.
+import subprocess
+from pathlib import Path
+resources = Path(__file__).resolve().parents[1] / 'Resources'
+with tempfile.TemporaryDirectory() as d:
+    work = Path(d)
+    helper = work / 'sleeve_ocr'
+    helper.write_text('#!/bin/sh\necho $$ > "${1%/*}/pid"\nexec /bin/sleep 120\n')
+    helper.chmod(0o700)
+    start = '''
+import contextlib, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import studio_bridge as B, scan_upright as R
+work = Path(sys.argv[2])
+B.TOOLS = work
+R.preparing = contextlib.nullcontext
+B.warm_up_text_recognition(work)
+deadline = time.monotonic() + 5
+while not (work / 'pid').is_file():
+    if time.monotonic() > deadline:
+        raise RuntimeError('warm-up child never ran')
+    time.sleep(.02)
+'''
+    subprocess.run([sys.executable, '-c', start, str(resources), d], check=True, timeout=10)
+    pid = int((work / 'pid').read_text())
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        os.kill(pid, 9)
+        raise AssertionError('The bridge left its warm-up process running')
+print('OCR warm-up child stopped when the bridge finished')

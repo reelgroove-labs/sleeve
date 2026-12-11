@@ -21,6 +21,19 @@ advice=A.advice(req,[],get=get)
 assert [r['id'] for r in advice['candidates']]==[33644769,33664818]
 assert advice['candidates'][1]['variant']=='Orange'
 assert all('Barcode matches' in r['reasons'] for r in advice['candidates'])
+
+def catalog_only(url):
+ query=urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+ if query.get('catno')==['060247588883']:
+  return {'results':[{'id':2,'title':'Artist - Release','catno':'06024 7588883'},
+                     {'id':3,'title':'Unrelated - Release','catno':'06024 7588884'}]}
+ return {}
+matches,_=A.search({'barcode':'0602475888833'},'CD',catalog_only)
+assert [item['id'] for item in matches]==[2]
+assert matches[0]['reasons']==['Catalog number matches barcode digits']
+hints=A.extract_hints([{'lines':[{'text':text,'confidence':1,'height':.01} for text in
+                              ('F: XX123','Tel: 45 3157 99','MADE IN THE EU AB12345')]}])
+assert hints['catno']=='AB12345',hints
 assert len([u for u in calls if '/database/search?' in u])==1
 assert 'artist=' not in calls[0] and 'token' not in calls[0]
 # Unknown/no text never searches vaguely or invents a release.
@@ -34,6 +47,20 @@ with patch.object(A,'recognize',return_value=dict(h,artist='bad OCR',title='wron
  assert recognized['hints']['artist']=='Anouk'
  assert recognized['hints']['title']=='Set This Thing On Fire'
  assert not any('bad+OCR' in u or 'wrong+song' in u for u in calls)
+with patch.object(A,'printed_barcode',return_value='0602475888833'), \
+     patch.object(A,'recognize',side_effect=AssertionError('a verified barcode does not require OCR')):
+ recognized=A.advice({'recognize':True},[],get=get)
+ assert recognized['hints']['artist']=='Anouk' and recognized['hints']['title']=='Set This Thing On Fire'
+# Different titles sometimes share the same barcode. Rank them with text from the scan.
+def shared_get(url):
+ if '/database/search?' in url:
+  return {'results':[dict(base,id=2,title='Another Artist - Another Title'),dict(base,id=3)]}
+ return {}
+with patch.object(A,'printed_barcode',return_value='0602475888833'), \
+     patch.object(A,'recognize',return_value={'artist':'Anouk','title':'Set This Thing On Fire','catno':'','barcode':''}) as recognize:
+ recognized=A.advice({'recognize':True},[],get=shared_get)
+ recognize.assert_called_once()
+ assert [r['id'] for r in recognized['candidates']]==[3,2]
 # Promo: copyright text along the CD rim is larger than the title; the title is on several parts, with its duration.
 # ISRC confirms a release, also without a country code.
 line=lambda text,height:{'text':text,'confidence':.9,'height':height,'rotation':0}

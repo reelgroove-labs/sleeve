@@ -70,6 +70,15 @@ assert parts([a, b, s])['round-sticker-on-case'] == 'sticker'
 duplicate = C.Scan('second-front', 250, 121, on_glass=True, opened='front')
 assert parts([a, b, duplicate])['fold-front'] == 'unknown'
 
+# Two partial scans of the inner print make one slot only when a join is confirmed.
+reverse = [C.Scan('reverse-left', 262, 121, on_glass=True), C.Scan('reverse-right', 237, 121, on_glass=True)]
+with patch('scan_cd_sheet.reverse_spread', return_value=True) as join:
+    result = C.classify([a, b, *reverse], REL)
+    assert [files for part, files, _ in result if part == 'inside'] == [['reverse-left', 'reverse-right']]
+    join.assert_called_once_with(['reverse-left', 'reverse-right'])
+with patch('scan_cd_sheet.reverse_spread', return_value=False):
+    assert all(part != 'inside' for part, _, _ in C.classify([a, b, *reverse], REL))
+
 # With a confirmed outer cover, the other equally wide foldout is the inside.
 digipak = {'packaging': 'digipak'}
 o = C.Scan('outer', 286, 125, on_glass=True, opened='outside')
@@ -86,6 +95,55 @@ rel = {'packaging': 'jewel', 'barcodes': ['094635324020']}
 assert parts([S('f', 125, 124, cover=500), S('i', 125, 123), S('b', 157, 121, codes={'094635324020'}),
               S('l', 154, 122), S('c', 124, 124, disc=120)], rel) == \
     {'f': 'front', 'i': 'insert', 'b': 'back', 'l': 'inlay', 'c': 'cd'}
+
+# The booklet glass margin can exceed the normal same-card tolerance. Only a
+# measured square, on a set with a barcoded tray, resolves that ambiguity.
+rear = C.Scan('tray-back', 150, 118, codes={'094635324020'})
+front = S('front', 119.5, 119.5, cover=200)
+page = C.Scan('page', 129, 123, booklet_mm=(120, 120))
+assert parts([front, page, rear], rel)['page'] == 'insert'
+assert parts([front, page], rel)['page'] != 'insert'
+assert parts([front, page, C.Scan('another', 129, 123, booklet_mm=(120, 120)), rear], rel)['page'] == 'booklet_01'
+
+# Matching features in repeated artwork are insufficient to identify the front.
+outside = C.Scan('front', 127, 125, cover=100, cover_mm=(96, 96), whole_cover_match=True)
+inside = C.Scan('reverse', 132, 129, cover=150, cover_mm=(96, 96))
+assert parts([inside, rear, outside], rel) == {'reverse':'insert', 'tray-back':'back', 'front':'front'}
+assert parts([inside, outside], rel)['front'] == 'unknown'
+inside.whole_cover_match = True
+assert parts([inside, rear, outside], rel)['front'] == 'unknown'
+
+import cv2 as cv
+import numpy as np
+photo = np.full((140,140,3), 235, np.uint8)
+cv.putText(photo, 'PRINT', (8,40), cv.FONT_HERSHEY_SIMPLEX, .9, (20,20,20), 2)
+frame = np.float32([[1,0,0],[0,1,0]])
+assert C.whole_cover_matches(photo, photo, frame)
+different = photo.copy()
+different[60:125,10:133] = 50
+assert not C.whole_cover_matches(different, photo, frame)
+assert not C.whole_cover_matches(photo, photo, frame + [[0,0,50],[0,0,0]])
+
+# A code printed on a little sticker can occupy the same scan frame as a genuine rear card.
+# Show the card-sized spread of ink before overruling an apparent sticker.
+tray = np.full((1220,1580,3), 245, np.uint8)
+cv.rectangle(tray,(42,22),(1548,1190),(25,25,25),3)
+assert C.tray_print_spans_frame(tray, 10)
+small = np.full_like(tray, 245)
+cv.rectangle(small,(510,388),(1030,752),(25,25,25),3)
+assert not C.tray_print_spans_frame(small, 10)
+
+page = np.full((1290,1240,3), 245, np.uint8)
+cv.rectangle(page,(20,40),(1218,1240),(30,30,30),-1)
+assert C.square_booklet_size(page,10) == (120.0,119.8)
+assert C.square_booklet_size(small,10) is None
+
+# The cover underneath a measured sticker can match more strongly than the front.
+overlaid = C.Scan('sticker-over-front', 124, 122, cover=140,
+                 cover_mm=(124, 122), opened='sticker')
+clean = C.Scan('clean-front', 124, 122, cover=100, cover_mm=(124, 122))
+assert parts([overlaid, clean]) == {'sticker-over-front': 'sticker', 'clean-front': 'front'}
+assert parts([clean, overlaid]) == {'clean-front': 'front', 'sticker-over-front': 'sticker'}
 
 # test_square_card_never_sticker: a square card with rounded corners stays a card
 assert parts([S('f', 126, 124, cover=100), S('k', 126, 125, sticker=True)])['k'] != 'sticker'

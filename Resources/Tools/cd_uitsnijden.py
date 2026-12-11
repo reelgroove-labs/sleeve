@@ -237,10 +237,24 @@ def fit_center_hole(gray, seed, label_radius, dpi_at_preview, directions):
     )
     if candidates is None:
         raise ValueError("Geen duidelijk middengat binnen 15,5 mm gevonden")
-    hx, hy, radius = min(candidates[0],key=lambda v: np.hypot(*(v[:2]-extent)))
-    if np.hypot(hx-extent,hy-extent) > label_radius*.045:
+    seeds = candidates[0]
+    seeds = seeds[np.linalg.norm(seeds[:, :2] - extent, axis=1) <= label_radius * .065]
+    if not len(seeds):
         raise ValueError("Middengat ligt te ver uit het centrum")
-    center = np.array([hx+left,hy+top])
+    probe = directions[::15]
+    centers = seeds[:, :2] + (left, top)
+    # Compare opposite sectors as well as local contrast. A reflection can
+    # produce a strong arc on one side of the hub without enclosing the hole.
+    coords = centers[:, None, None, :] + (
+        seeds[:, 2, None, None, None] + np.arange(-3, 4)[None, :, None, None]
+    ) * probe[None, None, :, :]
+    tones = cv.remap(gray, coords[..., 0].reshape(-1, len(probe)).astype(np.float32),
+                     coords[..., 1].reshape(-1, len(probe)).astype(np.float32),
+                     cv.INTER_LINEAR).reshape(len(seeds), 7, len(probe)).astype(np.float32)
+    contrast = tones[:, :2].mean(axis=1) - tones[:, 2:6].min(axis=1)
+    sector_strength = np.median(contrast.reshape(len(seeds), 8, -1), axis=2)
+    strength = np.quantile(sector_strength, .25, axis=1)
+    center = centers[strength.argmax()]
     offsets = np.arange(-4,4.1,.5)
     dcx, dcy = np.meshgrid(offsets,offsets)
     centers = center + np.column_stack((dcx.ravel(),dcy.ravel()))
@@ -279,6 +293,27 @@ def fit_center_hole(gray, seed, label_radius, dpi_at_preview, directions):
         circle += np.linalg.lstsq(jacobian[inliers],-error[inliers],rcond=None)[0]
         circle[2] = np.clip(circle[2],minimum,maximum)
     return circle
+
+
+def refine_hole_wall(scan, hole, dpi):
+    """Use a strongly supported native-resolution circle near the preview fit."""
+    ppm = dpi / 25.4
+    x, y = np.rint(hole[:2]).astype(int)
+    extent = round(11 * ppm)
+    window = scan[y-extent:y+extent, x-extent:x+extent]
+    gray = cv.cvtColor(window, cv.COLOR_BGR2GRAY)
+    gray = np.rint(gray.astype(np.float32) * (255 / np.iinfo(scan.dtype).max)).astype(np.uint8)
+    sigma = max(1., .085 * ppm)
+    circles = cv.HoughCircles(
+        cv.GaussianBlur(gray, (0, 0), sigma), cv.HOUGH_GRADIENT,
+        1, max(2, round(.30 * ppm)), param1=55, param2=max(24, round(1.95 * ppm)),
+        minRadius=round(7.2 * ppm), maxRadius=round(7.75 * ppm),
+    )
+    if circles is not None:
+        candidate = circles[0, 0] + (x-extent, y-extent, 0)
+        if np.linalg.norm(candidate[:2] - hole[:2]) <= .9 * ppm:
+            return candidate
+    return hole
 
 
 def clean_thin_rim(result, alpha, center, radius, dpi):
@@ -413,6 +448,23 @@ def trim_dark_outer_line(image, dpi):
 def crop_disc(scan,dpi):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max
+    # Keep the detection scale stable when empty scanner margins were cropped.
+    # Extend only a light, uniform backing so radial probes can read past it.
+    top_pad = bottom_pad = left_pad = right_pad = 0
+    target_height = round(297 * dpi / 25.4)
+    if height < .75 * target_height:
+        sides = np.concatenate((scan[0], scan[-1], scan[:, 0], scan[:, -1]))
+        backing = np.median(sides, axis=0)
+        if backing.min() > .92 * maximum and np.quantile(abs(sides - backing), .95) < .04 * maximum:
+            vertical = target_height - height
+            horizontal = max(0, round(216 * dpi / 25.4) - width)
+            top_pad, left_pad = vertical // 2, horizontal // 2
+            bottom_pad, right_pad = vertical - top_pad, horizontal - left_pad
+            scan = cv.copyMakeBorder(
+                scan, top_pad, bottom_pad, left_pad, right_pad,
+                cv.BORDER_CONSTANT, value=tuple(map(float, backing)),
+            )
+            height, width = scan.shape[:2]
     scale = 1080 / height
     preview = cv.resize(scan, (round(width * scale), 1080), interpolation=cv.INTER_AREA)
     preview = np.rint(preview.astype(np.float32) * (255/maximum)).astype(np.uint8)
@@ -500,11 +552,12 @@ def crop_disc(scan,dpi):
         outline = printed[:2] + directions * printed[2]
 
     # The physical hole must not share the label center or its fit.
-    hole = fit_center_hole(gray, seed, radius, dpi*scale, directions)
+    hole = fit_center_hole(gray, seed, radius, dpi*scale, directions) / scale
+    hole = refine_hole_wall(scan, hole, dpi)
 
     x, y, w, h = cv.boundingRect(outline.astype(np.float32))
     padding = 2
-    if min(x, y, width-x-w, height-y-h) < padding:
+    if min(x-left_pad, y-top_pad, width-right_pad-x-w, height-bottom_pad-y-h) < padding:
         raise ValueError("Cd raakt de rand van de scan")
     x, y = x-padding, y-padding
     w, h = w+2*padding, h+2*padding
@@ -526,8 +579,8 @@ def crop_disc(scan,dpi):
         neutral = cv.cvtColor(result, cv.COLOR_BGRA2GRAY)
         result[fringe, :3] = neutral[fringe, None]
 
-    hole_center = tuple(np.rint((hole[:2]/scale-(x,y))*16).astype(int))
-    cv.circle(alpha, hole_center, round(hole[2]/scale*16), 0, -1, cv.LINE_AA, shift=4)
+    hole_center = tuple(np.rint((hole[:2]-(x,y))*16).astype(int))
+    cv.circle(alpha, hole_center, round(hole[2]*16), 0, -1, cv.LINE_AA, shift=4)
     result[:, :, 3] = (alpha.astype(np.uint32)*maximum//255).astype(scan.dtype)
     contours, _ = cv.findContours((alpha >= 128).astype(np.uint8), cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)
     edges = [np.rint((contour+(x,y))*scale).astype(np.int32) for contour in contours]

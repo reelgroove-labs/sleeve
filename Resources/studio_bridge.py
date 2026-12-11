@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local job adapter for Sleeve. JSON lines on stdout; no AI calls."""
-import contextlib,ctypes,threading,datetime,functools,io,json,os,re,shutil,signal,subprocess,sys,traceback,urllib.parse,uuid
+import atexit,contextlib,ctypes,threading,datetime,functools,io,json,os,re,shutil,signal,subprocess,sys,traceback,urllib.parse,uuid
 from pathlib import Path
 TOOLS=Path(__file__).parent/'Tools'
 try:
@@ -386,7 +386,7 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
   if packaging:cmd+=['--packaging',packaging]
  if release_dpi:cmd+=['--release-dpi',str(release_dpi)]
  if target:cmd+=['--target',str(target)]
- if occurrence>1 and not target:cmd+=['--occurrence',str(occurrence)]
+ if not target and (occurrence>1 or (part=='sticker' and route.name=='scan_cd_route.py')):cmd+=['--occurrence',str(occurrence)]
  if label_enlarged_mm:cmd+=['--label-enlarged-mm',str(label_enlarged_mm)]
  if req.get('seamLevel'):cmd+=['--seam-level']
  if req.get('levelVinyl'):cmd+=['--level-vinyl']
@@ -461,21 +461,38 @@ def facts_file(result):
 def warm_up_text_recognition(work):
  """Let macOS prepare its accurate text model in the background (about 1 minute the first time) while stitching and
  cutting run. If that works, the route may use it again."""
+ lock=threading.Lock()
+ stopped=threading.Event()
+ process=None
+ def stop():
+  stopped.set()
+  with lock:
+   if process is not None and process.poll() is None:
+    with contextlib.suppress(ProcessLookupError):os.killpg(process.pid,signal.SIGKILL)
+  if process is not None:
+   with contextlib.suppress(subprocess.TimeoutExpired):process.wait(timeout=2)
  def run():
+  nonlocal process
   try:
-   import numpy as np,cv2,tempfile
+   import numpy as np,cv2
    img=np.full((80,400,3),255,np.uint8);cv2.putText(img,'Sleeve warm up',(10,55),0,1.2,(0,0,0),2)
    p=work/'warmup.png';cv2.imwrite(str(p),img)
    import scan_upright as U
    with U.preparing():                                       # parts that need accurate reading meanwhile wait for this
-    process=subprocess.Popen([str(TOOLS/'sleeve_ocr'),str(p),'--boxes'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-    OCR_CHILDREN.add(process)
+    with lock:
+     if stopped.is_set() or STOPPED.is_set():return
+     process=subprocess.Popen([str(TOOLS/'sleeve_ocr'),str(p),'--boxes'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+     OCR_CHILDREN.add(process)
     try:
      if process.wait(timeout=U.PREPARE_WAIT)==0:
       with contextlib.suppress(OSError):os.remove(U.SLOW_FLAG)
-    except subprocess.TimeoutExpired:process.kill();U.mark_accurate_slow()
+    except subprocess.TimeoutExpired:
+     stop()
+     U.mark_accurate_slow()
     finally:OCR_CHILDREN.discard(process)
   except Exception:pass
+  finally:atexit.unregister(stop)
+ atexit.register(stop)
  threading.Thread(target=run,daemon=True).start()
 
 
@@ -855,10 +872,15 @@ def scan(req,rows,work):
   if len(single)==1:
    req['windowDetail']=single[0]['files'][0];layout=[g for g in layout if g is not single[0]]
    emit('log',message=f"front: {single[0]['files'][0]} is a detail scan of the window; used for the window")
- # Fact: every part exists once (two slots 'Side A' or twice 'CD' is not possible; inserts are)
+ # A release can carry several distinct stickers. Each CD sticker has its
+ # own single scan and gets the same occurrence numbering as inserts.
+ repeatable={'insert','unknown'}
+ stickers=[g['files'] for g in layout if g['part']=='sticker']
+ if len(stickers)>1 and all(len(files)==1 for files in stickers) and len({files[0] for files in stickers})==len(stickers) and is_cd(req):
+  repeatable.add('sticker')
  seen={}
  for g in layout:
-  if g['part'] and g['part'] not in ('insert','unknown') and g['part'] in seen:
+  if g['part'] and g['part'] not in repeatable and g['part'] in seen:
    hint=' Inside is one opened gatefold sleeve; for loose sheets or booklet pages use Insert slots (as many as you need).' if g['part']=='inside' else ''
    raise ValueError(f"Two slots are both '{g['part']}' ({', '.join(Path(f).name for f in seen[g['part']])} and {', '.join(Path(f).name for f in g['files'])}). Check the slots in Arrange Scans."+hint)
   seen.setdefault(g['part'],g['files'])

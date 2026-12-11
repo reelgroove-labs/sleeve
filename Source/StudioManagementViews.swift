@@ -38,7 +38,7 @@ struct StudioQueueView: View {
             }
             Text("On an error or interruption the queue pauses. Quitting the app stops the active task; remaining tasks are kept. ‘Remove from List’ doesn't delete any images.").font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("Queue Another Release"){model.showQueue=false;model.newEdition()}.disabled(model.busy)
+                Button("Queue Another Release"){if model.newEdition(){model.showQueue=false}}.disabled(model.busy)
                 Spacer()
                 if model.busy {
                     Button(model.queueRunning ? "Pause After This Task" : "Queue paused"){model.pauseQueue()}.disabled(!model.queueRunning)

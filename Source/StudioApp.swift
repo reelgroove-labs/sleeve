@@ -14,7 +14,7 @@ import Sparkle
             // Fact (owner): dark mode is unreadable; Sleeve is designed for light.
             StudioView(model:model).frame(minWidth:1100,minHeight:720).preferredColorScheme(.light)
                 .handlesExternalEvents(preferring:["*"],allowing:["*"])   // open a project in this window, no second window
-                .onAppear { NSApp.appearance=NSAppearance(named:.aqua); delegate.onQuit = {model.prepareForQuit()}; if CommandLine.arguments.contains("--demo") && model.inputs.isEmpty {model.loadDemo()}
+                .onAppear { NSApp.appearance=NSAppearance(named:.aqua); delegate.canQuit = {model.saveExistingProject()}; delegate.onQuit = {model.prepareForQuit()}; if CommandLine.arguments.contains("--demo") && model.inputs.isEmpty {model.loadDemo()}
                     // test: --scans <folder> loads those scans at once (like dragging them in)
                     if let i=CommandLine.arguments.firstIndex(of:"--scans"),i+1<CommandLine.arguments.count,model.inputs.isEmpty {model.addURLs(CommandLine.arguments[i+1].split(separator:"|").map{URL(fileURLWithPath:String($0))})}
                     // test: --discogs <link> --dump <file>: load and confirm the release, then write the arrangement every 5 s
@@ -425,7 +425,11 @@ struct Checkerboard: View {
 }
 
 @MainActor final class StudioAppDelegate: NSObject, NSApplicationDelegate {
+    var canQuit: (() -> Bool)?
     var onQuit: (() -> Void)?
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        (canQuit?() ?? true) ? .terminateNow : .terminateCancel
+    }
     func applicationWillTerminate(_ notification: Notification) {onQuit?()}
 }
 

@@ -37,7 +37,45 @@ DURATION=re.compile(r'\s*\d{1,2}[.:,]{1,2}\d{2}\s*$')   # "New Day 3.37" -> "New
 # ISRC of the recording (promos): "ISRC: NL-XA9-15-00002". Discogs cannot search for it, but often lists it with the
 # release; then it confirms a candidate.
 ISRC=re.compile(r'IS[RA]C\W*([A-Z]{2})\W?([A-Z0-9]{3})\W?(\d{2})\W?(\d{5})')
-CREDITS=re.compile(r'^\s*(?:[@©℗]|\([cp]\))|\bis[ra]c\b|\bupc\b|\bean\b|^ed\.?:|licen[cs]|\bpub\w{2,8}ing\b|\b(?:b\.?v|n\.?v|ltd|gmbh)\b\W*$|promotional use|not for sale|\b(?:written|produced|mixed|published|engineered|recorded|mastered|arranged|programming|vocals|lyrics|music) by\b',re.I)
+CREDITS=re.compile(r'^\s*(?:[@©℗]|\([cp]\))|\bis[ra]c\b|\bupc\b|\bean\b|^ed\.?:|licen[cs]|\bpub\w{2,8}ing\b|\b(?:b\.?v|n\.?v|ltd|gmbh)\b\W*$|promotional use|not for sale|\b(?:written|produced|mixed|published|engineered|recorded|mastered|arranged|programming|vocals|lyrics|music|distributed|marketed|manufactured|printed) by\b',re.I)
+
+
+def printed_barcode(rows):
+ """Decode a checksum-valid barcode from a bounded preview, independently of OCR."""
+ import cv2
+ import numpy as np
+ from PIL import Image,ImageOps
+
+ if not hasattr(cv2,'barcode_BarcodeDetector'):return ''
+ detector=cv2.barcode_BarcodeDetector()
+ detector.setDownsamplingThreshold(3000)
+ sampled=sample_rows(rows)
+ for tiles in (False,True):
+  for row in sampled:
+   try:
+    with Image.open(row['path']) as source:
+     source.draft('RGB',(3000,3000))
+     scan=ImageOps.exif_transpose(source)
+     width,height=scan.size
+     if tiles:
+      # On long cards the full preview can reduce the bars to single pixels.
+      axis=max(width,height)
+      if axis<=3000:continue
+      starts=(0,axis//3,2*axis//3)
+      spans=[(start,min(axis,start+axis//2)) for start in starts]
+      boxes=[(0,a,width,b) if height>=width else (a,0,b,height) for a,b in spans]
+     else:
+      boxes=[(0,0,width,height)]
+     for box in boxes:
+      tile=scan.crop(box)
+      tile.thumbnail((3400,3400) if tiles else (3000,3000))
+      preview=np.asarray(tile.convert('L'))
+      for image in (preview,cv2.rotate(preview,cv2.ROTATE_90_CLOCKWISE)):
+       _,values,_,_=detector.detectAndDecodeWithType(image)
+       codes={code for value in values if (code:=valid_barcode(value))}
+       if len(codes)==1:return codes.pop()
+   except (OSError,ValueError,cv2.error,Image.DecompressionBombError):continue
+ return ''
 
 def extract_hints(documents):
  lines={};barcodes=[];seen_in={};isrcs=[];phrases=[];timed=[];turned=[]
@@ -133,6 +171,8 @@ def extract_hints(documents):
  # Text around a round label is read in every direction, so small print counts from all of them.
  for row in ordered+[row for row in turned if context.search(row['text'])]:
   text=row['text']
+  if re.match(r'^\s*(?:[A-Z]|tel(?:ephone|efax)?|fax|phone)\s*[:.]\s*',text,re.I):
+   continue
   for expression in [r'\b[A-Z]{2,6}[ .-]?\d{3,9}(?:[-./]\d{1,3})?\b',r'\b\d{2,4}[ .-]\d{3,5}[ .-]\d{1,2}\b']:
    for candidate in re.findall(expression,text):
     if not valid_barcode(candidate) and not re.match(r'LC\W?\d{4,5}$',candidate):found.append((context.search(text) is None,float(row.get('height',0)),candidate))
@@ -231,13 +271,19 @@ def search(hints,format_filter='',get=api_get):
     rid=row.get('id')
     if isinstance(rid,int) and rid>0:results[rid]=row
   except RuntimeError as error:problems.append(str(error))
+ barcode_body=terms['barcode'][:-1] if len(terms['barcode'])>=12 else ''
  if terms['barcode']:run(dict(common,barcode=terms['barcode']))
+ if not results and barcode_body:
+  run(dict(common,catno=barcode_body))
+  results={rid:row for rid,row in results.items() if normalized(row.get('catno',''))==barcode_body}
  if not results:
   for query in queries[:3]:run(query)
  def evidence(row):
   reasons=[];score=0
   if terms['barcode'] and any(barcode_key(code)==barcode_key(terms['barcode']) for code in row.get('barcode',[])):
    score+=100;reasons.append('Barcode matches')
+  elif barcode_body and normalized(row.get('catno',''))==barcode_body:
+   score+=80;reasons.append('Catalog number matches barcode digits')
   if terms['catno'] and normalized(terms['catno'])==normalized(row.get('catno','')):score+=60;reasons.append('Catalog number matches')
   title=normalized(row.get('title',''))
   if terms['artist'] and normalized(terms['artist']) in title:score+=15;reasons.append('Artist matches')
@@ -263,18 +309,36 @@ def search(hints,format_filter='',get=api_get):
  return candidates,message
 
 def advice(req,rows,runner=None,get=api_get):
- hints=recognize(rows,runner) if req.get('recognize',True) else {k:req.get(k,'') for k in ('artist','title','barcode','catno')}
- if get is api_get and not os.environ.get('SLEEVE_DISCOGS_TOKEN','').strip():
+ read_scans=req.get('recognize',True)
+ needs_token=get is api_get and not os.environ.get('SLEEVE_DISCOGS_TOKEN','').strip()
+ format_filter=req.get('format','')
+ barcode=printed_barcode(rows) if read_scans else ''
+ candidates=[]
+ code_reasons=('Barcode matches','Catalog number matches barcode digits')
+ if barcode:
+  hints=extract_hints([{'barcodes':[barcode]}])
+  if not needs_token:
+   matches,message=search(hints,format_filter,get)
+   exact=[candidate for candidate in matches if any(reason in candidate['reasons'] for reason in code_reasons)]
+   # A barcode can be reused for another title. Let the scan text distinguish those releases.
+   if len({normalized(candidate['title']) for candidate in exact})==1:
+    candidates=exact
+ if not candidates and not (needs_token and barcode):
+  hints=recognize(rows,runner) if read_scans else {k:req.get(k,'') for k in ('artist','title','barcode','catno')}
+  if barcode:hints['barcode']=barcode
+ if needs_token:
   return {'hints':hints,'candidates':[],'message':'Add a Discogs token in Sleeve Settings to search.',
           'needsDiscogsToken':True}
- candidates,message=search(hints,req.get('format',''),get)
- if req.get('recognize',True) and any(reason in c['reasons'] for c in candidates for reason in ('Barcode matches','Catalog number matches','ISRC matches')):
+ if not candidates:
+  candidates,message=search(hints,format_filter,get)
+ reasons=code_reasons+('Catalog number matches','ISRC matches')
+ if read_scans and any(reason in c['reasons'] for c in candidates for reason in reasons):
   hints['artist']='';hints['title']=''     # certain hit: show no misread text
- barcode_hits=[c for c in candidates if 'Barcode matches' in c['reasons'] and c['catno']]
- if req.get('recognize',True) and barcode_hits and len({normalized(c['catno']) for c in barcode_hits})==1:
+ barcode_hits=[c for c in candidates if c['catno'] and any(reason in c['reasons'] for reason in code_reasons)]
+ if read_scans and barcode_hits and len({normalized(c['catno']) for c in barcode_hits})==1:
   hints['catno']=barcode_hits[0]['catno']  # catalogue number of the release itself, not a misread title
- sure=[c for c in candidates if any(reason in c['reasons'] for reason in ('Barcode matches','Catalog number matches','ISRC matches'))]
- if len({c['title'] for c in sure or candidates})==1 and candidates:
-  artist,separator,title=(sure or candidates)[0]['title'].partition(' - ')
+ sure=[c for c in candidates if any(reason in c['reasons'] for reason in reasons)]
+ if read_scans and sure and len({c['title'] for c in sure})==1:
+  artist,separator,title=sure[0]['title'].partition(' - ')
   if separator:hints['artist']=artist;hints['title']=title
  return {'hints':hints,'candidates':candidates,'message':message}

@@ -56,6 +56,8 @@ class Scan:
     cover_mm: tuple = None        # (long, short) mm covered by the Discogs sleeve photo on this scan
     on_glass: bool = False        # w, h is the card on the glass plate, not the whole scan
     opened: str = None     # a complete leaf identified from the fold and the available glass
+    whole_cover_match: bool = False  # layout across the registered photo, including its blank areas
+    booklet_mm: tuple = None   # a square measured from a filled paper outline
 
     @property
     def long(self):
@@ -155,6 +157,7 @@ def release_packaging(url):
 def classify(scans, release):
     """[part, [paths], reason] per slot, in scan order."""
     part, why = {}, {}
+    inside = []
 
     def put(s, p, r):
         part[s.path], why[s.path] = p, r
@@ -163,6 +166,11 @@ def classify(scans, release):
     for n, s in enumerate(discs, 1):
         put(s, 'cd' if len(discs) == 1 else f'cd{n}', f'a {s.disc:.0f} mm disc lies on this scan')
     free = lambda: [s for s in scans if s.path not in part]
+
+    # A measured overlay is stronger evidence than the cover underneath.
+    for s in free():
+        if s.opened == 'sticker':
+            put(s, 'sticker', 'a closed round sticker over the cover, absent from the artwork')
 
     packaging = release.get('packaging')
     if packaging in ('digipak', 'digisleeve'):
@@ -186,10 +194,26 @@ def classify(scans, release):
             extras = [s for s in free() if s.on_glass and 70 <= s.short <= 100 and 100 <= s.long <= 150]
             if len(extras) == 1:
                 put(extras[0], 'extra', 'a separate piece of print, smaller than both leaves of the open card')
+            reverse = [s for s in free() if s.on_glass and s.cover < COVER_MIN
+                       and 180 <= s.long <= 290 and 110 <= s.short <= 133]
+            if len(reverse) == 2:
+                from scan_cd_sheet import reverse_spread
+                paths = [s.path for s in reverse]
+                if reverse_spread(paths):
+                    inside = paths
+                    for s in reverse:
+                        put(s, 'inside', 'two scans of the reverse of the folded card share print and show opposite ends')
 
     # 2. front
     cover = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
                  and cover_fits(s)), key=lambda s: s.cover, default=None)
+    if not front and not cover and any(s.shape == 'back_card' and has_barcode(s, release) for s in free()):
+        # A cropped reference can repeat on an inside page. The entire registered picture,
+        # including its blank areas, must agree on exactly one square card in this jewel set.
+        verified = [s for s in free() if s.shape == 'square' and s.whole_cover_match]
+        if len(verified) == 1:
+            front = verified[0]
+            put(front, 'front', 'the complete printed layout matches the release cover photo')
     if not front and cover:
         front = cover
         put(front, 'front', f'matches the Discogs cover photo ({front.cover} points)')
@@ -210,7 +234,7 @@ def classify(scans, release):
         inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1]
                   and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
         if not inside and len(outside) == 1:
-            inside = [s for s in free() if s.short > GLASS_MIN and has_maxi_insert_outline(s.path)]
+            inside = [s for s in free() if can_show_open_insert(s) and has_maxi_insert_outline(s.path)]
         if len(outside) == len(inside) == 1:
             front = outside[0]
             put(front, 'front', 'the larger card matches the selected maxi-single cover with flap')
@@ -228,6 +252,13 @@ def classify(scans, release):
     # 3. insert: other side of the front card
     if front and not any(p in ('insert', 'back') for p in part.values()):
         other = [s for s in free() if s.shape == front.shape and s.shape in ('square', 'back_card') and same_card(s, front)]
+        if (not other and front.shape == 'square'
+                and any(s.shape == 'back_card' and has_barcode(s, release) for s in free())):
+            # Glass around the booklet can make its scan wider than the front.
+            measured = [s for s in free() if s.shape == 'square' and s.booklet_mm
+                        and same_card(Scan('', *s.booklet_mm), front)]
+            if len(measured) == 1:
+                other = measured
         if len(other) > 1:                            # more cards of that size: only the other side without the sleeve photo on it
             other = [s for s in other if s.cover < COVER_MIN] or other
         if release.get('packaging') == 'cardsleeve' and len(other) > 1:
@@ -236,7 +267,9 @@ def classify(scans, release):
                 other = []
         if other:
             reverse_part = 'back' if release.get('packaging') == 'cardsleeve' else 'insert'
-            put(other[0], reverse_part, f'same size as the front ({other[0].long:.0f} x {other[0].short:.0f} mm): the other side of the front card')
+            mate = other[0]
+            size = sorted(mate.booklet_mm, reverse=True) if mate.booklet_mm and not same_card(mate, front) else (mate.long, mate.short)
+            put(mate, reverse_part, f'same size as the front ({size[0]:.0f} x {size[1]:.0f} mm): the other side of the front card')
     # 3b. maxi single: one card; outside the front with flap, inside the credits with a narrow strip (owner, 29 Nov)
     if front and not any(p == 'insert' for p in part.values()) and \
             MAXI_FRONT[0][0] <= front.long <= MAXI_FRONT[0][1] and MAXI_FRONT[1][0] <= front.short <= MAXI_FRONT[1][1]:
@@ -246,7 +279,7 @@ def classify(scans, release):
         elif not inside:
             # When the generic edge finder misses the card, its size is still
             # that of the glass. Check the insert outline before assigning it.
-            outlines = [s for s in free() if s.short > GLASS_MIN and has_maxi_insert_outline(s.path)]
+            outlines = [s for s in free() if can_show_open_insert(s) and has_maxi_insert_outline(s.path)]
             if len(outlines) == 1:
                 put(outlines[0], 'insert', 'the fold and notch outline match a maxi-single insert on the scanner glass')
     # 4. back card
@@ -273,14 +306,14 @@ def classify(scans, release):
             put(s, f'booklet_{n:02d}', 'a further page of the booklet')
     # 7. sticker
     for s in free():
-        if s.opened == 'sticker':
-            put(s, 'sticker', 'a closed round sticker over the cover, absent from the artwork')
-        elif s.sticker and s.shape == 'small':
+        if s.sticker and s.shape == 'small':
             put(s, 'sticker', 'a small shape with rounded corners (a sticker)')
     out = []
     for s in scans:
+        if s.path in inside[1:]:
+            continue
         p = part.get(s.path, 'unknown')
-        out.append([p, [s.path], why.get(s.path, NO_FACT)])
+        out.append([p, inside if s.path in inside else [s.path], why.get(s.path, NO_FACT)])
     return out
 
 
@@ -306,6 +339,10 @@ def maxi_cover_on_glass(path, photo):
         if 110 <= min(size) <= 132 and 118 <= max(size) <= 172:
             return True
     return False
+
+
+def can_show_open_insert(scan):
+    return scan.short >= MAXI_INSIDE[1][0] and scan.long >= 180
 
 
 def has_maxi_insert_outline(path):
@@ -350,6 +387,16 @@ def ocr_text(path):
     except (subprocess.TimeoutExpired, OSError):
         return ''
     return '\n'.join(l.split('\t', 2)[-1] for l in r.stdout.splitlines())
+
+
+def cd_barcodes(path):
+    """Run Vision's barcode detector independently of text recognition."""
+    try:
+        result = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), path, '--barcodes'],
+                                capture_output=True, text=True, timeout=15, check=True)
+        return {re.sub(r'\D', '', value) for value in json.loads(result.stdout)['barcodes']}
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+        return set()
 
 
 def card_box_on_glass(a, ppm, angle=None):
@@ -487,6 +534,49 @@ def card_on_glass(a, ppm):
     return r[:2] if r else None
 
 
+def whole_cover_matches(scan, photo, transform):
+    """Compare the complete registered image, including areas with no feature points."""
+    import cv2, numpy as np
+    h, w = photo.shape[:2]
+    corners = np.float32([[0, 0], [w-1, 0], [w-1, h-1], [0, h-1]])
+    source = cv2.transform(corners[None], cv2.invertAffineTransform(transform))[0]
+    if np.any(source < 0) or np.any(source > np.array(scan.shape[1::-1])-1):
+        return False
+    registered = cv2.warpAffine(scan, transform, (w, h))
+    def tones(image):
+        return cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (0, 0), 3).astype(np.float32)
+    reference = tones(photo)
+    if reference.std() < 5:
+        return False
+    return cv2.matchTemplate(tones(registered), reference, cv2.TM_CCOEFF_NORMED)[0, 0] >= .85
+
+
+def square_booklet_size(preview, ppm):
+    """A closed, filled square can give the booklet size independently of its scan margins."""
+    import cv2
+    gray = cv2.cvtColor(preview, cv2.COLOR_BGR2GRAY)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    contours, _ = cv2.findContours(ink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if contours:
+        outline = max(contours, key=cv2.contourArea)
+        width, height = cv2.minAreaRect(outline)[1]
+        if (116*ppm <= min(width, height) and max(width, height) <= 123*ppm
+                and cv2.contourArea(outline) >= .95*width*height):
+            return round(width/ppm, 1), round(height/ppm, 1)
+    return None
+
+
+def tray_print_spans_frame(preview, ppm):
+    """Printed edges must extend over a tray card before trusting the scan frame over an interior island."""
+    import cv2, numpy as np
+    gray = cv2.GaussianBlur(cv2.cvtColor(preview, cv2.COLOR_BGR2GRAY), (0, 0), 1.2)
+    ys, xs = np.nonzero(cv2.Canny(gray, 40, 100))
+    if not len(xs):
+        return False
+    spans = [np.diff(np.quantile(axis, [.005, .995]))[0]/ppm for axis in (xs, ys)]
+    return Scan('', *spans).shape == 'back_card'
+
+
 def measure(path, work, release):
     import scan_dpi, scan_slots as V, scan_discogs as D, cv2
     from PIL import Image
@@ -511,8 +601,18 @@ def measure(path, work, release):
         # The measured disc gets its own slot. Any text on it is read later when setting it upright.
         return Scan(path, round(w, 1), round(h, 1), disc=disc)
     on_glass = open_panel = False
-    if th is not None and dpi and min(w, h) > GLASS_MIN:
-        # the whole glass plate scanned (A4, 216 x 297 mm): the size of the card on it counts, not that of the scan
+    scan_long, scan_short = sorted((w, h), reverse=True)
+    trimmed_spread = scan_long >= 180 and scan_short >= 115
+    trimmed_maxi = (release.get('cover') is not None and MAXI_FRONT[0][0] <= scan_long < 180
+                    and MAXI_FRONT[1][0] <= scan_short <= 150)
+    compact_print = (release.get('packaging') in ('maxi', 'slimjewel', 'jewel', 'unknown', None)
+                     and release.get('cover') is not None and 70 <= scan_short <= 106
+                     and 100 <= scan_long <= 160)
+    trimmed_sleeve = (release.get('packaging') == 'cardsleeve' and scan_short >= SQUARE[0]
+                      and SQUARE[1] < scan_long <= SQUARE[1] + 20 and scan_long <= 1.12 * scan_short)
+    if th is not None and dpi and (scan_short > GLASS_MIN or trimmed_spread or trimmed_maxi
+                                   or trimmed_sleeve or compact_print):
+        # Measure the card even when unused glass around it was removed.
         import scan_cd_sheet
         open_card = None
         if release.get('cover') is not None and scan_cd_sheet.sheet_colour(th) is not None:
@@ -521,11 +621,6 @@ def measure(path, work, release):
         card = open_card['mm'] if open_card else card_on_glass(th, dpi * scale / 25.4)
         if card:
             w, h = card; on_glass = True; open_panel = open_card is not None
-    text = ocr_text(path)
-    codes = codes_in(text) | set(V.barcodes(path))
-    norm = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
-    low = norm(text)
-    tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
     cover, cover_mm = 0, None
     opened = 'insert' if open_panel else None
     if release.get('cover') is not None and not open_panel:
@@ -539,7 +634,7 @@ def measure(path, work, release):
                     ch, cw = release['cover'].shape[:2]
                     cover_mm = (max(cw, ch) / s / ppm, min(cw, ch) / s / ppm)
                     if cover >= 50 and on_glass and 180 <= max(w, h) <= 291 and 112 <= min(w, h) <= 130:
-                        from scan_cd_sheet import cover_corners, open_maxi_part, panel_extent
+                        from scan_cd_sheet import cover_corners, open_maxi_part, open_maxi_reference, panel_extent
                         corners = cover_corners(M, release['cover'])
                         if release.get('packaging') in ('digipak', 'digisleeve'):
                             long, short, before, _ = panel_extent(corners, th.shape, ppm)
@@ -547,14 +642,54 @@ def measure(path, work, release):
                                     and np.all(corners >= 0) and np.all(corners < th.shape[1::-1])):
                                 opened = 'outside'
                         else:
-                            opened = open_maxi_part(corners, th.shape, ppm)
-                    elif cover >= 60 and on_glass and min(w, h) >= 180:
-                        from scan_cd_sheet import cover_corners, round_sticker_on_cover
-                        if round_sticker_on_cover(th, cover_corners(M, release['cover']), release['cover'], ppm):
+                            opened = open_maxi_part(open_maxi_reference(corners, ppm, min(w, h)), th.shape, ppm)
+                    elif (cover >= 50 and not on_glass and 181 < scan_long <= 300 and 115 <= scan_short <= 150
+                          and release.get('packaging') in ('maxi', 'slimjewel', 'jewel', 'unknown', None)):
+                        from scan_cd_sheet import cover_corners, crop_open_maxi, open_maxi_part
+                        leaf = open_maxi_part(cover_corners(M, release['cover']), th.shape, ppm)
+                        if leaf:
+                            try:
+                                measured = crop_open_maxi(path, [release['cover']], dpi, leaf)
+                            except (ValueError, cv2.error, IndexError, np.linalg.LinAlgError):
+                                measured = None
+                            if measured is not None:
+                                h, w = (n * 25.4 / dpi for n in measured.shape[:2])
+                                on_glass, opened = True, leaf
+                    elif cover >= 60:
+                        from scan_cd_sheet import cover_corners, round_sticker_on_cover, sticker_case_format
+                        if sticker_case_format(scan_long, scan_short) and round_sticker_on_cover(
+                                th, cover_corners(M, release['cover']), release['cover'], ppm):
                             opened = 'sticker'
-    sticker = bool(w and max(w, h) < SMALL and V.is_sticker(path, work))
-    return Scan(path, round(w, 1), round(h, 1), disc, codes, cover, tracks, sticker,
-                tuple(round(x, 1) for x in cover_mm) if cover_mm else None, on_glass, opened)
+    scan = Scan(path, round(w, 1), round(h, 1), disc=disc, cover=cover,
+                cover_mm=tuple(round(x, 1) for x in cover_mm) if cover_mm else None,
+                on_glass=on_glass, opened=opened)
+    if dpi and th is not None and not opened and scan.shape == 'square':
+        ppm = dpi * scale / 25.4
+        if cover < COVER_MIN:
+            scan.booklet_mm = square_booklet_size(th, ppm)
+        elif (not cover_fits(scan) and scan.short*.70 <= min(cover_mm)
+              and scan.long*.70 <= max(cover_mm)):
+            scan.whole_cover_match = whole_cover_matches(th, release['cover'], M)
+    # Prefer measurements that resolve the slot without text recognition.
+    wide_card = on_glass and max(w, h) >= 180 and 110 <= min(w, h) <= 133
+    front_photo = cover >= COVER_MIN and cover_fits(scan)
+    if opened is None and not wide_card and not front_photo:
+        scan.codes = cd_barcodes(path)
+    if opened is None and not wide_card and not front_photo and not has_barcode(scan, release):
+        text = ocr_text(path)
+        scan.codes.update(codes_in(text))
+        norm = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
+        low = norm(text)
+        scan.tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
+    if (opened is None and scan.on_glass and scan.shape == 'small' and has_barcode(scan, release)
+            and Scan('', scan_long, scan_short).shape == 'back_card'
+            and tray_print_spans_frame(th, dpi * scale / 25.4)):
+        # An interior photo or barcode can be the only region separated from the lid model.
+        # The print extends across the card-sized frame, so it cannot fit inside that island.
+        scan.w, scan.h = round(scan_long, 1), round(scan_short, 1)
+        scan.on_glass = False
+    scan.sticker = bool(scan.shape == 'small' and V.is_sticker(path, work))
+    return scan
 
 
 def main():

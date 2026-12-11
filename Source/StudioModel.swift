@@ -192,6 +192,7 @@ final class PipeReader: @unchecked Sendable {
     @Published var demo = false
     @Published var editionTitle = ""
     @Published var projectURL: URL?
+    var unsavedProjectError: String?
     @Published var projectSaveText = "Not saved yet"
     @Published var projectID = UUID()
     @Published var runs: [StudioRun] = []
@@ -274,16 +275,18 @@ final class PipeReader: @unchecked Sendable {
         mode=newMode;showResults=false;selectedID=inputs.first(where:{$0.url==preferredURL})?.id ?? inputs.first?.id;errorMessage=nil;zoom=1
         if newMode == .colour {chooseColourKind(inputs.isEmpty || inputs.contains(where:{$0.part.hasPrefix("side")}) ? "vinyl" : "photo")}
     }
-    func newEdition() {
-        guard !busy else{return}
+    @discardableResult
+    func newEdition() -> Bool {
+        guard !busy,saveExistingProject() else{return false}
         cancelReleaseAdvice(clear:true);cancelReleaseLoading();cancelSuggestion()
-        saveExistingProject();reviewBeforeColour=nil;restoringProject=true;defer{restoringProject=false}
+        reviewBeforeColour=nil;restoringProject=true;defer{restoringProject=false}
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
         strength=1;colourLightness=0;colourVividness=1   // the colour sliders belong to one record
         outputFolder=Self.chosenOutputFolder   // not the folder of the previous release
         mode = .scans   // a new release always starts at Process Scans (it stayed in Adjust Color)
+        return true
     }
     func pickImages() {
         guard !busy else{return}
@@ -394,7 +397,8 @@ final class PipeReader: @unchecked Sendable {
     }
     func loadDemo() {
         guard !busy,let resources=Bundle.main.resourceURL else{return}
-        newEdition();mode = .colour
+        guard newEdition() else{return}
+        mode = .colour
         // The colour copy goes next to the image: so never work inside the app itself (that makes Sleeve's signature invalid).
         let folder=(libraryURL?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("Samples")
         let image=folder.appendingPathComponent("Sample_sidea.png"),photo=folder.appendingPathComponent("Orange-reference.png")

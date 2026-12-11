@@ -12,6 +12,74 @@ import CryptoKit
             try await Task.sleep(nanoseconds:50_000_000)
         }
     }
+    @MainActor static func checkProjectSaveFailure(_ root: URL, source: URL, otherProject: URL) async throws {
+        let files = FileManager.default
+        let model = StudioModel(libraryDirectory: root.appendingPathComponent("SaveFailureLibrary"))
+        model.inputs = [MediaItem(url: source, part: "front", group: "saved-slot")]
+        model.selectedID = model.inputs[0].id
+        model.slotNotes = ["saved-slot": "Measured front"]
+        model.editionTitle = "Before editing"
+        let project = root.appendingPathComponent("Locked.sleeveproject")
+        model.saveProjectAs(to: project)
+        precondition(model.projectURL == project)
+        model.editionTitle = "Unsaved changes"
+        let run = StudioRun(label: "Earlier result", success: true, workspace: model.captureWorkspace())
+        model.runs = [run]
+        model.queue = [StudioQueueItem(project: try ProjectFiles.read(otherProject), projectURL: otherProject)]
+        let projectID = model.projectID
+        let original = try Data(contentsOf: project.appendingPathComponent("Project.json"))
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: project.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: project.path) }
+
+        let switchAttempts: [() -> Void] = [
+            { model.newEdition() }, { model.openProject(otherProject) }, { model.startQueue() },
+            { model.viewQueuedItem(model.queue[0].id) }, { model.showRun(run.id) }, { model.loadDemo() }
+        ]
+        for attempt in switchAttempts {
+            attempt()
+            precondition(model.errorMessage?.contains("couldn't be saved") == true)
+            precondition(model.projectURL == project && model.projectID == projectID)
+            precondition(model.editionTitle == "Unsaved changes" && model.inputs.first?.url == source)
+            precondition(model.slotNotes["saved-slot"] == "Measured front" && model.runs.first?.id == run.id)
+            precondition(!model.queueRunning && model.queue[0].state == .waiting && !model.busy)
+        }
+        model.errorMessage = nil
+        model.editionTitle = "Editing after the alert"
+        try await Task.sleep(nanoseconds:1_100_000_000)
+        precondition(model.errorMessage == nil && model.projectSaveWork == nil,
+                     "Closing the alert or editing retried a failed autosave")
+        model.editionTitle = "Unsaved changes"
+        let afterFailure = try Data(contentsOf: project.appendingPathComponent("Project.json"))
+        precondition(afterFailure == original, "A failed save damaged the existing project")
+
+        let invalidTarget = root.appendingPathComponent("FileInsteadOfFolder.sleeveproject")
+        try Data().write(to: invalidTarget)
+        model.saveProjectAs(to: invalidTarget)
+        precondition(model.errorMessage?.contains("couldn't be saved") == true)
+        precondition(model.projectURL == project && !model.recentProjects.contains(invalidTarget))
+
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: project.path)
+        precondition(model.saveExistingProject() && model.errorMessage == nil)
+        let saved = try ProjectFiles.read(project)
+        precondition(saved.id == projectID && saved.title == "Unsaved changes")
+        precondition(saved.workspace.inputs.first?.url == source && saved.runs.first?.id == run.id)
+        model.newEdition()
+        precondition(model.projectURL == nil && model.inputs.isEmpty)
+
+        model.inputs = [MediaItem(url: source, part: "front")]
+        model.editionTitle = "First save retry"
+        model.saveProjectAs(to: invalidTarget)
+        precondition(model.projectURL == nil && model.errorMessage != nil)
+        model.errorMessage = nil
+        precondition(!model.newEdition() && model.errorMessage != nil)
+        precondition(model.inputs.first?.url == source && model.editionTitle == "First save retry")
+        let retry = root.appendingPathComponent("Recovered.sleeveproject")
+        model.saveProjectAs(to: retry)
+        let recovered = try ProjectFiles.read(retry)
+        precondition(recovered.title == "First save retry" && model.errorMessage == nil)
+        precondition(model.newEdition() && model.inputs.isEmpty)
+    }
+
     @MainActor static func main() async throws {
         let root=URL(fileURLWithPath:CommandLine.arguments[1]);try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
         let library=root.appendingPathComponent("Library");let out=root.appendingPathComponent("Results");try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
@@ -94,8 +162,9 @@ import CryptoKit
         r.suggestStatus="3 slots made";r.clearArrangement();precondition(r.suggestStatus.isEmpty)
         precondition(r.inferredPart("2022_demo_sidea_label.png")=="labela" && r.inferredPart("2022_demo_sidea.png")=="sidea")
         r.loadDemo();precondition(r.inputs.count==1 && !r.inputs[0].url.path.hasPrefix(Bundle.main.bundlePath) && !r.inputs[0].url.path.contains("/Resources/"),"The example is inside the app: the copy makes the signature invalid")
+        try await checkProjectSaveFailure(root, source:sample, otherProject:moved)
         let sourceAfter=try Data(contentsOf:sample);precondition(SHA256.hash(data:sourceAfter)==sourceHash,"Source file changed")
-        let report:[String:Bool]=["project_reference_survives_cache_removal_and_project_move":true,"selection_settings_results_history_and_reviews_roundtrip":true,"queue_immutable_persistent_and_sequential":true,"queue_reorder_and_distinct_output_folders":true,"queue_pauses_on_worker_failure":true,"cancel_and_restart_recovery":true,"no_automatic_visual_approval":true,"modified_file_invalidates_approval":true,"review_recheck_and_export":true,"corrupt_project_and_queue_do_not_erase_data":true,"source_unchanged":true]
+        let report:[String:Bool]=["project_reference_survives_cache_removal_and_project_move":true,"selection_settings_results_history_and_reviews_roundtrip":true,"queue_immutable_persistent_and_sequential":true,"queue_reorder_and_distinct_output_folders":true,"queue_pauses_on_worker_failure":true,"cancel_and_restart_recovery":true,"no_automatic_visual_approval":true,"modified_file_invalidates_approval":true,"review_recheck_and_export":true,"corrupt_project_and_queue_do_not_erase_data":true,"failed_save_keeps_workspace_and_retry_persists":true,"source_unchanged":true]
         try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("RESULT.json"));print(String(data:try JSONSerialization.data(withJSONObject:report,options:.prettyPrinted),encoding:.utf8)!)
     }
 }

@@ -34,19 +34,22 @@ if CommandLine.arguments.contains("--faces") {
   if let d = try? JSONSerialization.data(withJSONObject: faces), let t = String(data: d, encoding: .utf8) { print(t) }
   exit(0)
 }
-if CommandLine.arguments.contains("--identify") {
+let barcodeOnly = CommandLine.arguments.contains("--barcodes")
+if barcodeOnly || CommandLine.arguments.contains("--identify") {
   let url = URL(fileURLWithPath: CommandLine.arguments[1])
   guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache:false] as CFDictionary),
     let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2200] as CFDictionary) else {exit(1)}
   var lines:[[String:Any]] = []
-  for (degree,orientation):(Int,CGImagePropertyOrientation) in [(0,.up),(90,.right),(180,.down),(270,.left)] {
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .fast
-    request.usesLanguageCorrection = false
-    try? VNImageRequestHandler(cgImage:image,orientation:orientation,options:[:]).perform([request])
-    for observation in request.results ?? [] {
-      if let candidate=observation.topCandidates(1).first {
-        lines.append(["text":candidate.string,"confidence":candidate.confidence,"height":observation.boundingBox.height,"rotation":degree])
+  if !barcodeOnly {
+    for (degree,orientation):(Int,CGImagePropertyOrientation) in [(0,.up),(90,.right),(180,.down),(270,.left)] {
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .fast
+      request.usesLanguageCorrection = false
+      try? VNImageRequestHandler(cgImage:image,orientation:orientation,options:[:]).perform([request])
+      for observation in request.results ?? [] {
+        if let candidate=observation.topCandidates(1).first {
+          lines.append(["text":candidate.string,"confidence":candidate.confidence,"height":observation.boundingBox.height,"rotation":degree])
+        }
       }
     }
   }

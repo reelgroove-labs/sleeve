@@ -1988,6 +1988,10 @@ def main():
                 circle = circle and (circle[0] / F - x0f, circle[1] / F - y0f, circle[2] / F)
                 hcx, hcy, hr = circle or (n / 2, n / 2, hole_mm / 2 * px_mm)
                 hr -= (.1 + (WALL_KEEP_MM if circle else 0)) * px_mm
+                if circle:
+                    # The native-resolution fit supersedes the earlier fallback.
+                    result['why'] = [note for note in result.get('why', [])
+                                     if note != 'centre hole: edge not clearly measured; cut at the standard size']
                 result['hole_on_wall'] = bool(circle)
                 result['stack_ring'] = 'kept'
             outline = np.float32([[hcx + hr * math.cos(t), hcy + hr * math.sin(t)] for t in np.linspace(0, 2 * math.pi, 180, endpoint=False)])

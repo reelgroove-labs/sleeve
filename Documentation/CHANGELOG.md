@@ -1,3 +1,9 @@
+# 0.5.90 — Project recovery and CD artwork
+
+- Keep the project open when saving fails and pause automatic retries until a save succeeds.
+- Identify jewelcase artwork and stickers more reliably, and preserve spine text when a scan edge is unclear.
+- Confirm the final maxi insert cut against the original scan and refine CD spindle holes and sleeve notches.
+
 # 0.5.89 — Maxi sleeve notches and CD edges
 
 - Measure paired maxi sleeve notches on the raw scan and preserve the printed paper around them.

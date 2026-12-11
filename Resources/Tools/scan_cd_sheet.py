@@ -101,54 +101,294 @@ def open_maxi_reference(corners, ppm, paper_height):
     return corners
 
 
-def round_sticker_on_cover(small, corners, photo, ppm):
-    """Confirm a small closed circle on a case scan, absent from the reference artwork."""
+def reverse_spread(paths):
+    """Confirm two complementary scans of the back of an unfolded card."""
+    import tempfile
+    from scan_cd import card_box_on_glass
+    import scan_slots as slots
+
+    with tempfile.TemporaryDirectory() as work:
+        images = [slots.small(path, work) for path in paths]
+    if any(image is None for image in images):
+        return False
+    first, second = [slots.features(image) for image in images]
+    count, shift, angle = slots.link(second, first)
+    transform = slots.LINKS.pop((id(second), id(first)), None)
+    if transform is None or count < 80 or not 20 <= shift <= 100 or angle > 5:
+        return False
+    boxes = [card_box_on_glass(image, slots.PXMM) for image in images]
+    if any(box is None or not 110 <= box[1] <= 133 for box in boxes):
+        return False
+    axis = int(images[0].shape[0] > images[0].shape[1])
+    limits = []
+    for image, box in zip(images, boxes):
+        length = image.shape[1 - axis]
+        start, end = box[2][axis], box[2][axis + 2]
+        clearance = np.array([start, length - 1 - end]) / slots.PXMM
+        if not (clearance.min() <= 3 < clearance.max()):
+            return False
+        limits.append(int(clearance.argmin()))
+    if limits[0] == limits[1]:
+        return False
+    left, top, right, bottom = boxes[1][2]
+    projected = cv2.transform(np.float32([[[left, top], [right, top], [right, bottom], [left, bottom]]]),
+                              transform)[0, :, axis]
+    begin = min(boxes[0][2][axis], projected.min())
+    end = max(boxes[0][2][axis + 2], projected.max())
+    return 258 <= (end - begin) / slots.PXMM <= 313
+
+
+def crop_reverse_spread(path, dpi):
+    """Measure the four edges of the merged paper, keeping its end recesses."""
+    from jewelcase_uitsnijden import paper_geometry
+    from scan_cd import card_box_on_glass
+
+    scan = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if scan is None or scan.ndim != 3 or scan.shape[2] != 4 or scan.dtype != np.uint8 or not dpi:
+        raise ValueError('The merged paper could not be opened')
+    ppm = dpi / 25.4
+    paper = scan[:, :, :3].copy()
+    paper[scan[:, :, 3] < 240] = 246
+    scale = min(1., 1700 / max(paper.shape[:2]))
+    preview = cv2.resize(paper, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    model = card_box_on_glass(preview, ppm * scale)
+    if model is None:
+        raise ValueError('The outline of the merged paper could not be measured')
+    length, short, (x0, y0, x1, y1), _, angle = model
+    if not (258 <= length <= 313 and 112 <= short <= 132):
+        raise ValueError('The measured outline is outside the size of an unfolded CD card')
+    dimensions = (short, length) if y1 - y0 > x1 - x0 else (length, short)
+    corners = cv2.boxPoints((((x0 + x1) / 2, (y0 + y1) / 2), tuple(v * ppm * scale for v in dimensions), angle))
+    corners = np.roll(corners, -int(np.argmin(corners.sum(axis=1))), axis=0)
+    if corners[1, 0] < corners[-1, 0]:
+        corners = corners[[0, 3, 2, 1]]
+    coarse = corners / scale
+    try:
+        matrix, (width, height), _ = paper_geometry(paper, dpi, .5, coarse=coarse)
+    except ValueError:
+        matrix, (width, height), _ = paper_geometry(paper, dpi, .5, coarse=coarse, edge_fit=quiet_paper_edge)
+    size_mm = sorted((width / ppm, height / ppm))
+    if abs(size_mm[0] - short) > 3 or abs(size_mm[1] - length) > 3:
+        raise ValueError('The four fine edge measurements disagree with the paper outline')
+    crop = cv2.warpPerspective(scan, matrix, (width, height), flags=cv2.INTER_CUBIC)
+
+    # The long sides can have recesses near the ends. Measure them on a
+    # preview of the same warp to avoid buffering the full image again.
+    edge_scale = min(1., 10 / ppm)
+    edge_ppm = ppm * edge_scale
+    pad = round(4 * edge_ppm)
+    edge_width, edge_height = round(width * edge_scale), round(height * edge_scale)
+    edge_matrix = np.array([[edge_scale, 0, pad], [0, edge_scale, pad], [0, 0, 1]]) @ matrix
+    view = cv2.warpPerspective(paper, edge_matrix, (edge_width + 2 * pad, edge_height + 2 * pad))
+    portrait = height > width
+    if portrait:
+        view = cv2.transpose(view)
+    alpha = crop[:, :, 3].T if portrait else crop[:, :, 3]
+    for band, matte in ((view, alpha), (view[::-1], alpha[::-1])):
+        limit = round(42 * edge_ppm)
+        edge = band[:2 * pad, pad:-pad]
+        for side in (slice(0, limit), slice(-limit, None)):
+            patch = cv2.cvtColor(np.ascontiguousarray(edge[:, side]), cv2.COLOR_BGR2LAB).astype(np.float32)
+            lid = np.median(patch[:pad // 2], axis=0)
+            contrast = np.linalg.norm(patch - lid, axis=2)
+            off = contrast >= 13
+            found = off[:-2] & off[1:-1] & off[2:]
+            depth = np.where(found.any(axis=0), found.argmax(axis=0) - pad, 0).astype(np.float32)
+            depth = cv2.medianBlur(depth.reshape(1, -1), 5).ravel()
+            depth[depth < .60 * edge_ppm] = 0
+            native_size = round(limit / edge_scale)
+            native = np.interp(np.arange(native_size) * edge_scale, np.arange(limit), depth) / edge_scale
+            corner = matte[:, :native_size] if side.start == 0 else matte[:, -native_size:]
+            for col in np.flatnonzero(native >= 1):
+                corner[:round(native[col]), col] = 0
+    return crop
+
+
+def sticker_case_format(long_mm, short_mm):
+    """A full glass scan or a scan trimmed around a closed CD case."""
+    return short_mm >= 180 or (130 <= long_mm <= 181 and 115 <= short_mm <= 150)
+
+
+def sticker_circle(image, ppm):
+    """Locate a round sticker, with the blue channel for white paper on warm artwork."""
     from scan_sticker import find_circle
 
+    for view in (image, cv2.cvtColor(image[:, :, 0], cv2.COLOR_GRAY2BGR)):
+        circle = find_circle(view)
+        if circle is not None and circle[0] >= .72 and 27 <= 2 * circle[3] / ppm <= 63:
+            return circle
+    return None
+
+
+def round_sticker_on_cover(small, corners, photo, ppm):
+    """Confirm a small closed circle on a case scan, absent from the reference artwork."""
     width, height = np.rint(np.linalg.norm(np.diff(corners[:3], axis=0), axis=1)).astype(int)
     if not (110 <= width / ppm <= 176 and 108 <= height / ppm <= 135
             and np.all(corners >= 0) and np.all(corners < small.shape[1::-1])):
         return None
     transform = cv2.getAffineTransform(corners[:3], np.float32([[0, 0], [width, 0], [width, height]]))
-    circle = find_circle(cv2.warpAffine(small, transform, (width, height)))
+    circle = sticker_circle(cv2.warpAffine(small, transform, (width, height)), ppm)
     if circle is None:
         return None
     support, x, y, radius = circle
-    if support < .72 or not 27 <= 2 * radius / ppm <= 63:
-        return None
     if min(x, y, width - x, height - y) < radius:
         return None
-    other = find_circle(cv2.resize(photo, (width, height), interpolation=cv2.INTER_AREA))
-    if (other is not None and other[0] >= .55
-            and np.linalg.norm(np.asarray(other[1:]) - (x, y, radius)) <= 2 * ppm):
+    other = sticker_circle(cv2.resize(photo, (width, height), interpolation=cv2.INTER_AREA), ppm)
+    if other is not None and np.linalg.norm(np.asarray(other[1:]) - (x, y, radius)) <= 2 * ppm:
         return None
     centre = cv2.transform(np.float32([[[x, y]]]), cv2.invertAffineTransform(transform))[0, 0]
     return (support, *centre, radius)
 
 
+def sticker_ellipse_distance(x, y, ellipse):
+    """Normalized distance to the edge of a measured ellipse."""
+    (cx, cy), (width, height), tilt = ellipse
+    theta = np.deg2rad(tilt)
+    c, s = np.cos(theta), np.sin(theta)
+    dx, dy = x - cx, y - cy
+    return np.hypot((c * dx + s * dy) / (width / 2), (-s * dx + c * dy) / (height / 2))
+
+
+def refine_sticker_edge(scan, x, y, radius, ppm):
+    """Measure the real edge at scan resolution and keep the crop inside it."""
+    search = max(4, round(1.2 * ppm))
+    half = max(2, round(.21 * ppm))
+    extent = radius + search + half + 4
+    left, top = int(np.floor(x - extent)), int(np.floor(y - extent))
+    right, bottom = int(np.ceil(x + extent)), int(np.ceil(y + extent))
+    if left < 0 or top < 0 or right > scan.shape[1] or bottom > scan.shape[0]:
+        return None
+    source = scan[top:bottom, left:right]
+    x, y = x - left, y - top
+    angles = np.linspace(0, 2 * np.pi, 1440, endpoint=False)
+    dx, dy = np.cos(angles), np.sin(angles)
+    distances = radius + np.arange(-search - half - 1, search + half + 2)
+    xs = (x + dx[:, None] * distances).astype(np.float32)
+    ys = (y + dy[:, None] * distances).astype(np.float32)
+    lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB).astype(np.float32)
+    polar = cv2.remap(lab, xs, ys, cv2.INTER_LINEAR)
+    polar = cv2.GaussianBlur(np.concatenate((polar[-6:], polar, polar[:6])), (5, 9), 1, 1.8)[6:-6]
+    strengths = np.linalg.norm(polar[:, 2 * half:] - polar[:, :-2 * half], axis=2)
+    xs, ys = xs[:, half:-half], ys[:, half:-half]
+    rows = np.arange(len(angles))
+
+    def candidates(score):
+        index = score.argmax(axis=1)
+        points = np.column_stack((xs[rows, index], ys[rows, index]))
+        measured = (score[rows, index] > 8) & (index > 0) & (index < score.shape[1] - 1)
+        return points, measured
+
+    points, seen = candidates(strengths)
+    if seen.mean() < .72:
+        return None
+    ellipse = None
+    for _ in range(3):
+        ellipse = cv2.fitEllipseDirect(points[seen])
+        short = min(ellipse[1]) / 2
+        residual = (sticker_ellipse_distance(*points.T, ellipse) - 1) * short
+        tolerance = max(.105 * ppm, 2.7 * np.median(np.abs(residual[seen])))
+        seen &= np.abs(residual) < tolerance
+        if seen.mean() < .70:
+            return None
+
+    # Ignore stronger case detail farther out when a nearby transition
+    # follows the fitted edge all the way around.
+    short = min(ellipse[1]) / 2
+    near = abs(sticker_ellipse_distance(xs, ys, ellipse) - 1) * short <= .30 * ppm
+    points, seen = candidates(np.where(near, strengths, 0))
+    if seen.mean() < .75:
+        return None
+    ellipse = cv2.fitEllipseDirect(points[seen])
+    short, long = sorted(ellipse[1])
+    if not (.94 <= short / long and abs((short + long) / 4 - radius) < .7 * ppm):
+        return None
+    residual = (sticker_ellipse_distance(*points.T, ellipse) - 1) * (short / 2)
+    seen &= abs(residual) <= .15 * ppm
+    if seen.mean() < .75 or np.count_nonzero(seen.reshape(12, -1).mean(axis=1) >= .45) < 11:
+        return None
+
+    inset = .10 * ppm - min(0, np.quantile(residual[seen], .10))
+    yy, xx = np.mgrid[:source.shape[0], :source.shape[1]].astype(np.float32)
+    signed = (1 - sticker_ellipse_distance(xx, yy, ellipse)) * (short / 2)
+    alpha = np.rint(np.clip(signed - inset + .5, 0, 1) * 255).astype(np.uint8)
+    iy, ix = np.nonzero(alpha)
+    ys = slice(iy.min(), iy.max() + 1)
+    xs = slice(ix.min(), ix.max() + 1)
+    crop = np.dstack((source[ys, xs], alpha[ys, xs]))
+    return crop, float(seen.mean()), (short + long) / (4 * ppm)
+
+
 def crop_round_sticker(path, cover, dpi):
-    """A closed sticker on the jewel case can be smaller than the full case outline."""
-    from scan_cd import card_on_glass
+    """Use a cover match to find the sticker, then measure its rim on the source pixels."""
     from scan_discogs import matches
-    from scan_sticker import circle_crop
 
     scan = cv2.imread(path, cv2.IMREAD_COLOR)
-    if scan is None or min(scan.shape[:2]) * 25.4 / dpi < 180:
+    if scan is None or not sticker_case_format(*sorted((p * 25.4 / dpi for p in scan.shape[:2]), reverse=True)):
         return None
     scale = min(1.0, 1600 / max(scan.shape[:2]))
     small = cv2.resize(scan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     ppm = dpi * scale / 25.4
-    outer = card_on_glass(small, ppm)
-    if outer is None or min(outer) < 180:
-        return None
     hits = matches(small, [cover])
     if not hits or hits[0][0] < 60:
         return None
     circle = round_sticker_on_cover(small, cover_corners(hits[0][2], cover), cover, ppm)
     if circle is None:
         return None
-    support, x, y, radius = circle
-    return circle_crop(scan, x / scale, y / scale, radius / scale), float(support), radius / ppm
+    _, x, y, radius = circle
+    crop = refine_sticker_edge(scan, x / scale, y / scale, radius / scale, dpi / 25.4)
+    if crop is None:
+        raise ValueError('the sticker was located on the cover, but its edge could not be measured')
+    return crop
+
+
+def sticker_schedule_turn(image):
+    """Use a column of dated lines to confirm a sticker's direction and fine angle."""
+    from datetime import date
+    import re
+    from scan_disc_baseline import fast_vision_rows, straight_ink_angle
+
+    date_line = re.compile(r'^\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\s+([^\W\d_].*)')
+    grey = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    visible = image[:, :, 3] >= 240
+    paper = np.median(grey[visible])
+    grey[~visible] = round(paper)
+    candidates = []
+    rotations = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    for quarter, turn in enumerate(rotations):
+        view = cv2.rotate(grey, turn) if turn is not None else grey
+        h, w = view.shape
+        rows = fast_vision_rows(view, timeout=4)
+        if rows is None:
+            return None
+        ink = 255 - view if paper < 128 else view
+        angles = {}
+        for row in rows:
+            try:
+                _, text, quad = row.split('\t')
+                match = date_line.match(text)
+                if match is None or sum(c.isalpha() for c in match[4]) < 3:
+                    continue
+                day, month, year = (int(s) for s in match.groups()[:3])
+                when = date(year + 2000 if year < 100 else year, month, day)
+                points = [tuple(map(float, s.split(','))) for s in quad.split(';')]
+                xs, ys = zip(*points)
+                if len(xs) != 4 or not all(0 <= v <= 1 for v in (*xs, *ys)):
+                    continue
+            except ValueError:
+                continue
+            box = (round(min(xs) * w), round((1 - max(ys)) * h),
+                   round(max(xs) * w), round((1 - min(ys)) * h))
+            angle = straight_ink_angle(ink, box, .005)
+            if angle is not None:
+                angles[when] = angle, text
+        if len(angles) < 3:
+            continue
+        mid = np.median([angle for angle, _ in angles.values()])
+        agreed = [(angle, text) for angle, text in angles.values() if abs(angle - mid) <= .55]
+        if len(agreed) >= max(3, .75 * len(angles)):
+            rotation = (90 * quarter - np.median([angle for angle, _ in agreed])) % 360
+            candidates.append((round(float(rotation), 2) % 360, [text for _, text in agreed]))
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def quiet_paper_edge(band, ppm, *, try_normal=True):
@@ -187,6 +427,48 @@ def quiet_paper_edge(band, ppm, *, try_normal=True):
             points = np.column_stack((round(7 * ppm) + step * (columns + .5), rows + position - radius))
             return np.polyfit(*points.T, 1), points
     raise ValueError('The outside edge is only visible on part of the scan')
+
+
+def printed_flap_edge(band, ppm, detected, *, inset=0):
+    """Prefer a continuous paper edge outside ink crossing the proposed cut."""
+    slope, offset = detected
+    along = np.arange(band.shape[1])
+    line = np.rint(slope * along + offset + inset * ppm).astype(int)
+    sample = max(2, round(.18 * ppm))
+    line = line.clip(2 * sample, len(band) - 2 * sample - 1)
+    gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    dark = (gray[line - sample, along] < 145) & (gray[line + sample, along] < 145)
+    if dark.mean() < .015:
+        return detected
+
+    guard = round(7 * ppm)
+    patches = np.array_split(band[:, guard:-guard], 15, axis=1)
+    profiles = np.stack([np.median(part, axis=1) for part in patches], axis=1).astype(np.float32)
+    smooth = cv2.GaussianBlur(profiles, (1, 0), .8)
+    change = np.linalg.norm(np.gradient(smooth, axis=0), axis=2)
+    radius = max(2, round(.25 * ppm))
+    kernel = np.ones((2 * radius + 1, 1), np.uint8)
+    peaks = (change >= .65) & (change == cv2.dilate(change, kernel))
+    support = cv2.dilate(peaks.astype(np.uint8), kernel).sum(axis=1)
+    middle = slope * band.shape[1] / 2 + offset
+    positions = np.flatnonzero((support >= 11) & (support == cv2.dilate(
+        support.astype(np.float32)[:, None], kernel)[:, 0]))
+    for pos in positions:
+        if not (2 * radius < pos and (.6 if inset else 1.5) * ppm <= middle - pos <= 9 * ppm):
+            continue
+        if np.median(smooth[pos-radius:pos+radius+1]) < 215:
+            continue
+        rows, columns = np.nonzero(peaks[pos-radius:pos+radius+1])
+        step = (band.shape[1] - 2 * guard) / 15
+        points = np.column_stack((guard + step * (columns + .5), pos - radius + rows))
+        if len(np.unique(columns)) >= 11:
+            return np.polyfit(*points.T, 1)
+    return detected
+
+
+def fit_flap_edge(band, ppm):
+    line, samples = quiet_paper_edge(band, ppm)
+    return printed_flap_edge(band, ppm, line, inset=.5), samples
 
 
 def open_maxi_corners(small, photo, ppm, part, paper_height=0):
@@ -262,48 +544,6 @@ def open_maxi_corners(small, photo, ppm, part, paper_height=0):
     return cv2.transform(corners[None], cv2.invertAffineTransform(transform))[0]
 
 
-def printed_flap_edge(band, ppm, detected, *, inset=0):
-    """Prefer a continuous paper edge outside ink crossing the proposed cut."""
-    slope, offset = detected
-    along = np.arange(band.shape[1])
-    line = np.rint(slope * along + offset + inset * ppm).astype(int)
-    sample = max(2, round(.18 * ppm))
-    line = line.clip(2 * sample, len(band) - 2 * sample - 1)
-    gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
-    dark = (gray[line - sample, along] < 145) & (gray[line + sample, along] < 145)
-    if dark.mean() < .015:
-        return detected
-
-    guard = round(7 * ppm)
-    patches = np.array_split(band[:, guard:-guard], 15, axis=1)
-    profiles = np.stack([np.median(part, axis=1) for part in patches], axis=1).astype(np.float32)
-    smooth = cv2.GaussianBlur(profiles, (1, 0), .8)
-    change = np.linalg.norm(np.gradient(smooth, axis=0), axis=2)
-    radius = max(2, round(.25 * ppm))
-    kernel = np.ones((2 * radius + 1, 1), np.uint8)
-    peaks = (change >= .65) & (change == cv2.dilate(change, kernel))
-    support = cv2.dilate(peaks.astype(np.uint8), kernel).sum(axis=1)
-    middle = slope * band.shape[1] / 2 + offset
-    positions = np.flatnonzero((support >= 11) & (support == cv2.dilate(
-        support.astype(np.float32)[:, None], kernel)[:, 0]))
-    for pos in positions:
-        if not (2 * radius < pos and (.6 if inset else 1.5) * ppm <= middle - pos <= 9 * ppm):
-            continue
-        if np.median(smooth[pos-radius:pos+radius+1]) < 215:
-            continue
-        rows, columns = np.nonzero(peaks[pos-radius:pos+radius+1])
-        step = (band.shape[1] - 2 * guard) / 15
-        points = np.column_stack((guard + step * (columns + .5), pos - radius + rows))
-        if len(np.unique(columns)) >= 11:
-            return np.polyfit(*points.T, 1)
-    return detected
-
-
-def fit_flap_edge(band, ppm):
-    line, samples = quiet_paper_edge(band, ppm)
-    return printed_flap_edge(band, ppm, line, inset=.5), samples
-
-
 def notch_depths(depth, ppm, *, min_length=8):
     """Keep the continuous step at the flap end, excluding transitions in the print."""
     side = depth[:round(.35 * len(depth))]
@@ -329,6 +569,24 @@ def notch_depths(depth, ppm, *, min_length=8):
         profile[:corner] = side[:corner]
     # lid_outline already places its edge 0.2 mm inside the paper.
     inner = np.rint(profile + .30 * ppm).astype(int)
+    # Continue a sloping shoulder to the straight crop edge. The inset
+    # leaves a residual depth where the detected shoulder meets that edge.
+    approach = min(round(1.2 * ppm), end // 3)
+    if approach >= 2:
+        fall = np.median(profile[-approach:-approach // 2]) - np.median(profile[-approach // 2:])
+        if fall >= .15 * ppm:
+            slope = fall / (approach / 2)
+            tail = np.maximum(0, inner[-1] - slope * np.arange(1, len(depth) - end + 1))
+            joined = np.r_[inner, np.rint(tail).astype(int)]
+            # Keep the measured silhouette covered while removing short
+            # plateaus on the detected diagonal.
+            shoulder_start = max(end // 2, end - round(4 * ppm))
+            run = joined[shoulder_start:]
+            ramp = min(1.5, max(1., slope)) * np.arange(len(run))
+            toward_end = np.maximum.accumulate(run + ramp) - ramp
+            toward_start = np.maximum.accumulate((run - ramp)[::-1])[::-1] + ramp
+            joined[shoulder_start:] = np.rint(np.maximum(toward_end, toward_start)).astype(int)
+            return joined
     return np.pad(inner, (0, len(depth) - end))
 
 

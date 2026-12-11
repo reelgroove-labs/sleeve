@@ -19,3 +19,22 @@ with tempfile.TemporaryDirectory() as folder:
     saved=json.loads((folder/'.sleeve-references.json').read_text())
     assert saved['scan_groups']==remembered and saved['reference_files']==['Scan 8.jpeg'] and saved['note']=='kept'
 print('Arrange slots: grouping followed, mixed parts left to Sleeve, layout remembered per folder.')
+
+# Separate single-scan CD stickers are legitimate parts of one release.
+from unittest.mock import patch
+
+with tempfile.TemporaryDirectory() as work:
+    folder=Path(work)
+    stickers=[{'path':str(folder/f'Scan {n}.tif'),'part':'sticker','group':str(n)} for n in (1,2)]
+    with patch.object(B, 'facts_scan') as process:
+        B.scan({'format':'cd'},stickers,folder)
+        assert [g['files'] for g in process.call_args.args[2]] == [[r['path']] for r in stickers]
+    same=[stickers[0],dict(stickers[1],path=stickers[0]['path'])]
+    with patch.object(B, 'facts_scan') as process:
+        try:
+            B.scan({'format':'cd'},same,folder)
+        except ValueError as error:
+            assert "both 'sticker'" in str(error)
+        else:
+            raise AssertionError('The same source scan cannot fill two sticker slots.')
+        process.assert_not_called()

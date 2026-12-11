@@ -17,6 +17,10 @@ def crop(path, part, fmt, dpi):
     if not (disc or card or maxi or jewel):
         return None
     source = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if (jewel and source is not None and source.ndim == 3
+            and source.shape[2] == 4 and source.dtype in (np.uint8, np.uint16)
+            and source[:, :, 3].min() == np.iinfo(source.dtype).max):
+        source = cv2.cvtColor(source, cv2.COLOR_BGRA2BGR)
     if source is None or source.ndim != 3 or source.shape[2] != 3 or source.dtype not in (np.uint8, np.uint16):
         return None
     if disc:
@@ -40,11 +44,20 @@ def crop(path, part, fmt, dpi):
                 if result is not None:
                     return result
         if jewel:
-            from jewelcase_uitsnijden import crop_paper
+            from jewelcase_uitsnijden import crop_paper, crop_tight_jewel_paper, crop_tight_tray_card
             try:
                 return crop_paper(source, dpi, .5), 'jewelcase paper'
             except ValueError:
-                return None
+                tight = crop_tight_jewel_paper(source, dpi, part)
+                if tight is not None:
+                    image, notes = tight
+                    return image, 'jewelcase paper', notes
+                tray = crop_tight_tray_card(source, dpi) if part == 'back' else None
+                if tray is not None:
+                    image, uncertain = tray
+                    return image, 'jewelcase paper', ([
+                        'a tray-card edge reaches the scan boundary or could not be confirmed; the spine area was retained'
+                    ] if uncertain else [])
     return None
 
 

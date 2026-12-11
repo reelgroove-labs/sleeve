@@ -266,25 +266,57 @@ extension JSONEncoder {
         }
         projectObservation=objectWillChange.sink{[weak self] _ in self?.scheduleProjectSave()}
     }
+    private var canAutosaveProject: Bool {
+        projectURL != nil && !restoringProject && !savingProject && !busy && projectSaveText != "Saving failed"
+    }
     func scheduleProjectSave() {
-        guard projectURL != nil,!restoringProject,!savingProject,!busy else{return}
+        guard canAutosaveProject else{return}
         projectSaveWork?.cancel()
-        let task=DispatchWorkItem{[weak self] in Task{@MainActor in self?.saveExistingProject()}}
+        let task=DispatchWorkItem{[weak self] in Task{@MainActor in
+            guard let self,self.canAutosaveProject else{return}
+            self.saveExistingProject()
+        }}
         projectSaveWork=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.7,execute:task)
     }
-    func saveExistingProject() {
-        guard let url=projectURL,!savingProject,!restoringProject else{return}
+    @discardableResult
+    func saveExistingProject() -> Bool {
+        if let url=projectURL {return writeProject(to:url)}
+        if let unsavedProjectError {
+            errorMessage=unsavedProjectError
+            return false
+        }
+        return true
+    }
+    private func writeProject(to url: URL) -> Bool {
+        guard !savingProject,!restoringProject else{return false}
         savingProject=true;defer{savingProject=false}
-        projectSaveWork?.cancel()
-        do {try ProjectFiles.write(captureProject(),to:url);projectSaveText="Project saved"}
-        catch {queueRunning=false;projectSaveText="Saving failed";errorMessage="The project couldn't be saved: "+error.localizedDescription}
+        projectSaveWork?.cancel();projectSaveWork=nil
+        let failurePrefix="The project couldn't be saved: "
+        do {
+            try ProjectFiles.write(captureProject(),to:url)
+            projectSaveText="Project saved"
+            unsavedProjectError=nil
+            if errorMessage?.hasPrefix(failurePrefix)==true {errorMessage=nil}
+            return true
+        } catch {
+            queueRunning=false
+            projectSaveText="Saving failed"
+            let message=failurePrefix+error.localizedDescription
+            errorMessage=message
+            if projectURL==nil {unsavedProjectError=message}
+            return false
+        }
     }
     func saveProjectAs() {
         guard !busy else{return}
         let panel=NSSavePanel();panel.title="Save your release as a project";panel.allowedContentTypes=[studioProjectType];panel.canCreateDirectories=true
         panel.nameFieldStringValue=titleForEdition+".sleeveproject"
         guard panel.runModal() == .OK,let url=panel.url else{return}
-        projectURL=url;saveExistingProject();rememberProject(url)
+        saveProjectAs(to:url)
+    }
+    func saveProjectAs(to url: URL) {
+        guard !busy,writeProject(to:url) else{return}
+        projectURL=url;rememberProject(url)
     }
     func pickProject() {
         guard !busy else{return}
@@ -293,7 +325,7 @@ extension JSONEncoder {
     }
     func openProject(_ url:URL) {
         guard !busy else{errorMessage="Let the active task finish first or stop processing.";return}
-        saveExistingProject()
+        guard saveExistingProject() else{return}
         do {
             let document=try ProjectFiles.read(url)
             reviewBeforeColour=nil;restoreWorkspace(document.workspace);restoringProject=true
@@ -322,7 +354,8 @@ extension JSONEncoder {
     }
     func startQueue() {
         guard libraryWritable,!busy,pendingCount>0 else{return}
-        saveExistingProject();queueRunning=true;showQueue=true;runNextQueuedItem()
+        guard saveExistingProject() else{return}
+        queueRunning=true;showQueue=true;runNextQueuedItem()
     }
     func pauseQueue() {queueRunning=false;persistLibrary()}
     func runNextQueuedItem() {
@@ -359,11 +392,13 @@ extension JSONEncoder {
     }
     func viewQueuedItem(_ id:UUID) {
         guard !busy,let item=queue.first(where:{$0.id==id}) else{return}
-        queueRunning=false;saveExistingProject();reviewBeforeColour=nil;restoreWorkspace(item.project.workspace);projectID=item.project.id;editionTitle=item.project.title;runs=item.project.runs;projectURL=item.projectURL;panel=item.project.workspace.outputs.isEmpty ? nil : .review
+        guard saveExistingProject() else{return}
+        queueRunning=false;reviewBeforeColour=nil;restoreWorkspace(item.project.workspace);projectID=item.project.id;editionTitle=item.project.title;runs=item.project.runs;projectURL=item.projectURL;panel=item.project.workspace.outputs.isEmpty ? nil : .review
     }
     func showRun(_ id:UUID) {
         guard !busy,let run=runs.first(where:{$0.id==id}) else{return}
-        saveExistingProject();reviewBeforeColour=nil;restoreWorkspace(run.workspace);showReview=true
+        guard saveExistingProject() else{return}
+        reviewBeforeColour=nil;restoreWorkspace(run.workspace);showReview=true
     }
     func recordFinishedRun(action:String,success:Bool) {
         guard ["scan","colour","namesApply","manualCrop"].contains(action) else{return}
@@ -387,7 +422,7 @@ extension JSONEncoder {
         cancelReleaseAdvice()
         queueRunning=false
         if let id=activeQueueID,let i=queue.firstIndex(where:{$0.id==id}) {queue[i].state = .interrupted;queue[i].detail="The app was closed during the task.";queue[i].project=captureProject()}
-        persistLibrary();saveExistingProject();cancel()
+        persistLibrary();cancel()
     }
     func exportReview() {
         guard let folder=lastJobFolder ?? outputFolder else{return}

@@ -180,6 +180,239 @@ def crop_paper(scan, dpi, margin):
     return cv.warpPerspective(scan, matrix, size, flags=cv.INTER_CUBIC)
 
 
+def _neutral_margin(band, slope, intercept, ppm):
+    """Check that the proposed outside strip is neutral scanner backing along the edge."""
+    height, width = band.shape[:2]
+    columns = np.linspace(.13*width, .87*width, 48).astype(int)
+    edge = slope*columns + intercept
+    if np.quantile(edge, .1) < .25*ppm or np.quantile(edge, .9) > height-2:
+        return False
+    rows = np.rint(np.linspace(.05, .87, 13)[:, None]*(edge-.13*ppm)).astype(int)
+    outside = band[rows.clip(0, height-1), columns].astype(np.float32)
+    light = outside.mean(axis=2)
+    neutral = np.median(np.ptp(outside, axis=2), axis=0) < 22
+    smooth = np.ptp(light, axis=0) < 42
+    return np.mean(neutral & smooth & (np.median(light, axis=0) > 116)) >= .80
+
+
+def _initial_frame_edge(band, ppm):
+    try:
+        (slope, intercept), _ = fit_edge(band, ppm)
+        if _neutral_margin(band, slope, intercept, ppm):
+            return slope, intercept
+    except ValueError:
+        pass
+    # Long, faint boundaries on light stock may be clearer after local contrast enhancement.
+    width = band.shape[1]
+    scale = min(1., 1150/width)
+    gray = cv.cvtColor(cv.resize(band, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA), cv.COLOR_BGR2GRAY)
+    enhanced = cv.createCLAHE(clipLimit=2., tileGridSize=(12, 3)).apply(gray)
+    lines = cv.createLineSegmentDetector().detect(enhanced)[0]
+    candidates = []
+    if lines is not None:
+        for x, y, end_x, end_y in lines.reshape(-1, 4)/scale:
+            if abs(end_x-x) < .48*width:
+                continue
+            slope = (end_y-y)/(end_x-x)
+            intercept = y-slope*x
+            if abs(slope) <= .09 and _neutral_margin(band, slope, intercept, ppm):
+                candidates.append((slope*width/2+intercept, slope, intercept))
+    if candidates:
+        _, slope, intercept = min(candidates)
+        return slope, intercept
+    return None
+
+
+def _parallel_frame_edge(band, slope, ppm):
+    """A colour change must repeat in most strips along the estimated paper axis."""
+    height, width = band.shape[:2]
+    columns = np.linspace(.12*width, .88*width, 110).astype(int)
+    rows = np.rint(np.arange(height)[:, None]+slope*(columns-width/2)).astype(int)
+    samples = band[rows.clip(0, height-1), columns].astype(np.float32)
+    tones = np.median(samples, axis=1)
+    step = max(1, round(.09*ppm))
+    strength = np.linalg.norm(tones[2*step:]-tones[:-2*step], axis=1)
+    peaks = cv.dilate(strength[:, None], np.ones((2*step+1, 1), np.uint8))[:, 0]
+    edges = np.flatnonzero((strength == peaks) & (strength > 8))+step
+    supported = []
+    for edge in edges:
+        if supported and edge-supported[0] > .55*ppm:
+            break
+        intercept = edge-slope*width/2
+        if not _neutral_margin(band, slope, intercept, ppm):
+            continue
+        change = tones[edge+step]-tones[edge-step]
+        directed = (samples[edge+step]-samples[edge-step]) @ (change/np.linalg.norm(change))
+        if np.mean(directed >= 3) > .62:
+            supported.append(edge)
+    if supported:
+        depth = max(supported, key=lambda e: strength[e-step])
+        return slope, depth-slope*width/2
+    return None
+
+
+def _refine_parallel_edge(band, line, ppm):
+    """Refit a faint boundary to local transitions after a parallel edge supplied its direction."""
+    slope, intercept = line
+    height, width = band.shape[:2]
+    reach = max(5, round(1.5*ppm))
+    near = max(1, round(.10*ppm))
+    wide = max(near+1, round(.60*ppm))
+    half = max(2, round(.32*ppm))
+    points, concentration = [], []
+    for x in np.linspace(.10*width, .90*width, 51).astype(int):
+        center = round(slope*x+intercept)
+        ys = np.arange(max(wide, center-reach), min(height-wide, center+reach+1))
+        if not len(ys):
+            continue
+        profile = np.median(band[:, x-half:x+half+1], axis=1).astype(np.float32)
+        profile = cv.GaussianBlur(profile[:, None], (1, 0), sigmaX=1, sigmaY=max(.8, .06*ppm))[:, 0]
+        changes = profile[ys+near]-profile[ys-near]
+        strength = np.linalg.norm(changes, axis=1)
+        peak = int(strength.argmax())
+        if strength[peak] < 8:
+            continue
+        y = ys[peak]
+        direction = changes[peak]/strength[peak]
+        broad_change = (profile[y+wide]-profile[y-wide]) @ direction
+        concentration.append(strength[peak]/max(1., broad_change))
+        points.append((x, y))
+    if len(points) < 35:
+        return line, True
+    x, y = np.array(points).T
+    fit = np.polyfit(x, y, 1)
+    keep = abs(y-np.polyval(fit, x)) <= max(2, .22*ppm)
+    if np.mean(keep) < .8 or np.ptp(x[keep]) < .65*width:
+        return line, True
+    corrected = np.polyfit(x[keep], y[keep], 1)
+    if abs(corrected[0]-slope) > .015 or not _neutral_margin(band, *corrected, ppm):
+        return line, True
+    diffuse = np.median(np.asarray(concentration)[keep]) < .50
+    return corrected, diffuse
+
+
+def tight_paper_corners(scan, dpi, tray):
+    """Measure tight jewel-case paper with three or four externally supported straight edges."""
+    ppm = dpi/25.4
+    h, w = scan.shape[:2]
+    short, long = sorted((w/ppm, h/ppm))
+    if not (115 <= short <= 142 and (146 <= long <= 166 if tray else long <= 137)):
+        return None
+    depth = round(14*ppm)
+    strips = (scan[:depth], scan[:, -depth:][:, ::-1].transpose(1, 0, 2),
+              scan[-depth:][::-1], scan[:, :depth].transpose(1, 0, 2))
+    bands = [np.rint(strip.astype(np.float32)*(255/np.iinfo(scan.dtype).max)).astype(np.uint8)
+             for strip in strips]
+    first = [_initial_frame_edge(band, ppm) for band in bands]
+    signs = (1, 1, -1, -1)
+    slopes = [sign*line[0] for sign, line in zip(signs, first) if line is not None]
+    if len(slopes) < 2:
+        return None
+    angle = float(np.median(slopes))
+    lines = []
+    missing, soft = [], []
+    for side, (band, sign, fitted) in enumerate(zip(bands, signs, first)):
+        slope = fitted[0] if fitted is not None and abs(fitted[0]-sign*angle) <= .012 else sign*angle
+        line = _parallel_frame_edge(band, slope, ppm)
+        if line is None:
+            # A bright, neutral frame may still be scanner backing outside a broad
+            # shadow. Leave that case to the existing paper-edge measurement.
+            width = band.shape[1]
+            rim = np.median(band[:max(1, round(.2*ppm)), width//8:7*width//8], axis=0)
+            backing_like = (rim.mean(axis=1) > 190) & (np.ptp(rim, axis=1) < 22)
+            if np.mean(backing_like) > .80:
+                return None
+            missing.append(side)
+            line = (0., 0.)  # keep every available pixel at a source-limited edge
+        elif fitted is None:
+            line, diffuse = _refine_parallel_edge(band, line, ppm)
+            if diffuse:
+                soft.append(side)
+        m, b = line
+        if side == 0:
+            lines.append([-m, 1, -b])
+        elif side == 1:
+            lines.append([1, m, b-w+1])
+        elif side == 2:
+            lines.append([m, 1, b-h+1])
+        else:
+            lines.append([1, -m, -b])
+    if len(missing) > 1:
+        return None
+    corners = []
+    for side in range(4):
+        x, y, z = np.cross(lines[side-1], lines[side])
+        point = np.array([x/z, y/z])
+        if np.any(point < -.25) or np.any(point > [w-.75, h-.75]):
+            return None
+        corners.append(np.clip(point, [0, 0], [w-1, h-1]))
+    corners = np.float32(corners)
+    cw, ch, _ = rectangle(corners)
+    short, long = sorted((cw/ppm, ch/ppm))
+    if tray:
+        valid = 113 <= short <= 123 and 145 <= long <= 155
+    else:
+        valid = 115 <= short <= 124 and long <= 125 and long-short <= 5
+    return (corners, missing, soft) if valid else None
+
+
+def crop_tight_jewel_paper(scan, dpi, part):
+    measured = tight_paper_corners(scan, dpi, part in ('back', 'inlay'))
+    if measured is None:
+        return None
+    corners, missing, soft = measured
+    width, height, box = rectangle(corners)
+    matrix = cv.getPerspectiveTransform(corners, box)
+    cut = cv.warpPerspective(scan, matrix, (width, height), flags=cv.INTER_CUBIC)
+    names = ('top', 'right', 'bottom', 'left')
+    notes = [f'the {names[side]} paper edge could not be separated from the scan boundary; '
+             'all available print on that side was retained' for side in missing]
+    notes.extend(f'the {names[side]} paper edge has a gradual transition on the scan; '
+                 'verify the cut at source resolution' for side in soft)
+    return cut, notes
+
+
+def crop_tight_tray_card(scan, dpi):
+    """Preserve the full spine area on tightly framed jewelcase tray scans."""
+    ppm = dpi / 25.4
+    height, width = scan.shape[:2]
+    short, long = sorted((width / ppm, height / ppm))
+    if not (115 <= short <= 142 and 146 <= long <= 166):
+        return None
+
+    # Inspect the outer strip from the frame inward. An unconfirmed edge
+    # must stay at the scan boundary rather than move to an interior fold.
+    depth = round(12 * ppm)
+    tiles = (scan[:depth], scan[:, -depth:][:, ::-1].transpose(1, 0, 2),
+             scan[-depth:][::-1], scan[:, :depth].transpose(1, 0, 2))
+    offsets = []
+    uncertain = False
+    for side, tile in enumerate(tiles):
+        normalized = np.rint(tile.astype(np.float32) * (255 / np.iinfo(tile.dtype).max)).astype(np.uint8)
+        try:
+            (slope, intercept), points = fit_edge(normalized, ppm)
+            depth_at_center = intercept + slope * (tile.shape[1] - 1) / 2
+            # The short edges carry the spines. Require a light, uniform
+            # strip outside a proposed cut on these edges.
+            spine = (side % 2 == 1) == (width >= height)
+            outside = normalized[:max(1, round(depth_at_center - ppm)), tile.shape[1]//4:3*tile.shape[1]//4]
+            levels = cv.cvtColor(outside, cv.COLOR_BGR2GRAY)
+            outside_backing = np.quantile(levels, .10) > 208 and np.std(levels) < 14
+            if (abs(slope) * tile.shape[1] > .7 * ppm or
+                    len(points) < .55 * tile.shape[1] / (3 * ppm) or
+                    (spine and not outside_backing)):
+                raise ValueError('Unconfirmed tray edge')
+            offsets.append(max(0, round(depth_at_center)))
+        except ValueError:
+            offsets.append(0)
+            uncertain = True
+    top, right, bottom, left = offsets
+    short, long = sorted(((width-left-right)/ppm, (height-top-bottom)/ppm))
+    if not (112 <= short <= (133 if uncertain else 126) and 146 <= long <= (166 if uncertain else 158)):
+        return None
+    return scan[top:height-bottom, left:width-right].copy(), uncertain
+
+
 def cut(scan, dpi, margin, part):
     if part != 'cd':
         try:

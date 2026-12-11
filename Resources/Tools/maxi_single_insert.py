@@ -290,6 +290,31 @@ def trim_fold_fringe(image, dpi):
     return image[:, trim:]
 
 
+def native_fold_points(scan, fold, dpi):
+    """Confirm the detected fold on the unwarped scan at native resolution."""
+    height, width = scan.shape[:2]
+    ends = fold * (width - 1, height - 1)
+    samples = np.linspace(.10, .90, 81)[:, None] * (ends[1] - ends[0]) + ends[0]
+    reach = max(3, round(.45 * dpi / 25.4))
+    offsets = np.arange(-reach, reach + 1)
+    columns = np.repeat(samples[:, :1], len(offsets), axis=1)
+    rows = samples[:, 1:] + offsets
+    band = cv.remap(scan, columns.astype(np.float32), rows.astype(np.float32), cv.INTER_LINEAR)
+    tones = cv.cvtColor(band, cv.COLOR_BGR2GRAY).astype(np.float32)
+    tones *= 255 / np.iinfo(scan.dtype).max
+    change = np.abs(tones[:, 4:] - tones[:, :-4])
+    peaks = change.argmax(axis=1)
+    supported = change[np.arange(len(samples)), peaks] >= 8
+    shifts = offsets[peaks + 2]
+    if not supported.any():
+        return None
+    supported &= np.abs(shifts - np.median(shifts[supported])) <= .22 * dpi / 25.4
+    if min(np.count_nonzero(part) for part in np.array_split(supported, 3)) < 12:
+        return None
+    samples[:, 1] += shifts
+    return samples[supported]
+
+
 def crop_insert(scan, dpi, margin):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max
@@ -342,15 +367,26 @@ def crop_insert(scan, dpi, margin):
     cv.fillPoly(alpha, [np.rint((points-(x, y))*16).astype(np.int32)], 255, cv.LINE_AA, shift=4)
     alpha = (alpha.astype(np.uint32)*maximum//255).astype(scan.dtype)
     cut = np.dstack((scan[y:y+h, x:x+w], alpha))
-    cut = trim_maxi_edges(cv.rotate(cut, cv.ROTATE_90_CLOCKWISE), "rechts")
+    cut, rectify = trim_maxi_edges(cv.rotate(cut, cv.ROTATE_90_CLOCKWISE), "rechts", return_transform=True)
     pixels = round(margin*dpi/25.4)
     if 2*pixels >= min(cut.shape[:2]):
         raise ValueError("Snijmarge is te groot voor de insert")
-    cut = inset_edges(cut, pixels)
+    cut, (inset_x, _) = inset_edges(cut, pixels, return_origin=True)
     if white_backing:
         cut = refine_white_notches(cut, dpi)
     if margin:
-        cut = trim_fold_fringe(cut, dpi)
+        candidate = trim_fold_fringe(cut, dpi)
+        removed = cut.shape[1] - candidate.shape[1]
+        if removed:
+            physical = native_fold_points(scan, fold, dpi)
+            if physical is not None:
+                # The quarter-turn maps (source x, source y) to (bottom-y, x).
+                rotated = np.column_stack((y + h - 1 - physical[:, 1], physical[:, 0] - x))
+                fold_x = cv.perspectiveTransform(rotated[None].astype(np.float32), rectify)[0, :, 0]
+                clearance = inset_x + removed - fold_x
+                tolerance = .35 * dpi / 25.4
+                if np.quantile(abs(clearance - pixels), .90) <= tolerance:
+                    cut = candidate
 
     marked = outline_preview.copy()
     cv.polylines(marked, [outline], True, (65,220,35), 2, cv.LINE_AA)

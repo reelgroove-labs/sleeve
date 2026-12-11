@@ -4,7 +4,10 @@ maxi-single front card with its flap beyond the sleeve photo is a front. Synthet
 sorting (5.4 px/mm)."""
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import cv2, numpy as np
+from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Resources/Tools')); sys.path.insert(0, str(ROOT / 'Resources'))
 import scan_cd as C
@@ -35,6 +38,14 @@ assert r and abs(r[0] - 157) < 1.5 and abs(r[1] - 120) < 1.5, r[:2]
 r = C.card_box_on_glass(glass((5, 40, 205, 214), (45, 80, 125, 125), flaw=True), ppm)
 assert r and abs(r[0] - 125) < 1.5 and abs(r[1] - 125) < 1.5, r[:2]
 
+# A narrow margin leaves the raw scan larger than a CD card. Use the paper size for sorting.
+sample = glass((5, 40, 205, 214), (45, 80, 125, 125))[px(73):px(212), px(38):px(177)]
+with TemporaryDirectory() as work, patch.object(C, 'ocr_text', return_value=''), patch.object(C, 'cd_barcodes', return_value=set()):
+    raw = str(Path(work) / 'cardsleeve.tif')
+    Image.fromarray(cv2.cvtColor(sample, cv2.COLOR_BGR2RGB)).save(raw, dpi=(137, 137))
+    card = C.measure(raw, work, {'packaging': 'cardsleeve'})
+    assert card.shape == 'square' and card.on_glass and abs(card.long - 125) < 1.5, card
+
 # a maxi front with a flap: the sleeve photo covers 135 of 159 mm and the full width; that is the front
 s = C.Scan('f', 159.1, 121.0, cover=506, cover_mm=(134.9, 118.7), on_glass=True)
 assert C.cover_fits(s)
@@ -42,3 +53,46 @@ assert C.cover_fits(s)
 assert not C.cover_fits(C.Scan('f', 159.1, 121.0, cover=506, cover_mm=(134.9, 118.7)))
 assert not C.cover_fits(C.Scan('f', 159.1, 121.0, cover=506, cover_mm=(99.0, 99.0), on_glass=True))
 print('CD card on coloured paper: the card is measured, not the paper; a maxi front with flap is a front.')
+
+# The proposed cut crosses printed ink. Keep it when no earlier edge is
+# measurable, and recover the real edge when the white paper extends beyond it.
+from scan_cd_sheet import printed_flap_edge
+
+flap = np.full((156, 1000, 3), 250, np.uint8)
+flap[104:124, 180:470] = 45
+assert printed_flap_edge(flap, 12, (0, 110)) == (0, 110)
+flap[44:104] = 243
+flap[104:, :180] = 243
+flap[104:, 470:] = 243
+flap[124:, 180:470] = 243
+angle, offset = printed_flap_edge(flap, 12, (0, 110))
+assert abs(offset - 44) < 3 and abs(angle) < .01
+
+# Short recesses can be measured on an insert if both corners support them.
+from scan_cd_sheet import notch_depths
+
+depth = np.r_[np.full(60, 16.), np.linspace(16., 1., 12), np.zeros(928)]
+measured = notch_depths(depth, 12, min_length=5)
+assert measured[72] > 0 and not measured[80:].any()
+assert np.max(np.abs(np.diff(measured[60:80]))) <= 2
+square_depth = np.r_[np.full(72, 16.), np.zeros(928)]
+assert np.count_nonzero(notch_depths(square_depth, 12, min_length=5)) == 72
+
+# A scan can make a circular sticker slightly oval. Recover the native
+# edge from a rough circle, on both black and white paper. A missing
+# quarter of the edge must not become a clean crop.
+from scan_cd_sheet import refine_sticker_edge
+
+for paper in ((240, 240, 240), (16, 16, 16)):
+    sample = np.full((1000, 1000, 3), (145, 189, 225), np.uint8)
+    backing = sample.copy()
+    cv2.ellipse(sample, (490, 505), (342, 354), 12, 0, 360, paper, -1, cv2.LINE_AA)
+    cv2.putText(sample, 'Typeface', (322, 501), cv2.FONT_HERSHEY_SIMPLEX, 2, (120, 120, 120), 4)
+    result = refine_sticker_edge(sample, 497, 510, 355, 23.62)
+    assert result is not None
+    sticker, supported, radius_mm = result
+    assert supported > .90 and abs(radius_mm - 14.73) < .20
+    opaque = sticker[:, :, 3] == 255
+    assert not np.any(np.all(sticker[opaque, :3] == (145, 189, 225), axis=1))
+    sample[:505, :490] = backing[:505, :490]
+    assert refine_sticker_edge(sample, 497, 510, 355, 23.62) is None

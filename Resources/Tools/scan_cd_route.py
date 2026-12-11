@@ -705,9 +705,15 @@ def sticker_route(a, decision):
         from scan_cd_sheet import crop_round_sticker
         photos = release_photos(a.discogs)
         if photos:
-            fitted = crop_round_sticker(a.scans[0], photos[0], dpi)
+            try:
+                fitted = crop_round_sticker(a.scans[0], photos[0], dpi)
+            except ValueError as error:
+                result.update(verdict='FAILED', why=[str(error)])
+                print(json.dumps(result, ensure_ascii=False))
+                return
     if fitted is not None:
         image, rim, radius_mm = fitted
+        result.update(crop_backend='sticker edge measured at scan resolution', edge_support=round(rim, 3))
         cv2.imwrite(crop, image)
         st = {'verdict': 'GOOD', 'why': [], 'shape': 'circle',
               'rim_seen': round(rim, 2), 'size_mm': [round(2 * radius_mm, 1)] * 2}
@@ -740,10 +746,22 @@ def sticker_route(a, decision):
     except Exception as e:
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
     circle = st.get('shape') == 'circle'
+    scheduled = None
+    if fitted is not None and decision.get('rotate') is None:
+        from scan_cd_sheet import sticker_schedule_turn
+        scheduled = sticker_schedule_turn(img)
     if decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
         if decision['rotate']:
             img = cv2.rotate(img, ROTATE[decision['rotate']])
         result['applied'] = f'rotated {decision["rotate"]}'
+    elif scheduled is not None:
+        from scan_cd_opencv import rotate_disc
+
+        turn, dated_lines = scheduled
+        img = (cv2.rotate(img, ROTATE[turn]) if turn in ROTATE
+               else rotate_disc(img, turn) if turn else img)
+        result['upright'] = {'verdict': 'GOOD', 'rotate_clockwise': turn, 'read_upright': dated_lines}
+        result['applied'] = 'upright from the parallel lines of printed dates'
     else:
         step('reading text to set it upright (macOS text recognition)')
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
@@ -784,7 +802,17 @@ def sticker_route(a, decision):
                 img = cv2.rotate(img, ROTATE[dark['rotate_clockwise']])
             result['applied'] = 'upright from ' + ('known text of the release' if dark['verdict'] == 'GOOD' else 'readable text') + ' (read in black and white)'
         elif upright.get('verdict') in ('GOOD', 'READABLE') and os.path.exists(up):
-            img = cv2.imread(up, cv2.IMREAD_UNCHANGED)
+            turn = upright.get('rotate_clockwise')
+            if fitted is not None and turn is not None:
+                from scan_cd_opencv import rotate_disc
+
+                turn %= 360
+                if turn in ROTATE:
+                    img = cv2.rotate(img, ROTATE[turn])
+                elif turn:
+                    img = rotate_disc(img, turn)
+            else:
+                img = cv2.imread(up, cv2.IMREAD_UNCHANGED)
             result['applied'] = 'upright from ' + ('known text of the release' if upright.get('verdict') == 'GOOD' else 'readable text')
         else:
             result['why'].append(words_note or 'which way is up: no text could be read clearly')
@@ -801,8 +829,10 @@ def sticker_route(a, decision):
             result['name_note'] = str(e)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_sticker'
     os.makedirs(a.out, exist_ok=True)
-    path = a.target or os.path.join(a.out, name + '.png'); n = 2
-    while not a.target and os.path.exists(path) and not a.decision:
+    occurrence = max(1, a.occurrence or 1)
+    path = a.target or os.path.join(a.out, name + ('.png' if occurrence == 1 else f'_{occurrence}.png'))
+    n = occurrence + 1
+    while a.occurrence is None and not a.target and os.path.exists(path) and not a.decision:
         path = os.path.join(a.out, f'{name}_{n}.png'); n += 1
     cv2.imwrite(path, img)
     if dpi:
@@ -2235,7 +2265,7 @@ def main():
     p.add_argument('--own-names', action='store_true')       # "Name files from Discogs" is off: the name of the scan, with the part behind it
     p.add_argument('--seam-level', action='store_true')       # option: even out the tone along the seams (edges from the normal run)
     p.add_argument('--level-vinyl', action='store_true')     # option: even out the brightness of plain light vinyl (scan_even)
-    p.add_argument('--occurrence', type=int, default=1)    # Sleeve 0.5.53: the rank of this part among those with this name in scan order (insert, insert_2, ...)
+    p.add_argument('--occurrence', type=int)    # Sleeve 0.5.53: the rank of this part among those with this name in scan order (insert, insert_2, ...)
     p.add_argument('--label-enlarged-mm', type=float, default=0.0)   # separate label from a side on which the label was already enlarged this many mm all around
     p.add_argument('--target', default='')                 # decision: replace exactly this file (not another part with the same name)
     a = p.parse_args()
@@ -2257,6 +2287,8 @@ def main():
         except Exception as e:                             # Discogs cannot be reached: the slot determines the format, with a message
             fmt_note = f'the format (cd or vinyl) could not be read from Discogs ({e}); taken from the slot'
     fmt = fmt or ('cd' if a.part.startswith('cd') else 'vinyl')
+    if fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and shape_part(a.part) == 'inside' and len(a.scans) == 2:
+        fmt = 'cd-foldout'
     fact_part = shape_part(a.part) if shape_part(a.part) in SF.SHAPES[fmt] else ('insert' if a.part.startswith('insert') else 'front')
     result_fmt = fmt
     os.makedirs(a.work, exist_ok=True)
@@ -2296,7 +2328,9 @@ def main():
             except (ValueError, cv2.error, np.linalg.LinAlgError) as error:
                 print(f'Open maxi {a.part} not confirmed: {error}', file=sys.stderr)
         if opencv is not None:
-            image, opencv_kind = opencv
+            image, opencv_kind, *crop_notes = opencv
+            if crop_notes:
+                result['why'].extend(crop_notes[0])
             already = (image, {'mm': [round(p*25.4/dpi0,1) for p in image.shape[1::-1]],
                                'dpi': dpi0, 'dpi_from_size': False})
             opaque_fallback = None
@@ -2338,9 +2372,11 @@ def main():
             w0, h0 = im.size
             rgba = im.convert('RGBA')
         ox = oy = 0
-        if dpi0 and min(w0, h0) / dpi0 * 25.4 > GLASS_MIN_MM and SF.SHAPES[fmt][fact_part][0] == 'rect':
-            # fact: a scan of the whole glass plate (A4) is larger than any CD part. First find the card on the glass
-            # and limit the scan to it (with a margin); the rest of the lid is not an edge of the card.
+        short_mm, long_mm = sorted(pixels / dpi0 * 25.4 for pixels in (w0, h0)) if dpi0 else (0, 0)
+        trimmed_spread = fmt.startswith('cd') and fact_part in ('outside', 'inside') and short_mm >= 115 and long_mm >= 180
+        compact_print = fmt.startswith('cd') and fact_part == 'extra' and 70 <= short_mm <= 106 and 100 <= long_mm <= 160
+        if (short_mm > GLASS_MIN_MM or trimmed_spread or compact_print) and SF.SHAPES[fmt][fact_part][0] == 'rect':
+            # Measure the card before refining its edges, including spreads stored with less lid visible.
             box = card_on_glass_px(rgba, dpi0)
             if box:
                 m = GLASS_MARGIN_MM / 25.4 * dpi0
@@ -2532,6 +2568,23 @@ def main():
         result['applied'] = (result.get('applied', '') + f' light correction per scanner column ({len(a.scans) - len(skipped)} of {len(a.scans)} scans'
                              + (f'; not on {", ".join(x.split()[1] for x in skipped)}: other glass' if skipped else '') + ')'
                              + ' exposure of the partial scans kept as scanned (transparent vinyl)').strip()
+    if fmt == 'cd-foldout' and not already:
+        import scan_cd_opencv
+        from scan_cd_sheet import crop_reverse_spread
+
+        dpi0 = scan_resolution(raw, a.release_dpi)
+        try:
+            spread = crop_reverse_spread(raw, dpi0)
+        except (ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            result['why'].append(f'the unfolded card edge needs review: {error}')
+        else:
+            if not cv2.imwrite(crop, spread):
+                raise OSError('Could not save the unfolded paper crop')
+            json.dump({'verdict': 'GOOD', 'why': [], 'dpi': dpi0}, open(crop + '.facts.json', 'w'))
+            opencv_kind = 'foldout paper'
+            result['crop_backend'] = opencv_kind
+            result['applied'] = 'OpenCV cut on the measured edges of the folded card'
+            already = True
     if not already:
         step('finding the edges and cutting out')
     fe = subprocess.run([PY, os.path.join(HERE, 'scan_cd_facts.py'), raw, fact_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
@@ -2808,20 +2861,19 @@ def main():
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
-            if not disc and fact_part == 'front' and a.discogs and fmt.startswith('cd'):
-                # fact: a maxi front card has a flap with its own text (tracklist, barcode) that can be perpendicular
-                # to the front; the text then followed the flap (Hail, Everything: faces on their side). The Discogs
-                # photo of this front shows how it stands: with a clear match (>= 40 points) that counts.
-                # The same on any CD front: artist and title can run along the side (R U Kiddin' Me single, 5 Dec
-                # 2026: the text read level and put the photo on its side; Discogs, 693 points, said a quarter turn).
+            outside_spread = fact_part == 'outside' and fmt in ('cd-digipak', 'cd-digisleeve')
+            if a.discogs and fmt.startswith('cd') and (fact_part == 'front' or outside_spread):
+                # Flap and spine text can be perpendicular to the cover.
+                # On an outside spread register against the front artwork.
                 base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
-                got = orient_by_photos(base_, release_photos(a.discogs)) if base_ is not None else None
+                photos = release_photos(a.discogs) if base_ is not None else []
+                got = orient_by_photos(base_, photos[:1] if outside_spread else photos) if photos else None
                 if got and int(got[0]) % 360 != int(upright.get('rotate_clockwise') or 0) % 360:
                     q_ = int(got[0]) % 360
                     img = cv2.rotate(base_, ROTATE[q_]) if q_ else base_
                     check_rotation = q_
                     result['upright'] = {'rotate_clockwise': q_, 'verdict': 'GOOD',
-                                         'read_upright': [f'Discogs photo of this front ({got[1]} matching points); the flap text reads across it']}
+                                         'read_upright': [f'Discogs photo of this front ({got[1]} matching points)']}
                     result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo of the front').strip()
         else:
             # No clear orientation: Sleeve does not guess. The image stays as it was cut, except a label straightened
@@ -3219,9 +3271,11 @@ def main():
                 upright['verdict'] = 'DOUBT'
                 why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
         if not confirmed_faint_tracks and not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
-            from scan_disc_baseline import printed_baseline
+            from scan_disc_baseline import photo_track_baseline, printed_baseline
             photo_aligned = any(line.startswith('Discogs photo (') for line in (upright.get('read_upright') or []))
             printed = printed_baseline(img, words, allow_title=photo_aligned)
+            if printed is None and photo_aligned:
+                printed = photo_track_baseline(img, words)
             residual = (printed if printed is not None else
                         confirmed_disc_baseline_tilt(img, fine=True) or parallel_print_frames_tilt(img)
                         or confirmed_disc_baseline_tilt(img, fine=True, contrast=True))
@@ -3317,7 +3371,7 @@ def main():
     # Sleeve 0.5.53, fact: the n-th part with the same name in scan order gets _n. Two parts run at once; whichever
     # finished first got the name without a number (Queen For A Day 2021: _insert was the lyric sheet of side B, scans
     # 35-38).
-    occ = max(1, a.occurrence)
+    occ = max(1, a.occurrence or 1)
     path = os.path.join(a.out, name + ('.png' if occ == 1 else f'_{occ}.png')); n = occ + 1
     while os.path.exists(path) and not a.decision:
         path = os.path.join(a.out, f'{name}_{n}.png'); n += 1

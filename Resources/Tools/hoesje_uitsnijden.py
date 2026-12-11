@@ -155,7 +155,7 @@ def maxi_front_rotation(mask):
     return 270 if first < last else 90
 
 
-def trim_maxi_edges(image, side):
+def trim_maxi_edges(image, side, *, return_transform=False):
     """Square the photographed card and preserve only its two die-cut notches."""
     if side not in ("links", "rechts"):
         raise ValueError("Kies links of rechts voor de maxi-inkepingen")
@@ -223,7 +223,7 @@ def trim_maxi_edges(image, side):
     top_notch[top_depth:] = False
     bottom_notch[:-bottom_depth] = False
     alpha[~(top_notch | bottom_notch)] = maximum
-    return trimmed
+    return (trimmed, transform) if return_transform else trimmed
 
 
 def scan_dpi(path):
@@ -244,9 +244,9 @@ def scan_dpi(path):
     return (x+y)/2
 
 
-def inset_edges(image, pixels):
+def inset_edges(image, pixels, *, return_origin=False):
     if not pixels:
-        return image
+        return (image, (0, 0)) if return_origin else image
     alpha = image[:, :, 3]
     diameter = 2*pixels+1
     kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (diameter, diameter))
@@ -256,7 +256,7 @@ def inset_edges(image, pixels):
         raise ValueError("De ingestelde marge laat geen hoesje over")
     result = image[y:y+h, x:x+w].copy()
     result[:, :, 3] = inset[y:y+h, x:x+w]
-    return result
+    return (result, (x, y)) if return_origin else result
 
 
 def trim_scan_fringe(image, dpi):

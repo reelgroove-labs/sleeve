@@ -59,7 +59,7 @@ def fast_vision_rows(photo, timeout=8):
     return result.stdout.splitlines()
 
 
-def printed_baseline(image, release_words, *, allow_title=False):
+def printed_baseline(image, release_words, *, allow_title=False, min_tracks=2, light_ink=False):
     """Return a clockwise correction supported by parallel track rows or the full release title."""
     from scan_upright import ocr_unavailable
 
@@ -67,6 +67,8 @@ def printed_baseline(image, release_words, *, allow_title=False):
         return None
     height, width = image.shape[:2]
     grey = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if light_ink:
+        grey = np.iinfo(grey.dtype).max - grey
     # Centre text can occur on either half. Exclude the circular rim when accepting rows.
     x0, x1 = round(.11 * width), round(.89 * width)
     y0, y1 = round(.12 * height), round(.88 * height)
@@ -121,13 +123,30 @@ def printed_baseline(image, release_words, *, allow_title=False):
             index = number[1].lower().replace('i', '1').replace('l', '1')
             votes.setdefault(index, angle)
     angles = list(votes.values())
-    if len(angles) >= 2:
+    if len(angles) >= min_tracks:
         agreed = [a for a in angles if abs(a - np.median(angles)) <= .38]
-        if len(agreed) >= max(2, len(angles) * .75):
+        if len(agreed) >= max(min_tracks, len(angles) * .75):
             return round(-float(np.median(agreed)), 2)
     if not angles and len(headings) == 1:
         return round(-headings[0], 2)
     return None
+
+
+def photo_track_baseline(image, release_words):
+    """Test a tilted photo alignment against independently read track rows."""
+    if sum(len(normal(track)) >= 8 for track in set(release_words[2:])) < 3:
+        return None
+    height, width = image.shape[:2]
+    middle = image[height//5:4*height//5, width//5:4*width//5, :3]
+    light_ink = np.median(middle) < .22 * np.iinfo(image.dtype).max
+    matches = []
+    for seed in (-11, 11):
+        transform = cv2.getRotationMatrix2D((width / 2, height / 2), -seed, 1)
+        preview = cv2.warpAffine(image[:, :, :3], transform, (width, height), flags=cv2.INTER_CUBIC)
+        correction = printed_baseline(preview, release_words, min_tracks=3, light_ink=light_ink)
+        if correction is not None:
+            matches.append(round(seed + correction, 2))
+    return matches[0] if len(matches) == 1 else None
 
 
 def release_track(text, tracks):
