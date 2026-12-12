@@ -113,7 +113,7 @@ def fit_edge(band, ppm):
 
 
 def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_side=None,
-                   flap_edge_fit=None, preview_border=cv.BORDER_CONSTANT):
+                   flap_edge_fit=None, fold_edge_fit=None, preview_border=cv.BORDER_CONSTANT):
     ppm = dpi / 25.4
     validate_jewelcase_size = coarse is None
     if coarse is None:
@@ -137,7 +137,8 @@ def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_si
             # The crease has already been found near the registered cover
             # seam. The opposite leaf can also have parallel print lines.
             radius = round(1.35 * ppm)
-            (slope, intercept), points = edge_fit(band[p-radius:p+radius+1], ppm)
+            measure_fold = fold_edge_fit or edge_fit
+            (slope, intercept), points = measure_fold(band[p-radius:p+radius+1], ppm)
             points[:, 1] += p - radius
             results.append(((slope, intercept + p - radius), points))
         else:
@@ -178,6 +179,196 @@ def paper_geometry(scan, dpi, margin, *, edge_fit=fit_edge, coarse=None, fold_si
 def crop_paper(scan, dpi, margin):
     matrix, size, _ = paper_geometry(scan, dpi, margin)
     return cv.warpPerspective(scan, matrix, size, flags=cv.INTER_CUBIC)
+
+
+def crop_paper_with_edge_check(scan, dpi, margin):
+    matrix, size, _ = paper_geometry(scan, dpi, margin)
+    marks = outside_print_marks(scan, matrix, size, dpi)
+    if marks:
+        recovered = recover_paper_outline(scan, matrix, size, dpi)
+        if recovered is not None:
+            corrected, corrected_size = recovered
+            if (retains_print_marks(marks, corrected @ np.linalg.inv(matrix), corrected_size)
+                    and not outside_print_marks(scan, corrected, corrected_size, dpi)
+                    and not outer_paper_edge_notes(scan, corrected, corrected_size, dpi)):
+                return cv.warpPerspective(scan, corrected, corrected_size, flags=cv.INTER_CUBIC), []
+    notes = outer_paper_edge_notes(scan, matrix, size, dpi)
+    notes.extend(f'possible printed marks remain outside the cut at the {side} edge in the source scan'
+                 for side in marks)
+    return cv.warpPerspective(scan, matrix, size, flags=cv.INTER_CUBIC), notes
+
+
+PAPER_SIDES = ('top', 'right', 'bottom', 'left')
+
+
+def source_edge_strip(scan, inverse, size, side, depths, positions):
+    """Sample a strip outside the cut, using the cut-to-source mapping."""
+    width, height = size
+    depth, along = np.meshgrid(depths, positions, indexing='ij')
+    x, y = {
+        'top': (along, -depth), 'right': (width-1+depth, along),
+        'bottom': (along, height-1+depth), 'left': (-depth, along),
+    }[side]
+    points = cv.perspectiveTransform(np.stack((x, y), axis=-1).reshape(1, -1, 2), inverse)
+    xs, ys = points.reshape(*x.shape, 2).transpose(2, 0, 1)
+    valid = (xs >= 1) & (xs < scan.shape[1]-2) & (ys >= 1) & (ys < scan.shape[0]-2)
+    return cv.remap(scan, xs, ys, cv.INTER_LINEAR), valid
+
+
+def recover_paper_outline(scan, matrix, size, dpi):
+    """Expand a suspected booklet crop only when all four outer edges agree."""
+    width, height = size
+    ppm = dpi / 25.4
+    inverse = np.linalg.inv(matrix)
+    depths = np.arange(1, 7.01, .1, dtype=np.float32) * ppm
+    offsets = []
+    transitions = []
+    for side, span in zip(PAPER_SIDES, (width, height, width, height)):
+        positions = np.linspace(.08, .92, 161, dtype=np.float32) * (span-1)
+        strip, valid = source_edge_strip(scan, inverse, size, side, depths, positions)
+        samples = strip.astype(np.float32) * (255/np.iinfo(scan.dtype).max)
+        candidates = []
+        for i in range(6, len(depths)-6):
+            if not valid[i-6:i+7].all():
+                continue
+            inside = np.median(samples[i-6:i-3], axis=0)
+            outside = np.median(samples[i+4:i+7], axis=0)
+            delta = outside - inside
+            transition = np.median(delta, axis=0)
+            channel = np.argmax(np.abs(transition))
+            step = delta[:, channel] * np.sign(transition[channel])
+            strength = abs(transition[channel])
+            drift = np.abs(samples[i-4, :, channel] - samples[i-6, :, channel])
+            drift += np.abs(samples[i+6, :, channel] - samples[i+4, :, channel])
+            if strength >= 1.8 and np.mean(step >= .8*strength) >= .94 and np.quantile(drift, .9) <= .2*strength:
+                # The strongest local slope locates the actual transition
+                # within the wider stable strip on either side.
+                local = np.median(samples[i-4:i+5, :, channel], axis=1)
+                slope = np.diff(local) * np.sign(transition[channel])
+                if slope.max() >= .25*strength:
+                    index = i-4 + int(np.argmax(slope))
+                    candidates.append((strength, (depths[index]+depths[index+1])/2, transition))
+        if not candidates:
+            return None
+        strength, distance, transition = max(candidates, key=lambda item: item[0])
+        if any(abs(other-distance) > .65*ppm and score >= .8*strength for score, other, _ in candidates):
+            return None
+        offsets.append(distance)
+        transitions.append(transition)
+
+    # A consistent change in paper/backing colour is independent of the
+    # orientation and colour of the printed artwork.
+    changes = np.asarray(transitions)
+    typical = np.median(changes, axis=0)
+    if np.any(np.linalg.norm(changes-typical, axis=1) > max(1.5, .25*np.linalg.norm(typical))):
+        return None
+    if np.ptp(offsets) > 1.25*ppm:
+        return None
+    top, right, bottom, left = np.asarray(offsets) - .5*ppm
+    new_size = (round(width+left+right), round(height+top+bottom))
+    if not all(115 <= dim/ppm <= 125 for dim in new_size):
+        return None
+    corners = np.float32([[-left, -top], [width-1+right, -top],
+                          [width-1+right, height-1+bottom], [-left, height-1+bottom]])
+    w, h = new_size
+    destination = np.float32([[0, 0], [w-1, 0], [w-1, h-1], [0, h-1]])
+    return cv.getPerspectiveTransform(corners, destination) @ matrix, new_size
+
+
+def outside_print_marks(scan, matrix, size, dpi):
+    """Look for repeated, compact high-contrast marks outside the cut."""
+    width, height = size
+    ppm = dpi / 25.4
+    inverse = np.linalg.inv(matrix)
+    radius = max(2, round(.35 * ppm))
+    depths = np.arange(max(1, round(.7 * ppm)-radius), round(7 * ppm)+radius+1, dtype=np.float32)
+    evidence = {}
+    corner_span = round(7*ppm)
+    for side, span in zip(PAPER_SIDES, (width, height, width, height)):
+        # Horizontal strips also cover the corner areas outside both axes.
+        # Vertical strips stop at the horizontal cut lines so a corner mark
+        # cannot corroborate itself by appearing in two strips.
+        extension = corner_span if side in ('top', 'bottom') else 0
+        positions = np.arange(-extension, span+extension, dtype=np.float32)
+        strip, valid = source_edge_strip(scan, inverse, size, side, depths, positions)
+        if strip.dtype == np.uint16:
+            strip = cv.convertScaleAbs(strip, alpha=255/65535)
+        background = cv.medianBlur(strip, 2*radius+1)
+        high_contrast = cv.absdiff(strip, background).max(axis=2) >= 38
+        valid = cv.erode(valid.astype(np.uint8), np.ones((3, 3), np.uint8))
+        _, _, boxes, centers = cv.connectedComponentsWithStats((high_contrast & (valid != 0)).astype(np.uint8))
+        marks = []
+        for (x, y, w, h, area), (cx, cy) in zip(boxes[1:], centers[1:]):
+            if (radius <= y and y+h <= len(depths)-radius and depths[y] >= .65*ppm
+                    and 0 < x and x+w < len(positions) and area >= max(3, .025*ppm**2)
+                    and min(w, h) >= max(2, .14*ppm) and max(w, h) <= 2.5*ppm
+                    and max(w, h) <= 5*min(w, h)):
+                bounds = (positions[x], positions[x+w-1], depths[y], depths[y+h-1])
+                marks.append((cx, cy, bounds))
+        if marks:
+            evidence[side] = marks
+
+    # Isolated marks can be dust. Check for a line of marks on one side,
+    # or marks at a similar distance from the cut on different sides.
+    confirmed = {}
+    for side, marks in evidence.items():
+        for x, y, (start, end, near, far) in marks:
+            aligned = sum(abs(cx-x) <= 12*ppm and abs(cy-y) <= .65*ppm
+                          for cx, cy, _ in marks) >= 3
+            repeated = any(abs(cy-y) <= .55*ppm
+                           for other, other_marks in evidence.items() if other != side
+                           for _, cy, _ in other_marks)
+            if aligned or repeated:
+                bounds = {
+                    'top': ((start, -far), (end, -near)),
+                    'right': ((width-1+near, start), (width-1+far, end)),
+                    'bottom': ((start, height-1+near), (end, height-1+far)),
+                    'left': ((-far, start), (-near, end)),
+                }[side]
+                confirmed.setdefault(side, []).append(bounds)
+    return confirmed
+
+
+def retains_print_marks(marks, transform, size):
+    width, height = size
+    corners = np.float32([(x, y) for boxes in marks.values()
+                          for ((left, top), (right, bottom)) in boxes
+                          for x in (left, right) for y in (top, bottom)])
+    mapped = cv.perspectiveTransform(corners[None], transform)[0]
+    return np.all((mapped >= .5) & (mapped <= (width-1.5, height-1.5)))
+
+
+def outer_paper_edge_notes(scan, matrix, size, dpi):
+    """Look outside the final cut for a second, sustained boundary in the source."""
+    width, height = size
+    ppm = dpi / 25.4
+    inverse = np.linalg.inv(matrix)
+    depths = np.arange(1.0, 7.01, .1, dtype=np.float32) * ppm
+    notes = []
+    for side, span in zip(PAPER_SIDES, (width, height, width, height)):
+        positions = np.linspace(.15, .85, 81, dtype=np.float32) * (span-1)
+        strip, valid = source_edge_strip(scan, inverse, size, side, depths, positions)
+        samples = strip.astype(np.float32)
+        samples *= 255 / np.iinfo(scan.dtype).max
+        # Compare narrow strips on either side of a possible boundary. Require
+        # a consistent step across the side, rather than a local speck or text.
+        for i in range(5, len(depths)-5):
+            supported = valid[i-5:i+6].all(axis=0)
+            if supported.sum() < .80 * len(positions):
+                continue
+            near = np.median(samples[i-5:i-2, supported], axis=0)
+            far = np.median(samples[i+3:i+6, supported], axis=0)
+            delta = far - near
+            typical = np.median(delta, axis=0)
+            channel = np.argmax(np.abs(typical))
+            change = delta[:, channel] * np.sign(typical[channel])
+            shoulder = samples[[i-5, i-3, i+3, i+5]][:, supported, channel]
+            drift = np.median(np.abs(shoulder[1]-shoulder[0]) + np.abs(shoulder[3]-shoulder[2]))
+            if np.mean(change >= 3) >= .75 and np.median(change) >= 3 + 2*drift:
+                notes.append(f'the {side} edge in the source scan has another continuous boundary outside '
+                             'the cut; the cut may follow the print instead of the paper')
+                break
+    return notes
 
 
 def _neutral_margin(band, slope, intercept, ppm):
@@ -356,14 +547,61 @@ def tight_paper_corners(scan, dpi, tray):
     return (corners, missing, soft) if valid else None
 
 
-def crop_tight_jewel_paper(scan, dpi, part):
+def shadow_overhang_insets(scan, matrix, size, dpi, excluded):
+    """Distinguish a sharp light-paper edge from the dark cast shadow beyond it."""
+    ppm = dpi/25.4
+    inverse = np.linalg.inv(matrix)
+    depths = np.arange(-round(2.4*ppm), round(2.4*ppm)+1, dtype=np.float32)
+    near = max(1, round(.10*ppm))
+    middle = max(near+1, round(.35*ppm))
+    far = round(.95*ppm)
+    candidates = np.flatnonzero((depths >= -1.35*ppm) & (depths <= -.25*ppm))
+    insets = []
+    width, height = map(int, size)
+    for index, (side, span) in enumerate(zip(PAPER_SIDES, (width, height, width, height))):
+        inset = 0
+        if index not in excluded:
+            positions = np.linspace(.08*span, .92*span, 101, dtype=np.float32)
+            strip, valid = source_edge_strip(scan, inverse, (width, height), side, depths, positions)
+            light = strip.mean(axis=2, dtype=np.float32)*(255/np.iinfo(scan.dtype).max)
+            drops = light[candidates-near]-light[candidates+near]
+            rows = candidates[np.argmax(drops, axis=0)]
+            columns = np.arange(len(positions))
+            paper = light[rows-middle, columns]
+            near_shadow = light[rows+middle, columns]
+            backing = light[rows+far+middle, columns]
+            sharp = light[rows-near, columns]-light[rows+near, columns]
+            # Require a pale inner surface, a dark narrow band and a bright
+            # recovery toward the backing, with the fall sharper than the rise.
+            recovery = np.diff(light, axis=0)
+            rise = np.max(np.where(
+                (depths[:-1, None] >= depths[rows])
+                & (depths[:-1, None] <= depths[rows]+(far+middle)), recovery, 0), axis=0)
+            supported = (valid[rows-middle, columns] & valid[rows+far+middle, columns]
+                         & (paper >= 175) & (near_shadow <= 110) & (backing >= 165)
+                         & (sharp >= 55) & (sharp >= 3*rise))
+            measured = depths[rows[supported]]
+            if len(measured) >= .78*len(positions) and np.ptp(np.percentile(measured, [10, 90])) <= .26*ppm:
+                inset = round(-float(np.median(measured))+.5*ppm)
+        insets.append(inset)
+    return insets
+
+
+def crop_tight_jewel_paper(scan, dpi, part, *, frame_guard=0):
     measured = tight_paper_corners(scan, dpi, part in ('back', 'inlay'))
     if measured is None:
         return None
     corners, missing, soft = measured
+    if frame_guard:
+        height, width = scan.shape[:2]
+        if missing or np.any(corners < frame_guard) or np.any(corners > (width-1-frame_guard, height-1-frame_guard)):
+            return None
     width, height, box = rectangle(corners)
     matrix = cv.getPerspectiveTransform(corners, box)
+    top, right, bottom, left = shadow_overhang_insets(scan, matrix, (width, height), dpi, missing + soft)
     cut = cv.warpPerspective(scan, matrix, (width, height), flags=cv.INTER_CUBIC)
+    if (top or right or bottom or left) and min(width-left-right, height-top-bottom)*25.4/dpi >= 113:
+        cut = cut[top:height-bottom, left:width-right].copy()
     names = ('top', 'right', 'bottom', 'left')
     notes = [f'the {names[side]} paper edge could not be separated from the scan boundary; '
              'all available print on that side was retained' for side in missing]

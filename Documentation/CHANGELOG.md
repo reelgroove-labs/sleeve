@@ -1,3 +1,9 @@
+# 0.5.91 — CD sleeve edges and disc alignment
+
+- Preserve coloured printing and lettering at measured maxi and cardsleeve edges.
+- Follow maxi insert folds and notches, and verify jewelcase cuts against the scan.
+- Refine CD spindle holes, printed rims and alignment on faint track text.
+
 # 0.5.90 — Project recovery and CD artwork
 
 - Keep the project open when saving fails and pause automatic retries until a save succeeds.

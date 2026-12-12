@@ -117,6 +117,69 @@ def trim_reflective_ring(scan, circle, scale):
     return (np.max(depth[adjacent])+1)*scale
 
 
+def offset_printed_circle(profiles, depths, coarse, ppm, rows, paper, trough, fade, peaks):
+    """Recover a uniform printed field when the existing cut crosses its edge."""
+    inner = profiles[depths < -.9 * ppm]
+    baseline = np.quantile(inner, .85)
+    contrast = paper - trough
+    if baseline < 205:
+        # A uniformly dark printed field has the opposite transition into
+        # bare metal. Multicoloured artwork cannot supply a common baseline.
+        baseline = np.median(inner)
+        if baseline > 55 or np.ptp(np.quantile(np.median(inner, axis=0), [.1, .9])) > 14:
+            return None
+        contrast = -contrast
+        fade = -fade
+        peaks = fade >= cv.dilate(fade, np.ones((3, 1), np.uint8)) - .002
+    positions = depths[rows, None]
+    candidates = (peaks & (abs(positions) < 2 * ppm) & (abs(paper-baseline) < 10) &
+                  (contrast > 18) & (fade > 3))
+    rays = np.arange(profiles.shape[1])
+    # Each profile is the median of ten angular samples.
+    angles = 2 * np.pi * (rays + .45) / len(rays)
+    unit = np.column_stack((np.cos(angles), np.sin(angles)))
+    indices = np.argmin(np.where(candidates, abs(positions), np.inf), axis=0)
+    supported = candidates[indices, rays]
+    if supported.mean() < .90:
+        return None
+    points = coarse[:2] + (coarse[2] + positions[indices]) * unit
+    try:
+        fitted = fit_label_circle(points[supported], coarse[:2], coarse[2])
+    except ValueError:
+        return None
+    # Rim letters can create a second edge. Select again against the circle
+    # and require the print-to-metal transition in every octant.
+    shift = fitted[:2] - coarse[:2]
+    along = unit @ shift
+    expected = along + np.sqrt(fitted[2]**2 - shift @ shift + along**2) - coarse[2]
+    inward, outward = np.quantile(expected, [.10, .90])
+    if inward > -.15 * ppm or outward < .25 * ppm or not 57.4 * ppm <= fitted[2] <= 59.4 * ppm:
+        return None
+    distance = abs(positions - expected)
+    indices = np.argmin(np.where(candidates, distance, np.inf), axis=0)
+    supported = candidates[indices, rays] & (distance[indices, rays] <= .25 * ppm)
+    if min(sector.mean() for sector in np.array_split(supported, 8)) < .80:
+        return None
+    # The unprinted rim has a bright reflection beyond the first band. A
+    # solid printed border can have the same first transition alone.
+    step = depths[1] - depths[0]
+    offsets = np.rint(np.linspace(.35, 2.1, 16) * ppm / step).astype(int)
+    outer_rows = np.minimum(rows[indices] + offsets[:, None], len(depths) - 1)
+    bright = np.quantile(profiles[outer_rows, rays], .85, axis=0)
+    if np.mean(supported & (bright - trough[indices, rays] >= 16)) < .60:
+        return None
+    points = coarse[:2] + (coarse[2] + positions[indices]) * unit
+    vectors = points[supported] - fitted[:2]
+    lengths = np.linalg.norm(vectors, axis=1)
+    design = np.column_stack((vectors / lengths[:, None], np.ones(len(lengths))))
+    fitted += np.linalg.lstsq(design, lengths - fitted[2], rcond=None)[0]
+    residual = np.linalg.norm(points[supported] - fitted[:2], axis=1) - fitted[2]
+    # The printed field can deviate slightly from a perfect circle. Keep the
+    # antialiased boundary on the printed side, even along the inward arcs.
+    fitted[2] -= .09 * ppm + max(0, -np.quantile(residual, .005))
+    return fitted
+
+
 def printed_rim_circle(scan, coarse, dpi):
     """Measure the edge of a light printed field followed by a reflective rim."""
     ppm = dpi / 25.4
@@ -143,6 +206,9 @@ def printed_rim_circle(scan, coarse, dpi):
     fade = -np.gradient(profiles, axis=0)[rows]
     peaks = fade >= cv.dilate(fade, np.ones((3, 1), np.uint8)) - .002
     positions = depths[rows, None]
+    offset = offset_printed_circle(profiles, depths, coarse, ppm, rows, paper, trough, fade, peaks)
+    if offset is not None:
+        return offset
     possible = peaks & (positions >= -2.75 * ppm) & (positions <= .65 * ppm)
     strong = possible & (paper > 184) & (paper - trough >= 36) & (reflection - trough >= 17) & (fade >= 4)
     spokes = unit[::10]
@@ -295,11 +361,13 @@ def fit_center_hole(gray, seed, label_radius, dpi_at_preview, directions):
     return circle
 
 
-def refine_hole_wall(scan, hole, dpi):
-    """Use a strongly supported native-resolution circle near the preview fit."""
+def native_hole_wall(scan, hole, dpi):
+    """Measure a strongly supported spindle wall near the supplied centre."""
     ppm = dpi / 25.4
     x, y = np.rint(hole[:2]).astype(int)
     extent = round(11 * ppm)
+    if min(x, y, scan.shape[1] - x, scan.shape[0] - y) < extent:
+        return None
     window = scan[y-extent:y+extent, x-extent:x+extent]
     gray = cv.cvtColor(window, cv.COLOR_BGR2GRAY)
     gray = np.rint(gray.astype(np.float32) * (255 / np.iinfo(scan.dtype).max)).astype(np.uint8)
@@ -313,7 +381,7 @@ def refine_hole_wall(scan, hole, dpi):
         candidate = circles[0, 0] + (x-extent, y-extent, 0)
         if np.linalg.norm(candidate[:2] - hole[:2]) <= .9 * ppm:
             return candidate
-    return hole
+    return None
 
 
 def clean_thin_rim(result, alpha, center, radius, dpi):
@@ -553,7 +621,9 @@ def crop_disc(scan,dpi):
 
     # The physical hole must not share the label center or its fit.
     hole = fit_center_hole(gray, seed, radius, dpi*scale, directions) / scale
-    hole = refine_hole_wall(scan, hole, dpi)
+    wall = native_hole_wall(scan, hole, dpi)
+    if wall is not None:
+        hole = wall
 
     x, y, w, h = cv.boundingRect(outline.astype(np.float32))
     padding = 2

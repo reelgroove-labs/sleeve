@@ -1984,12 +1984,22 @@ def main():
                 # stays. If it cannot be seen: the standard in the centre (a CD is concentric). 0.1 mm is added below.
                 # Measure on the full scan: at the working resolution (300 dpi) the thin wall is gone (Places To Go
                 # and three others: 0.15 mm off).
-                circle = wall_circle(full_bgr if F > 1.0 else bgr, (x0f + n / 2) * F, (y0f + n / 2) * F, hole_mm / 2 * px_mm * F, px_mm * F)
+                source = full_bgr if F > 1.0 else bgr
+                seed = ((x0f + n / 2) * F, (y0f + n / 2) * F, hole_mm / 2 * px_mm * F)
+                circle = wall_circle(source, *seed, px_mm * F)
+                if circle is None:
+                    # A broad translucent lip can have too little fine texture for
+                    # the sharpness fit. Measure its enclosing edge at source DPI.
+                    from cd_uitsnijden import native_hole_wall
+                    measured = native_hole_wall(source, seed, dpi * F)
+                    if measured is not None:
+                        circle = tuple(measured)
                 circle = circle and (circle[0] / F - x0f, circle[1] / F - y0f, circle[2] / F)
                 hcx, hcy, hr = circle or (n / 2, n / 2, hole_mm / 2 * px_mm)
                 hr -= (.1 + (WALL_KEEP_MM if circle else 0)) * px_mm
                 if circle:
                     # The native-resolution fit supersedes the earlier fallback.
+                    result.pop('hole_moved_mm', None)
                     result['why'] = [note for note in result.get('why', [])
                                      if note != 'centre hole: edge not clearly measured; cut at the standard size']
                 result['hole_on_wall'] = bool(circle)

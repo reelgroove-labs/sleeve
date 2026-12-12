@@ -18,9 +18,22 @@ def crop(path, part, fmt, dpi):
         return None
     source = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if (jewel and source is not None and source.ndim == 3
-            and source.shape[2] == 4 and source.dtype in (np.uint8, np.uint16)
-            and source[:, :, 3].min() == np.iinfo(source.dtype).max):
-        source = cv2.cvtColor(source, cv2.COLOR_BGRA2BGR)
+            and source.shape[2] == 4 and source.dtype in (np.uint8, np.uint16)):
+        alpha = source[:, :, 3]
+        opaque = np.iinfo(source.dtype).max
+        if alpha.min() == opaque:
+            source = cv2.cvtColor(source, cv2.COLOR_BGRA2BGR)
+        elif (part in ('back', 'inlay') and min(alpha.shape) > 8
+              and alpha[2:-2, 2:-2].min() == opaque):
+            # Photo editors can leave a few transparent pixels at the scan
+            # frame. Use a confirmed full tray outline only when the cubic
+            # sampling footprint stays clear of that frame.
+            from jewelcase_uitsnijden import crop_tight_jewel_paper
+            tray = crop_tight_jewel_paper(cv2.cvtColor(source, cv2.COLOR_BGRA2BGR), dpi, part,
+                                         frame_guard=4)
+            if tray is not None:
+                image, notes = tray
+                return image, 'jewelcase paper', notes
     if source is None or source.ndim != 3 or source.shape[2] != 3 or source.dtype not in (np.uint8, np.uint16):
         return None
     if disc:
@@ -44,9 +57,14 @@ def crop(path, part, fmt, dpi):
                 if result is not None:
                     return result
         if jewel:
-            from jewelcase_uitsnijden import crop_paper, crop_tight_jewel_paper, crop_tight_tray_card
+            from jewelcase_uitsnijden import crop_paper_with_edge_check, crop_tight_jewel_paper, crop_tight_tray_card
             try:
-                return crop_paper(source, dpi, .5), 'jewelcase paper'
+                image, notes = crop_paper_with_edge_check(source, dpi, .5)
+                # The standard booklet starts at 117 mm. Allow the 1 mm total
+                # inset and 1 mm of tolerance, but review smaller front panels.
+                if (part == 'front' or part == 'booklet' or part.startswith('booklet_')) and min(image.shape[:2]) * 25.4 / dpi < 115:
+                    notes.append('the cut is shorter than 115 mm on one side; check whether it follows the print instead of the paper')
+                return (image, 'jewelcase paper', notes) if notes else (image, 'jewelcase paper')
             except ValueError:
                 tight = crop_tight_jewel_paper(source, dpi, part)
                 if tight is not None:

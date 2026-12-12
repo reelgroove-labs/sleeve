@@ -78,6 +78,39 @@ assert np.max(np.abs(np.diff(measured[60:80]))) <= 2
 square_depth = np.r_[np.full(72, 16.), np.zeros(928)]
 assert np.count_nonzero(notch_depths(square_depth, 12, min_length=5)) == 72
 
+# Quantized detector plateaus should be replaced only if the underlying
+# scan shows a coherent diagonal within those same measurements.
+x = np.arange(1000)
+physical = np.clip(24-.6*(x-76), 0, 24)
+sampled = np.clip(26-.6*(7*(x//7)-76), 0, 26)
+band = np.where(np.arange(64)[:, None] >= 12+physical, 225, 245).astype(np.uint8)
+band = cv2.cvtColor(band, cv2.COLOR_GRAY2BGR)
+rough = notch_depths(sampled, 12, min_length=5)
+refined = notch_depths(sampled, 12, min_length=5, band=band)
+assert not np.array_equal(refined, rough)
+assert np.all(abs(refined[88:107]-np.rint(physical[88:107]+6)) <= 1)
+assert np.array_equal(notch_depths(sampled, 12, min_length=5,
+                                  band=np.full_like(band, 244)), rough)
+
+# Dark printing on the adjacent leaf can pull the crease measurement
+# outward. Only a separate, continuous transition confirms the insert face.
+from scan_cd_sheet import fit_insert_fold
+from unittest.mock import patch
+band = np.full((90, 1000, 3), 235, np.uint8)
+for x in range(band.shape[1]):
+    band[22:round(31 + .003*x), x] = 38
+seed = (np.array((0., 22.)), np.empty((0, 2)))
+with patch('scan_cd_sheet.quiet_paper_edge', return_value=seed):
+    line, samples = fit_insert_fold(band, 12)
+    assert len(samples) >= 70 and abs(np.polyval(line, 500) - 32.5) <= 2
+    gutter = np.full((90, 1000, 3), 235, np.uint8)
+    gutter[:22] = 55
+    gutter[22:26] = 220
+    gutter[26:34] = 33
+    assert np.array_equal(fit_insert_fold(gutter, 12)[0], seed[0])
+    band[:, :700] = 235
+    assert np.array_equal(fit_insert_fold(band, 12)[0], seed[0])
+
 # A scan can make a circular sticker slightly oval. Recover the native
 # edge from a rough circle, on both black and white paper. A missing
 # quarter of the edge must not become a clean crop.
@@ -96,3 +129,144 @@ for paper in ((240, 240, 240), (16, 16, 16)):
     assert not np.any(np.all(sticker[opaque, :3] == (145, 189, 225), axis=1))
     sample[:505, :490] = backing[:505, :490]
     assert refine_sticker_edge(sample, 497, 510, 355, 23.62) is None
+
+# The paper ridge can tilt relative to the print outline. A stroke cut by
+# the nominal front crop, or print crossing an insert crease, supplies
+# independent evidence before the corresponding left edge can move.
+from scan_cd_maxi_edge import recover_open_leaf
+ppm = 10
+height, width = 1100, 1700
+ys, xs = np.ogrid[:height, :width]
+cut_x = 130
+source_to_crop = np.float64([[1, 0, -cut_x], [0, 1, 0], [0, 0, 1]])
+size = (1500, height)
+
+for front in (True, False):
+    ridge = (cut_x-38 if front else cut_x+17) + .008*ys
+    distance = xs-ridge
+    outside = np.asarray((246, 246, 246) if front else (170, 192, 220))
+    inside = np.asarray((246, 247, 248))
+    sample = np.where((distance < 0)[:, :, None], outside, inside).astype(np.uint8)
+    sample[np.abs(distance) < 2] = 254
+    if front:
+        keep, same = recover_open_leaf(sample, source_to_crop, size, ppm, front)
+        assert np.array_equal(keep, source_to_crop) and same == size
+        sample[(distance > 4) & (distance < 9) & (ys > 130) & (ys < 430)] = 40
+    cut, new_size = recover_open_leaf(sample, source_to_crop, size, ppm, front)
+    assert new_size != size
+    measured = cv2.perspectiveTransform(np.float32([[[0, 200], [0, 800]]]), np.linalg.inv(cut))[0,:,0]
+    offset = measured - ridge[[200, 800], 0]
+    if front:
+        assert np.all((offset >= 0) & (offset < 4)), offset
+    else:
+        assert np.max(abs(offset - .5*ppm)) <= 2, offset
+    # A short local reflection elsewhere in the artwork cannot establish an edge.
+    sample[:450] = 245
+    sample[650:] = 245
+    keep, same = recover_open_leaf(sample, source_to_crop, size, ppm, front)
+    assert np.array_equal(keep, source_to_crop) and same == size
+
+from scan_cd_maxi_edge import paper_ridge, worn_fold_width
+# Two equally supported raised lines leave the paper boundary ambiguous.
+two_ridges = np.full((1100, 161, 3), 245, np.uint8)
+two_ridges[:, 34:39] = 254
+two_ridges[:, 55:60] = 254
+assert paper_ridge(two_ridges, 10, True) is None
+
+ppm = 24
+height, center = 1800, 72
+rows, cols = np.ogrid[:height, :2*center+1]
+paper = np.where(cols >= center+12, 244, 23).astype(np.uint8)
+paper = np.repeat(paper, height, axis=0)
+for irregular in (False, True):
+    start = center-7 + (4*np.sin(rows/110) if irregular else 0)
+    # A bright strip on the dark leaf, with unbroken dark print after it.
+    stripe = ((cols >= start) & (cols <= center+4))
+    sample = cv2.cvtColor(np.where(stripe, 110, paper).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    removed = worn_fold_width(sample, ppm)
+    if irregular:
+        assert 6 <= removed <= 14, removed
+        sample[:, center+12:] = 23
+        assert worn_fold_width(sample, ppm) == 0
+    else:
+        assert removed == 0
+
+from maxi_single_insert import trim_fold_fringe
+# A broad, soft paper shadow can follow a distinct narrow native fringe.
+sample = np.full((800, 100, 4), 245, np.uint8)
+sample[:, :, 3] = 255
+sample[:, :2, :3] = 195
+sample[:, 2:30, :3] = 238
+assert sample.shape[1] - trim_fold_fringe(sample, 600, include_broad_shadow=False).shape[1] in (2, 3)
+
+# Unfolded paper corners have flat runs and a diagonal shoulder. An isolated
+# dusty patch on the glass must not become an opaque protrusion.
+from scan_cd_sheet import reverse_spread_recess
+
+band = np.full((120, 420, 3), 246, np.uint8)
+edge = np.clip(np.round(59 - .65 * (np.arange(420) - 180)), 36, 59).astype(int)
+for col, row in enumerate(edge):
+    band[row:, col] = (148, 166, 188)
+reference = reverse_spread_recess(band, 40, 10)
+band[31:36, 75:84] = (100, 130, 170)
+dusty = reverse_spread_recess(band, 40, 10)
+assert np.allclose(reference, dusty, atol=.5)
+assert np.max(abs(reference[25:400] - np.maximum(0, edge[25:400] - 35))) < 3.5
+missing_edge = band.copy()
+missing_edge[:, 100:132] = 246
+for unsupported in (np.full_like(band, 246), missing_edge):
+    try:
+        reverse_spread_recess(unsupported, 40, 10)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('The background alone is not evidence of a paper recess')
+
+# The diagnostic follows the final alpha edge and never changes pixels.
+from scan_cd_maxi_edge import audit_open_leaf
+
+alpha = np.full((800, 900), 255, np.uint8)
+source = np.zeros((900, 1100, 3), np.uint8)
+with patch('scan_cd_maxi_edge.paper_ridge', return_value=np.array([0., 72.])), \
+     patch('scan_cd_maxi_edge.replacement_cut', return_value=np.array([-15., -12.])) as measure:
+    audit = audit_open_leaf(source, np.eye(3), alpha, 10, True)
+    assert audit['reason'] == 'flap_print_outside_cut'
+    assert audit['proposed_offset_mm'] == [-1.5, -1.2]
+    assert np.all(alpha == 255)
+    alpha[400, 0] = 0
+    assert audit_open_leaf(source, np.eye(3), alpha, 10, True)['status'] == 'unmeasured'
+    measure.assert_called_once()
+
+alpha[400, 0] = 255
+for offset, expected in (
+    (None, 'confirmed'),
+    (np.array([.5, 1.5]), 'confirmed'),
+    (np.array([-10., 10.]), 'unmeasured'),
+):
+    with patch('scan_cd_maxi_edge.paper_ridge', return_value=np.array([0., 75.])), \
+         patch('scan_cd_maxi_edge.replacement_cut', return_value=offset):
+        report = audit_open_leaf(source, np.eye(3), alpha, 10, True)
+        assert report['status'] == expected, report
+        assert report['side'] == 'left', report
+        if offset is None:
+            assert report['measured_margin_mm'] == [.5, .5], report
+        else:
+            assert report['proposed_offset_mm'] == (offset / 10).tolist(), report
+
+with patch('scan_cd_maxi_edge.paper_ridge', return_value=None):
+    assert audit_open_leaf(source, np.eye(3), alpha, 10, True)['status'] == 'unmeasured'
+
+# Pale coloured printing continues across the cut on a well-supported flap.
+from scan_cd_maxi_edge import clipped_colour_field
+
+band = np.full((800, 161, 3), 246, np.uint8)
+edge = np.full(len(band), 65.)
+band[200:650, 73:105] = (170, 212, 239)
+assert clipped_colour_field(band, edge, 10)
+# Printing ending at the cut, a scanner speck, or a cut at the usual margin
+# cannot establish that a broad coloured area was lost.
+assert not clipped_colour_field(band, edge + 10, 10)
+band[:, :80] = 246
+assert not clipped_colour_field(band, edge, 10)
+band[440:450, 73:80] = (170, 212, 239)
+assert not clipped_colour_field(band, edge, 10)

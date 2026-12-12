@@ -92,6 +92,11 @@ _o = R.widen_hole(_d, 10.0); _ys, _xs = _np.nonzero(_o[:, :, 3] < 128)
 assert abs(2 * (len(_xs) / _np.pi) ** .5 - 160) < 1 and abs(_xs.mean() - 603) < 1, (len(_xs), _xs.mean())
 assert (_o[:500] == _d[:500]).all()
 assert (R.widen_hole(_np.full((1200, 1200, 4), 255, _np.uint8), 10.0) == 255).all()       # no hole: do nothing
+# Finishing a measured spindle wall preserves the native cut; an unmeasured
+# hole still follows the standard fallback setting.
+_measured = {'stack_ring': 'kept', 'hole_on_wall': True}
+assert np.array_equal(R.finish_legacy_disc_crop(_d, _measured, 254, True), _d)
+assert np.array_equal(R.finish_legacy_disc_crop(_d, {'stack_ring': 'kept'}, 254, True), _o)
 # test_clear_ring: the clear plastic is removed up to the print (here 0.3 mm off centre); print on the plastic: do
 # nothing
 _yy, _xx = _np.mgrid[:1200, :1200]; _q = _np.hypot(_xx - 599.5, _yy - 599.5)
@@ -235,3 +240,17 @@ with patch('scan_disc_baseline.fast_vision_rows', side_effect=[[], [first, secon
 with patch('scan_disc_baseline.fast_vision_rows') as read:
     assert faint_track_turn(np.full_like(input_disc, 200), terms) is None
     read.assert_not_called()
+
+
+# Photo alignment already establishes the direction; refine only from
+# matching tracks, even if axis-aligned OCR boxes touch after rotation.
+tilted_dark = cv2.warpAffine(dark, cv2.getRotationMatrix2D((500, 500), -2, 1),
+                             (1000, 1000), borderMode=cv2.BORDER_REPLICATE)
+touching = [vision_line(track_names[0], 223, 269, 674, 324),
+            vision_line(track_names[1], 223, 322, 568, 376)]
+with patch('scan_disc_baseline.fast_vision_rows', return_value=touching) as read:
+    result = faint_track_turn(tilted_dark, terms, photo_aligned=True)
+    assert result is not None and abs(result[0]+2) < .3, result
+    read.assert_called_once()
+with patch('scan_disc_baseline.fast_vision_rows', return_value=touching[:1]):
+    assert faint_track_turn(tilted_dark, terms, photo_aligned=True) is None

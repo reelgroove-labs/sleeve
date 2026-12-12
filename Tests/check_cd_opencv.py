@@ -43,18 +43,85 @@ with patch.object(cv2,'imread',return_value=card), \
 for part in ('front', 'insert', 'back', 'inlay', 'booklet_01'):
     with patch.object(cv2,'imread',return_value=card), \
          patch.object(scan_cd_opencv,'crop_maxi',side_effect=ValueError('not a maxi')), \
-         patch('jewelcase_uitsnijden.crop_paper',return_value=card) as cut:
+         patch('jewelcase_uitsnijden.crop_paper_with_edge_check',return_value=(card, [])) as cut:
         assert scan_cd_opencv.crop('jewel.tif',part,'cd',254)[1] == 'jewelcase paper'
         cut.assert_called_once_with(card,254,.5)
 with patch.object(cv2,'imread',return_value=card), \
      patch.object(scan_cd_opencv,'crop_maxi',return_value=(card,'maxi front')), \
-     patch('jewelcase_uitsnijden.crop_paper') as cut:
+     patch('jewelcase_uitsnijden.crop_paper_with_edge_check') as cut:
     assert scan_cd_opencv.crop('maxi.tif','front','cd',254)[1] == 'maxi front'
     cut.assert_not_called()
 with patch.object(cv2,'imread',return_value=card), \
      patch.object(scan_cd_opencv,'crop_maxi',return_value=None), \
-     patch('jewelcase_uitsnijden.crop_paper',side_effect=ValueError('no reliable edge')):
+     patch('jewelcase_uitsnijden.crop_paper_with_edge_check',side_effect=ValueError('no reliable edge')):
     assert scan_cd_opencv.crop('promo.tif','front','cd',254) is None
+# A dark printed rectangle can be mistaken for the edge of pale paper.
+# The same artwork on a visibly different backing should produce no warning.
+pale_scan = np.full((1600, 1600, 3), 245, dtype=np.uint8)
+pale_scan[200:1400, 200:1400] = 241
+pale_scan[230:1370, 230:1370] = (50, 65, 56)
+contrast_scan = pale_scan.copy()
+contrast_scan[:200] = contrast_scan[1400:] = 190
+contrast_scan[:, :200] = contrast_scan[:, 1400:] = 190
+for scan, expected_size, expected_notes in ((pale_scan, 1131, 5), (contrast_scan, 1191, 0)):
+    with patch.object(cv2, 'imread', return_value=scan):
+        image, backend, *notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+    assert backend == 'jewelcase paper' and image.shape[:2] == (expected_size,) * 2
+    assert len(notes[0] if notes else []) == expected_notes
+
+# With even less contrast the outer line is below the detector's threshold,
+# but a front of this size still needs review.
+pale_scan[pale_scan == 241] = 243
+with patch.object(cv2, 'imread', return_value=pale_scan):
+    image, backend, notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+assert len(notes) == 1 and 'shorter than 115 mm' in notes[0]
+
+# The artwork can yield a plausible booklet size even when small printed
+# details sit outside it. Scattered specks on the glass are insufficient evidence.
+nearly_white = np.full((1600, 1600, 3), 245, dtype=np.uint8)
+nearly_white[200:1400, 200:1400] = 243
+nearly_white[215:1385, 215:1385] = (50, 65, 56)
+cv2.circle(nearly_white, (500, 177), 1, (20, 20, 20), -1)
+cv2.circle(nearly_white, (167, 800), 1, (20, 20, 20), -1)
+with patch.object(cv2, 'imread', return_value=nearly_white):
+    image, backend, *notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+assert image.shape[:2] == (1159, 1159) and not notes
+for position in ((800, 207), (207, 800), (1392, 800), (800, 1392)):
+    cv2.circle(nearly_white, position, 1, (20, 30, 225), -1)
+with patch.object(cv2, 'imread', return_value=nearly_white):
+    image, backend, *notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+assert image.shape[:2] == (1190, 1190) and not notes
+red = (image[:, :, 2] > 175) & (image[:, :, 0] < 65)
+assert all(edge.any() for edge in (red[:5], red[-5:], red[:, :5], red[:, -5:]))
+# The same loss can occur close to the corners rather than at edge middles.
+corner_marks = nearly_white.copy()
+corner_marks[(corner_marks[:, :, 2] > 175) & (corner_marks[:, :, 0] < 65)] = 243
+for position in ((220, 207), (1392, 220), (1379, 1392), (207, 1379)):
+    cv2.circle(corner_marks, position, 1, (20, 30, 225), -1)
+with patch.object(cv2, 'imread', return_value=corner_marks):
+    image, backend, *notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+assert image.shape[:2] == (1190, 1190) and not notes
+red = (image[:, :, 2] > 175) & (image[:, :, 0] < 65)
+assert all(edge.any() for edge in (red[:5], red[-5:], red[:, :5], red[:, -5:]))
+
+# A second physical contour is insufficient when the proposed inset would
+# still cut the detected marks.
+edge_marks = nearly_white.copy()
+edge_marks[(edge_marks[:, :, 2] > 175) & (edge_marks[:, :, 0] < 65)] = 243
+for position in ((800, 202), (202, 800), (1397, 800), (800, 1397)):
+    cv2.circle(edge_marks, position, 1, (20, 30, 225), -1)
+with patch.object(cv2, 'imread', return_value=edge_marks):
+    image, backend, notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+assert image.shape[:2] == (1159, 1159)
+assert len(notes) == 4 and all('possible printed marks' in note for note in notes)
+
+# Without a separately measurable boundary, keep the warning and original cut.
+nearly_white[nearly_white == 243] = 245
+with patch.object(cv2, 'imread', return_value=nearly_white):
+    image, backend, notes = scan_cd_opencv.crop('jewel.tif', 'front', 'cd', 254)
+assert max(image.shape[:2]) < 1170, image.shape
+assert len(notes) == 4 and all('possible printed marks' in note for note in notes)
+
 # Dark tray stock reaching the right scan edge. The bright printed line
 # inside the right spine must not substitute for the missing outer edge.
 from jewelcase_uitsnijden import crop_tight_tray_card
@@ -90,6 +157,37 @@ result, notes = crop_tight_jewel_paper(tilted,254,'back')
 assert not notes and np.max(np.abs(np.array(result.shape[:2])-[1180,1500])) < 4
 assert np.any(result[500,:23,0] < 60)
 
+# Transparent specks at the scan frame must not send an otherwise opaque
+# tray card to a crop that can mistake its spines for backing.
+tray_rgba = cv2.cvtColor(tilted, cv2.COLOR_BGR2BGRA)
+tray_rgba[0, :20, 3] = 0
+tray_rgba[-1, -3:, 3] = 127
+for part in ('back', 'inlay'):
+    with patch.object(cv2, 'imread', return_value=tray_rgba):
+        recovered, kind, tray_notes = scan_cd_opencv.crop('tray.png', part, 'cd', 254)
+    assert kind == 'jewelcase paper' and not tray_notes
+    assert np.array_equal(recovered, result)
+with patch.object(cv2, 'imread', return_value=tray_rgba):
+    assert scan_cd_opencv.crop('tray.png', 'front', 'cd', 254) is None
+tray_rgba[10, 10, 3] = 0
+with patch.object(cv2, 'imread', return_value=tray_rgba):
+    assert scan_cd_opencv.crop('tray.png', 'back', 'cd', 254) is None
+border_corners = np.float32([[3, 10], [1503, 10], [1503, 1190], [3, 1190]])
+with patch('jewelcase_uitsnijden.tight_paper_corners', return_value=(border_corners, [], [])):
+    assert crop_tight_jewel_paper(tilted, 254, 'back', frame_guard=4) is None
+
+# A light paper edge followed by a dark cast shadow is distinct from a
+# printed black band that ends abruptly at the backing.
+from jewelcase_uitsnijden import shadow_overhang_insets
+shadow_scan = np.full((1300, 1300, 3), 230, np.uint8)
+shadow_scan[1233:1268] = np.rint(36+194*np.linspace(0, 1, 35)**1.5).astype(np.uint8)[:, None, None]
+transform = np.float64([[1, 0, -50], [0, 1, -50], [0, 0, 1]])
+measured = shadow_overhang_insets(shadow_scan, transform, (1200, 1200), 600, [])
+assert measured[:2] == [0, 0] and 27 <= measured[2] <= 31 and measured[3] == 0, measured
+assert shadow_overhang_insets(shadow_scan, transform, (1200, 1200), 600, [2]) == [0, 0, 0, 0]
+shadow_scan[1233:1268] = 36
+assert shadow_overhang_insets(shadow_scan, transform, (1200, 1200), 600, []) == [0, 0, 0, 0]
+
 # An unresolved line with scanner backing still present at the frame is not
 # a clipped original. Let the standard crop inspect the shadow and paper.
 with patch('jewelcase_uitsnijden._parallel_frame_edge',
@@ -104,6 +202,65 @@ gradient = 180+65/(1+np.exp(-(yy-(53+.025*xx))/4))
 band = cv2.cvtColor(np.rint(gradient).astype(np.uint8), cv2.COLOR_GRAY2BGR)
 refined, diffuse = _refine_parallel_edge(band, (.035, 41), 600/25.4)
 assert diffuse and abs(refined[0]-.025) < .002 and abs(refined[1]-53) < 2
+
+# Dark scanner shadow can be smoother than the card even when their
+# median tones are similar. The card edge must have distributed support.
+from kartonnen_single import contains_coloured_print, textured_shadow_boundary
+scan_band = np.full((154, 1500, 3), 245, np.uint8)
+scan_band[32:71] = np.linspace(240, 82, 39).astype(np.uint8)[:, None, None]
+scan_band[71:] = (86+(np.arange(1500)%2)*20).astype(np.uint8)[None, :, None]
+line, support = textured_shadow_boundary(scan_band, 24)
+assert len(support) >= 10 and abs(np.polyval(line, 750)-71) <= 5, line
+scan_band[71:, 250:] = 94
+assert textured_shadow_boundary(scan_band, 24) is None
+
+# A run of coloured ink between the two edge candidates is not scanner shadow.
+outer, inner = (0, 40), (0, 65)
+assert not contains_coloured_print(scan_band, outer, inner, 24)
+scan_band[47:53, 300:340] = (120, 55, 25)
+assert not contains_coloured_print(scan_band, outer, inner, 24)
+scan_band[47:53, 300:410] = (120, 55, 25)
+assert contains_coloured_print(scan_band, outer, inner, 24)
+assert contains_coloured_print(scan_band.astype(np.uint16)*257, outer, inner, 24)
+
+# A pale printed face can lack the coarse texture needed for a dark-card edge.
+# Its smooth shadow falls away from the lid, then brightens on the card.
+from kartonnen_single import pale_card_shadow, protect_card_lettering
+profile = np.interp(np.arange(154), [0, 40, 74, 94, 153], [245, 220, 136, 225, 230])
+pale = np.repeat(np.uint8(profile)[:, None, None], 1400, axis=1).repeat(3, axis=2)
+coarse = np.array([0., 48.])
+surface = pale_card_shadow(pale, 24, coarse)
+assert surface is not None and abs(np.polyval(surface[0], 700)-74) < 1
+with_ink = pale.copy()
+with_ink[54:64, 250:450] = (120, 55, 25)
+assert pale_card_shadow(with_ink, 24, coarse) is None
+pale[74:] = pale[74]
+assert pale_card_shadow(pale, 24, coarse) is None
+
+# A reliably measured earlier surface must win when the regular edge and
+# its inset would cut a sustained line of small printed characters.
+credits = np.full((154, 1400, 3), 205, np.uint8)
+for x in range(40, 1300, 120):
+    cv2.putText(credits, 'Credit', (x, 109), cv2.FONT_HERSHEY_SIMPLEX, .7, (35, 35, 35), 1)
+regular = np.array([0., 91.])
+surface = (np.array([0., 82.]), np.array([[0, 82], [1399, 82]]))
+protected = protect_card_lettering(credits, 24, regular, surface, .5)
+assert protected is not None and 82 <= np.polyval(protected[0], 700)+12 <= 92
+assert protect_card_lettering(credits, 24, np.array([0., 65.]), surface, .5) is None
+credits[:, 250:] = 205
+assert protect_card_lettering(credits, 24, regular, surface, .5) is None
+
+# A recovered line can also cross an adjacent side. Keep its final two
+# strokes without extending a side for an uninterrupted dark stock edge.
+from kartonnen_single import terminal_ink_extent
+end = np.full((78, 82, 3), 215, np.uint8)
+end[:, 69:] = 53
+end[26:45, 43:47] = end[26:30, 43:55] = end[26:45, 52:56] = 40
+end[23:45, 60:63] = 40
+assert terminal_ink_extent(end, 48, 24, 17) == 17
+end[:, 40:69] = 215
+assert terminal_ink_extent(end, 48, 24, 17) == 0
+
 
 # A continuous metallic rim qualifies. A short stroke or a dark band without recovery does not.
 from cd_uitsnijden import printed_rim_circle, reflective_rim_inset
@@ -133,5 +290,22 @@ fitted = printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi)
 assert np.linalg.norm(fitted[:2] - print_center) < .5, fitted
 assert print_radius - .25 * ppm < fitted[2] < print_radius, fitted
 gray[depth >= 0] = 70
+assert printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi) is None
+# A laterally displaced pale print can cross the old circle. Keep the
+# letters on the tight side and remove the metal on the opposite side.
+coarse = np.array([print_center[0] - .8*ppm, print_center[1], print_radius])
+gray = np.select([depth < 0, depth < .8*ppm], [231, 110], default=241).astype(np.uint8)
+cv2.circle(gray, (int(print_center[0]+print_radius-6), print_center[1]), 2, 45, -1)
+fitted = printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi)
+assert fitted is not None and np.linalg.norm(fitted[:2]-print_center) < .6, fitted
+assert print_radius-.25*ppm < fitted[2] < print_radius
+gray[depth >= 0] = 90
+assert printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi) is None
+# Dark ink ending at bare metal has reversed contrast, followed by a
+# brighter reflection. The crop follows the same displaced centre.
+gray = np.select([depth < 0, depth < .8*ppm], [17, 100], default=230).astype(np.uint8)
+fitted = printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi)
+assert fitted is not None and np.linalg.norm(fitted[:2]-print_center) < .6, fitted
+gray[depth >= 0] = 100
 assert printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi) is None
 print('CD crop handoff: native pixels and DPI, vinyl isolation and the cardsleeve insert slot.')

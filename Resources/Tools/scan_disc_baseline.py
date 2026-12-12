@@ -15,11 +15,11 @@ def normal(text):
     return ''.join(c for c in text.casefold() if c.isalnum())
 
 
-def straight_ink_angle(grey, box, peak_gain=.025):
+def straight_ink_angle(grey, box, peak_gain=.025, *, reach_fraction=.063):
     """Project locally contrasted ink at candidate angles, without trusting OCR box angles."""
     x0, y0, x1, y1 = box
     trim = round((x1 - x0) * .04)
-    reach = round((x1 - x0) * .063)
+    reach = round((x1 - x0) * reach_fraction)
     patch = grey[max(0, y0 - reach):y1 + reach, x0 + trim:x1 - trim].astype(np.float32)
     if min(patch.shape) < 12:
         return None
@@ -173,7 +173,7 @@ def release_track(text, tracks):
     return matches[0][1]
 
 
-def light_track_rows(rows, grey, region, tracks, offset):
+def light_track_rows(rows, grey, region, tracks, offset, *, fine=False):
     """Match distinct release tracks and measure the baseline on the original light ink."""
     height, width = grey.shape
     x0, y0 = offset
@@ -200,7 +200,9 @@ def light_track_rows(rows, grey, region, tracks, offset):
         if any(math.hypot(x / width - .5, y / height - .5) > .43
                for x in (left, right) for y in (top, bottom)):
             continue
-        angle = straight_ink_angle(inverted, (left, top, right, bottom), .005)
+        reach_fraction = .02 if fine else .063
+        angle = straight_ink_angle(inverted, (left, top, right, bottom), .005,
+                                   reach_fraction=reach_fraction)
         if angle is None:
             continue
         if track in votes:
@@ -209,15 +211,18 @@ def light_track_rows(rows, grey, region, tracks, offset):
     if len(votes) < 2:
         return None
     spans = sorted((top, bottom) for _, top, bottom in votes.values())
-    if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
-        return None
+    for left, right in zip(spans, spans[1:]):
+        # A tilted line's axis-aligned box can touch the next line.
+        overlap = .15 * min(left[1]-left[0], right[1]-right[0]) if fine else 0
+        if left[1] - right[0] > overlap:
+            return None
     angles = [angle for angle, _, _ in votes.values()]
     if max(angles) - min(angles) > .45:
         return None
     return float(np.mean(angles)), list(votes)
 
 
-def faint_track_turn(image, release_words):
+def faint_track_turn(image, release_words, *, photo_aligned=False):
     """Second opinion for dark CDs. Require parallel release tracks in exactly one direction."""
     tracks = list(dict.fromkeys(t for t in release_words[2:] if len(normal(t)) >= 8))
     if len(tracks) < 2 or image.dtype not in (np.uint8, np.uint16) or image.ndim != 3 or image.shape[2] != 4:
@@ -234,7 +239,7 @@ def faint_track_turn(image, release_words):
         return None
     votes = []
     rotations = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    for quarter, turn in enumerate(rotations):
+    for quarter, turn in enumerate(rotations[:1] if photo_aligned else rotations):
         rotated = cv2.rotate(grey, turn) if turn is not None else grey
         visible = cv2.rotate(mask.astype(np.uint8), turn).astype(bool) if turn is not None else mask
         height, width = rotated.shape
@@ -254,8 +259,9 @@ def faint_track_turn(image, release_words):
         rows = fast_vision_rows(photo, timeout=4)
         if rows is None:
             return None
-        match = light_track_rows(rows, rotated, region, tracks, (x0, y0))
+        match = light_track_rows(rows, rotated, region, tracks, (x0, y0), fine=photo_aligned)
         if match:
             angle, found = match
-            votes.append((round((90 * quarter - angle) % 360, 2), found))
+            turn = -angle if photo_aligned else (90 * quarter - angle) % 360
+            votes.append((round(turn, 2), found))
     return votes[0] if len(votes) == 1 else None

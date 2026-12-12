@@ -131,6 +131,253 @@ def fit_card_edge(band, ppm):
     return np.polyfit(points[:, 0], points[:, 1], 1), points
 
 
+def glass_card_corners(scan, ppm):
+    """Seed native edge measurements from a square card found on the glass."""
+    from scan_cd import card_box_on_glass
+
+    scale = min(1., 5.4/ppm)
+    preview = cv.resize(scan, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    if preview.dtype == np.uint16:
+        preview = cv.convertScaleAbs(preview, alpha=255/65535)
+    measured = card_box_on_glass(preview, scale*ppm)
+    if measured is None:
+        raise ValueError('Geen kaart op het scannerglas gevonden')
+    long, short, (left, top, right, bottom), _, angle = measured
+    if not (121 <= short <= long <= 134 and abs(angle) < 8):
+        raise ValueError('Het gemeten formaat op het glas is geen kartonnen hoesje')
+    cosine, sine = np.abs((np.cos(np.deg2rad(angle)), np.sin(np.deg2rad(angle))))
+    width, height = np.linalg.solve([[cosine, sine], [sine, cosine]], [right-left, bottom-top])
+    center = ((left+right)/2, (top+bottom)/2)
+    offsets = np.float32([[-width, -height], [width, -height], [width, height], [-width, height]])/2
+    inverse = cv.getRotationMatrix2D(center, -angle, 1.)
+    return cv.transform((offsets+np.float32(center))[None], inverse)[0]/scale
+
+
+def textured_shadow_boundary(band, ppm):
+    """Find where smooth scanner shadow gives way to printed card texture."""
+    gray = cv.cvtColor(band, cv.COLOR_BGR2GRAY).astype(np.float32)
+    tone = cv.GaussianBlur(gray, (0, 0), .9)
+    texture = np.abs(np.diff(gray, n=2, axis=1))
+    block = max(6, round(4*ppm))
+    guard = round(7*ppm)
+    step = max(1, round(.18*ppm))
+    reach = round(.85*ppm)
+    starts = list(range(guard, gray.shape[1]-guard-block, block))
+    rows = range(reach+max(3, step), len(gray)-3*step)
+    samples = []
+    for x in starts:
+        value = np.median(tone[:, x:x+block], axis=1)
+        roughness = np.median(texture[:, x:x+block-2], axis=1)
+        guesses = []
+        for y in rows:
+            outer = np.median(roughness[y-2*step:y])
+            inner = np.median(roughness[y+step:y+3*step])
+            if inner < 2.8 or outer > 1.8 or inner < 2*outer+1:
+                continue
+            shadow = np.median(value[y-2*step:y])
+            outside = np.median(value[max(0, y-reach-3*step):y-reach])
+            if outside-shadow >= 23:
+                guesses.append((inner-outer, y))
+        if guesses:
+            samples.append((x+block/2, max(guesses)[1]))
+    if len(samples) < max(8, .53*len(starts)):
+        return None
+    points = np.asarray(samples)
+    x, y = points.T
+    i,j = np.triu_indices(len(x),1)
+    far = x[j]-x[i] >= .30*gray.shape[1]
+    fits = []
+    for i,j in zip(i[far], j[far]):
+        slope = (y[j]-y[i])/(x[j]-x[i])
+        if abs(slope) > .025:
+            continue
+        offsets = y-slope*x
+        keep = abs(offsets-offsets[i]) <= .20*ppm
+        fits.append((keep.sum(), keep))
+    if not fits:
+        return None
+    count, keep = max(fits,key=lambda entry: entry[0])
+    if count < .53*len(starts) or np.ptp(x[keep]) < .64*gray.shape[1]:
+        return None
+    return np.polyfit(x[keep], y[keep], 1), points[keep]
+
+
+def has_broad_card_shadow(crop, ppm):
+    """Keep the original outline crop unless it contains measurable scanner shadow."""
+    length = round(4.5*ppm)
+    for side in range(4):
+        band = np.rot90(crop, side)[:length]
+        if band.dtype == np.uint16:
+            band = cv.convertScaleAbs(band, alpha=255/65535)
+        edge = textured_shadow_boundary(band, ppm)
+        if edge is not None and np.polyval(edge[0], band.shape[1]/2) >= .9*ppm:
+            return True
+    return False
+
+
+def contains_coloured_print(band, outer, inner, ppm):
+    """Check that the proposed shadow removal does not cross coloured ink."""
+    guard = max(1, round(.08*ppm))
+    width = max(1, round(4*ppm))
+    x = np.arange(band.shape[1])
+    y = np.arange(band.shape[0])[:, None]
+    between = (y > np.polyval(outer, x)+guard) & (y < np.polyval(inner, x)-guard)
+    chroma = np.ptp(band, axis=2)
+    if band.dtype == np.uint16:
+        chroma = chroma.astype(np.float32) * (255/65535)
+    ink = np.count_nonzero(between & (chroma >= 32), axis=0) >= max(2, round(.13*ppm))
+    return np.any(np.convolve(ink, np.ones(width), 'valid') >= .75*width)
+
+
+def pale_card_shadow(band, ppm, outer):
+    """Measure a diffuse shadow that darkens from bare glass and lightens on pale card."""
+    gray = cv.cvtColor(band, cv.COLOR_BGR2GRAY).astype(np.float32)
+    width = band.shape[1]
+    block = max(8, round(3 * ppm))
+    step = max(2, round(.18 * ppm))
+    stations = np.arange(2*block, width-2*block, block)
+    points = []
+    for x in stations:
+        tile = gray[:, x-block//2:x+block//2]
+        profile = np.median(tile, axis=1)
+        roughness = np.median(abs(np.diff(tile, n=2, axis=1)), axis=1)
+        start = round(np.polyval(outer, x))
+        lo = start + round(.45 * ppm)
+        hi = min(len(profile)-round(ppm), start+round(2.1*ppm))
+        if start < step or lo >= hi:
+            continue
+        trough = lo + int(np.argmin(profile[lo:hi+1]))
+        fall = profile[start-step:trough+1]
+        face = np.median(profile[trough+round(.54*ppm):trough+round(.96*ppm)])
+        if (len(fall) >= .6*ppm and np.median(fall[:step])-profile[trough] >= 29
+                and np.mean(np.diff(fall) <= 1.5) >= .85
+                and np.quantile(roughness[start:trough], .85) <= 1.7
+                and face >= 172 and face-profile[trough] >= 35):
+            points.append((x, trough))
+    if len(points) < max(6, .65*len(stations)):
+        return None
+    points = np.asarray(points)
+    x, y = points.T
+    line = np.polyfit(x, y, 1)
+    keep = abs(y-np.polyval(line, x)) <= .20*ppm
+    if keep.sum() < .65*len(stations) or np.ptp(x[keep]) < .65*width:
+        return None
+    line = np.polyfit(x[keep], y[keep], 1)
+    if abs(line[0]) > .035 or contains_coloured_print(band, outer, line, ppm):
+        return None
+    return line, points[keep]
+
+
+def protect_card_lettering(band, ppm, regular, surface, margin):
+    """Keep a repeated row of printed characters clear of the final inset."""
+    gray = cv.cvtColor(band, cv.COLOR_BGR2GRAY)
+    smooth = cv.GaussianBlur(gray, (0, 0), max(.65, .05*ppm))
+    diameter = 2*max(2, round(.26*ppm))+1
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (diameter, diameter))
+    ink = cv.morphologyEx(smooth, cv.MORPH_BLACKHAT, kernel) > 30
+    _, _, stats, _ = cv.connectedComponentsWithStats(ink.astype(np.uint8))
+    x, y, width, height, area = stats[1:].T
+    center = x + width/2
+    distance = y - np.polyval(surface[0], center)
+    inset = margin * ppm
+    cut = np.polyval(regular, center) + inset
+    crossed = ((width >= .16*ppm) & (width <= 1.9*ppm) & (height >= .3*ppm)
+               & (height <= 1.6*ppm) & (area >= .035*ppm**2)
+               & (x > ppm) & (x+width < band.shape[1]-ppm)
+               & (distance >= -1) & (y+2 < cut) & (y+height > cut+2))
+    if crossed.sum() < 10:
+        return None
+    row = crossed & (abs(distance-np.median(distance[crossed])) < .4*ppm)
+    if row.sum() < 10 or np.ptp(center[row]) < .4*band.shape[1]:
+        return None
+    # paper_geometry subsequently applies the common inset. Reduce it on
+    # this side up to the measured surface, leaving a gap before the ink.
+    available = max(0., distance[row].min()-max(2, .12*ppm))
+    return surface[0] + (0., min(0., available-inset)), surface[1]
+
+
+def fit_glass_card_edge(band, ppm, *, margin=.5, lettering_sides=None):
+    from scan_cd_sheet import quiet_paper_edge
+
+    if lettering_sides is not None:
+        lettering_sides.append(False)
+    shadow = textured_shadow_boundary(band, ppm)
+    try:
+        regular = fit_card_edge(band, ppm)
+    except ValueError:
+        try:
+            regular = quiet_paper_edge(band, ppm)
+        except ValueError:
+            if shadow is None:
+                raise
+            return shadow
+        if shadow is None:
+            pale = pale_card_shadow(band, ppm, regular[0])
+            return pale if pale is not None else regular
+    if shadow is None:
+        return regular
+    separation = np.polyval(shadow[0]-regular[0], band.shape[1]/2)
+    if separation < -.28*ppm:
+        lettering = protect_card_lettering(band, ppm, regular[0], shadow, margin)
+        if lettering is not None:
+            if lettering_sides is not None:
+                lettering_sides[-1] = True
+            return lettering
+    if separation > .18*ppm and not contains_coloured_print(band, regular[0], shadow[0], ppm):
+        return shadow
+    return regular
+
+
+def terminal_ink_extent(tile, cut, ppm, limit):
+    """Measure a letter crossing the end of a confirmed line and its adjoining letters."""
+    gray = cv.cvtColor(tile, cv.COLOR_BGR2GRAY)
+    if gray.dtype == np.uint16:
+        gray = cv.convertScaleAbs(gray, alpha=255/65535)
+    gray = cv.GaussianBlur(gray, (0, 0), max(.6, .04*ppm))
+    # A vertical closing isolates letter strokes from a parallel, uninterrupted
+    # paper edge. The canonical tile runs outward across that edge from left to right.
+    kernel = np.ones((max(5, 2*round(.73*ppm)+1), 1), np.uint8)
+    ink = cv.morphologyEx(gray, cv.MORPH_BLACKHAT, kernel) > 25
+    _, _, stats, _ = cv.connectedComponentsWithStats(ink.astype(np.uint8))
+    x, y, w, h, area = stats[1:].T
+    # The tile starts half a millimetre outside the recovered line.
+    good = ((y >= .60*ppm) & (y+h <= 2.45*ppm) & (h >= .4*ppm) & (h <= 1.65*ppm)
+            & (w >= .08*ppm) & (w <= 1.65*ppm) & (area >= .035*ppm**2))
+    crosses = good & (x <= cut-.12*ppm) & (x+w >= cut+.12*ppm) & (x+w <= cut+limit)
+    if not np.any(crosses):
+        return 0
+    right = (x+w)[crosses].max()
+    level = np.median((y+h/2)[crosses])
+    following = good & (x >= right-1) & (x <= right+.32*ppm) & (abs(y+h/2-level) <= .34*ppm)
+    if np.any(following):
+        right = max(right, (x+w)[following].max())
+    return min(limit, max(0, int(right)-cut+1))
+
+
+def include_lettering_ends(scan, matrix, size, lettering_sides, ppm, margin):
+    """Check both ends of a restored credit line against the original pixels."""
+    width, height = size
+    corners = np.float32([[0, 0], [width-1, 0], [width-1, height-1], [0, height-1]])
+    inverse = np.linalg.inv(matrix)
+    extra = [0, 0, 0, 0]
+    cut = round(2*ppm)
+    limit = round(min(.85, margin+.22)*ppm)
+    for side in np.flatnonzero(lettering_sides):
+        start, end = corners[side], corners[(side+1) % 4]
+        along = (end-start)/np.linalg.norm(end-start)
+        inside = np.array([-along[1], along[0]])
+        for corner, outward, neighbor in ((start, -along, (side-1) % 4), (end, along, (side+1) % 4)):
+            origin = corner - cut*outward - round(.5*ppm)*inside
+            local = np.eye(3)
+            local[:2] = np.column_stack((outward, inside, origin))
+            tile = cv.warpPerspective(scan, inverse @ local, (cut+limit+round(.6*ppm), round(3.2*ppm)),
+                                      flags=cv.WARP_INVERSE_MAP | cv.INTER_CUBIC)
+            extra[neighbor] = max(extra[neighbor], terminal_ink_extent(tile, cut, ppm, limit))
+    top, right, bottom, left = extra
+    matrix = np.float64([[1, 0, left], [0, 1, top], [0, 0, 1]]) @ matrix
+    return matrix, (width+left+right, height+top+bottom), extra
+
+
 def edge_shadow_inset(edge, ppm):
     """Measure a sustained shadow in a grayscale band, with the edge first."""
     depth = max(10, round(1.1 * ppm))
@@ -162,19 +409,49 @@ def crop_card(scan, dpi, margin):
     """Measure the paper at full resolution and apply the inset once."""
     from jewelcase_uitsnijden import paper_geometry
 
+    kept_lettering = [False]*4
     try:
         matrix, (width, height), _ = paper_geometry(scan, dpi, margin, edge_fit=fit_card_edge)
         if min(width, height) / max(width, height) < .95:
             raise ValueError("De gemeten papierranden vormen geen vierkant hoesje")
     except ValueError:
-        return crop_card_from_outline(scan, dpi, margin)
+        ppm = dpi/25.4
+        try:
+            original = crop_card_from_outline(scan, dpi, margin)
+        except ValueError:
+            original = None
+        if original is not None and not has_broad_card_shadow(original[0], ppm):
+            return original
+        try:
+            coarse = glass_card_corners(scan, ppm)
+            lettering_sides = []
+
+            def measure_side(band, scale):
+                return fit_glass_card_edge(band, scale, margin=margin, lettering_sides=lettering_sides)
+
+            matrix, size, _ = paper_geometry(scan, dpi, margin, edge_fit=measure_side, coarse=coarse)
+            if any(lettering_sides):
+                matrix, size, ends = include_lettering_ends(scan, matrix, size, lettering_sides, ppm, margin)
+                kept_lettering = [row or extra > 0 for row, extra in zip(lettering_sides, ends)]
+            width, height = size
+            if min(width, height) / max(width, height) < .95 or not all(121 <= side/ppm <= 132 for side in (width, height)):
+                raise ValueError("De gemeten papierranden vormen geen vierkant hoesje")
+            rectangle = np.float32([[[0, 0], [width-1, 0], [width-1, height-1], [0, height-1]]])
+            corners = cv.perspectiveTransform(rectangle, np.linalg.inv(matrix))[0]
+            if np.any(corners < 2) or np.any(corners >= np.array(scan.shape[1::-1])-2):
+                raise ValueError("Het gemeten hoesje loopt buiten de scan")
+        except ValueError:
+            if original is None:
+                raise
+            return original
 
     side = min(width, height)
     # Equalize the axes in the warp without cutting an additional strip.
     square_scale = np.diag(((side - 1) / (width - 1), (side - 1) / (height - 1), 1.))
     matrix = square_scale @ matrix
     cut = cv.warpPerspective(scan, matrix, (side, side), flags=cv.INTER_CUBIC)
-    top, right, bottom, left = residual_shadow_inset(cut, dpi) if margin else (0, 0, 0, 0)
+    shadow = residual_shadow_inset(cut, dpi) if margin else (0, 0, 0, 0)
+    top, right, bottom, left = (0 if keep else amount for keep, amount in zip(kept_lettering, shadow))
     if any((top, right, bottom, left)):
         end = side - 1
         tight = np.float32([[left, top], [end-right, top],
@@ -192,7 +469,7 @@ def crop_card(scan, dpi, margin):
     corners = cv.perspectiveTransform(box, np.linalg.inv(matrix))[0]
     corners *= (check.shape[1] / source_width, check.shape[0] / source_height)
     cv.polylines(check, [np.rint(corners).astype(np.int32)], True, (65, 220, 35), 2, cv.LINE_AA)
-    return cut, check, (top, right, bottom, left), (False, False, False, False)
+    return cut, check, (top, right, bottom, left), tuple(kept_lettering)
 
 
 def crop_card_from_outline(scan, dpi, margin):

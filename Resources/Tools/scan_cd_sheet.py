@@ -138,6 +138,30 @@ def reverse_spread(paths):
     return 258 <= (end - begin) / slots.PXMM <= 313
 
 
+def reverse_spread_recess(edge, pad, ppm):
+    """Trace the continuous paper edge through an unfolded corner."""
+    lab = cv2.cvtColor(np.ascontiguousarray(edge), cv2.COLOR_BGR2LAB).astype(np.float32)
+    smooth = cv2.GaussianBlur(lab, (0, 0), .20 * ppm, sigmaY=.08 * ppm)
+    lid = np.median(smooth[:pad // 2], axis=0)
+    contrast = np.linalg.norm(smooth - lid, axis=2)
+    # A paper edge separates a clean interval on the glass from a sustained
+    # change below it. A few dark dust pixels above it are not a second edge.
+    changed = contrast >= 11
+    run = max(3, round(.85 * ppm))
+    sustained = np.lib.stride_tricks.sliding_window_view(changed, run, axis=0).all(axis=2)
+    reliable = sustained.any(axis=0)
+    x = np.arange(edge.shape[1])
+    gaps = np.diff(np.r_[-1, x[reliable], len(x)]) - 1
+    if reliable.mean() < .90 or gaps.max() > 1.5 * ppm:
+        raise ValueError('The recess of the unfolded card has no continuous paper edge')
+    profile = np.interp(x, x[reliable], sustained.argmax(axis=0)[reliable]).astype(np.float32)
+    half = max(2, round(1.20 * ppm))
+    neighbours = np.lib.stride_tricks.sliding_window_view(np.pad(profile, half, mode='edge'), 2 * half + 1)
+    profile = np.median(neighbours, axis=1)
+    profile = cv2.GaussianBlur(profile[None], (0, 0), .25 * ppm)[0]
+    return np.maximum(0, profile - pad + .50 * ppm)
+
+
 def crop_reverse_spread(path, dpi):
     """Measure the four edges of the merged paper, keeping its end recesses."""
     from jewelcase_uitsnijden import paper_geometry
@@ -186,16 +210,9 @@ def crop_reverse_spread(path, dpi):
     alpha = crop[:, :, 3].T if portrait else crop[:, :, 3]
     for band, matte in ((view, alpha), (view[::-1], alpha[::-1])):
         limit = round(42 * edge_ppm)
-        edge = band[:2 * pad, pad:-pad]
+        edge = band[:3 * pad, pad:-pad]
         for side in (slice(0, limit), slice(-limit, None)):
-            patch = cv2.cvtColor(np.ascontiguousarray(edge[:, side]), cv2.COLOR_BGR2LAB).astype(np.float32)
-            lid = np.median(patch[:pad // 2], axis=0)
-            contrast = np.linalg.norm(patch - lid, axis=2)
-            off = contrast >= 13
-            found = off[:-2] & off[1:-1] & off[2:]
-            depth = np.where(found.any(axis=0), found.argmax(axis=0) - pad, 0).astype(np.float32)
-            depth = cv2.medianBlur(depth.reshape(1, -1), 5).ravel()
-            depth[depth < .60 * edge_ppm] = 0
+            depth = reverse_spread_recess(edge[:, side], pad, edge_ppm)
             native_size = round(limit / edge_scale)
             native = np.interp(np.arange(native_size) * edge_scale, np.arange(limit), depth) / edge_scale
             corner = matte[:, :native_size] if side.start == 0 else matte[:, -native_size:]
@@ -429,6 +446,45 @@ def quiet_paper_edge(band, ppm, *, try_normal=True):
     raise ValueError('The outside edge is only visible on part of the scan')
 
 
+def fit_insert_fold(band, ppm):
+    """Distinguish a dark adjoining leaf from the light face across the fold."""
+    line, samples = quiet_paper_edge(band, ppm)
+    width = band.shape[1]
+    near = max(1, round(.09*ppm))
+    strip = max(2, round(.25*ppm))
+    forward = round(1.08*ppm)
+    xx = np.linspace(.08*width, .92*width, 81).astype(int)
+    points = []
+    for x in xx:
+        center = round(np.polyval(line, x))
+        yy = np.arange(max(3*near, center+round(.30*ppm)),
+                       min(len(band)-3*near, center+forward)+1)
+        if not len(yy):
+            continue
+        tone = np.median(band[:, x-strip:x+strip+1], axis=(1, 2))
+        rise = tone[yy+near]-tone[yy-near]
+        y = yy[rise.argmax()]
+        # A light gutter followed by a printed rule is already on the
+        # insert, so a second dark-to-light transition cannot replace it.
+        gap = tone[max(0,center-1):y-2*near]
+        gutter = max(2, round(.09*ppm))
+        if gap.size >= gutter and np.convolve(gap, np.ones(gutter)/gutter, 'valid').max() >= 165:
+            continue
+        if rise.max() >= 55 and tone[y-3*near:y-near].mean() < 115 and tone[y+near:y+3*near].mean() > 175:
+            points.append((x, y))
+    if len(points) < .78*len(xx):
+        return line, samples
+    points = np.float64(points)
+    fold = np.polyfit(*points.T, 1)
+    keep = abs(points[:, 1]-np.polyval(fold, points[:, 0])) <= .12*ppm
+    if keep.sum() < .75*len(xx) or np.ptp(points[keep, 0]) < .66*width:
+        return line, samples
+    fold = np.polyfit(*points[keep].T, 1)
+    if abs(fold[0]-line[0])*width > .6*ppm:
+        return line, samples
+    return fold, points[keep]
+
+
 def printed_flap_edge(band, ppm, detected, *, inset=0):
     """Prefer a continuous paper edge outside ink crossing the proposed cut."""
     slope, offset = detected
@@ -544,7 +600,56 @@ def open_maxi_corners(small, photo, ppm, part, paper_height=0):
     return cv2.transform(corners[None], cv2.invertAffineTransform(transform))[0]
 
 
-def notch_depths(depth, ppm, *, min_length=8):
+def measured_notch_shoulder(depth, profile, ppm, band):
+    """Refit a stepped diagonal from the scan pixels of the shoulder."""
+    end = len(profile)
+    level = float(np.median(profile[:end//3]))
+    xs = np.flatnonzero((profile >= .23*level) & (profile <= .85*level)
+                        & (np.arange(end) >= max(end//2, end-round(5*ppm))))
+    if len(xs) < .9*ppm or np.ptp(xs) < 1.1*ppm:
+        return None
+    samples = profile[xs[0]:xs[-1]+1]
+    plateaus = np.diff(np.r_[0, np.flatnonzero(np.diff(samples))+1, len(samples)])
+    if plateaus.max() < .30*ppm:
+        return None
+
+    center = round(ppm)
+    reach = round(.42*ppm)
+    first, last = xs[0]-1, xs[-1]+2
+    local = cv2.GaussianBlur(band[:, first:last].astype(np.float32), (0, 0), max(.8, .053*ppm))
+    strength = np.linalg.norm(np.gradient(local, axis=0), axis=2)
+    aim = np.rint(center+depth[xs]-.2*ppm).astype(int)
+    window = aim[:, None]+np.arange(-reach, reach+1)
+    if window.min() < 1 or window.max() >= len(band)-1:
+        return None
+    strengths = strength[window, (xs-first)[:, None]]
+    peaks = strengths.argmax(axis=1)
+    ys = window[np.arange(len(xs)), peaks]-center
+    strong = strengths.max(axis=1) >= 1.4
+    if strong.sum() < .75*len(xs):
+        return None
+    xs, ys = xs[strong], ys[strong]
+    slope, offset = np.polyfit(xs, ys, 1)
+    keep = np.abs(ys-(slope*xs+offset)) <= .19*ppm
+    if keep.sum() < .76*len(xs) or np.ptp(xs[keep]) < .8*np.ptp(xs):
+        return None
+    slope, offset = np.polyfit(xs[keep], ys[keep], 1)
+    if not -1.65 <= slope <= -.22:
+        return None
+
+    peak = round(level+.30*ppm)
+    line = offset+.50*ppm+slope*np.arange(len(depth))
+    end_of_shoulder = int(np.ceil(-(offset+.50*ppm)/slope))
+    if not end-ppm < end_of_shoulder < end+2*ppm:
+        return None
+    start = max(end//2, int(np.floor((peak-offset-.50*ppm)/slope)))
+    if not end-5*ppm <= start < xs[-1]:
+        return None
+    return np.r_[np.rint(profile[:start]+.30*ppm),
+                 np.rint(np.clip(line[start:], 0, peak))].astype(int)
+
+
+def notch_depths(depth, ppm, *, min_length=8, band=None):
     """Keep the continuous step at the flap end, excluding transitions in the print."""
     side = depth[:round(.35 * len(depth))]
     ends = np.flatnonzero(side == 0)
@@ -567,6 +672,10 @@ def notch_depths(depth, ppm, *, min_length=8):
         profile = np.minimum(side[:end], level + .12 * ppm)
         corner = min(round(5 * ppm), end)
         profile[:corner] = side[:corner]
+    if band is not None:
+        measured = measured_notch_shoulder(depth, profile, ppm, band)
+        if measured is not None:
+            return measured
     # lid_outline already places its edge 0.2 mm inside the paper.
     inner = np.rint(profile + .30 * ppm).astype(int)
     # Continue a sloping shoulder to the straight crop edge. The inset
@@ -590,7 +699,7 @@ def notch_depths(depth, ppm, *, min_length=8):
     return np.pad(inner, (0, len(depth) - end))
 
 
-def crop_open_maxi(path, photos, dpi, part):
+def crop_open_maxi(path, photos, dpi, part, *, geometry=None):
     """Use matching photos to locate the fold and measure the paper on the scan itself."""
     if not dpi or not photos:
         return None
@@ -636,8 +745,11 @@ def crop_open_maxi(path, photos, dpi, part):
     else:
         matrix, (w, h), _ = paper_geometry(scan, dpi, .5, edge_fit=quiet_paper_edge,
                                            coarse=corners, fold_side=3 if part == 'insert' else None,
+                                           fold_edge_fit=fit_insert_fold,
                                            flap_edge_fit=fit_flap_edge if part == 'front' else None,
                                            preview_border=cv2.BORDER_REPLICATE)
+    from scan_cd_maxi_edge import recover_open_leaf, worn_fold_width
+    matrix, (w, h) = recover_open_leaf(scan, matrix, (w, h), ppm, part == 'front')
     min_w, max_w = (149, 173) if part == 'front' else (122, 138)
     if not (min_w <= w / ppm <= max_w and 114 <= h / ppm <= 129):
         return None
@@ -647,6 +759,8 @@ def crop_open_maxi(path, photos, dpi, part):
     source_corners = cv2.perspectiveTransform(output_corners, np.linalg.inv(matrix))
     if np.any(source_corners < 2) or np.any(source_corners > bounds - 3):
         return None
+    if geometry is not None:
+        unpadded = matrix.copy()
     matrix[:2] += pad * matrix[2]
     padded = cv2.warpPerspective(scan, matrix, (w + 2 * pad, h + 2 * pad), flags=cv2.INTER_CUBIC,
                                  borderMode=cv2.BORDER_REPLICATE)
@@ -657,14 +771,26 @@ def crop_open_maxi(path, photos, dpi, part):
     if part == 'insert':
         # An insert's two recesses can be shorter than the ones on the
         # outside flap. Both ends still have to agree.
-        top, bottom = (notch_depths(edges[side][::-1], ppm, min_length=5)[::-1] for side in ('t', 'b'))
+        outer = round(ppm)
+        inner = round(4*ppm)
+        top_band = for_edges[pad-outer:pad+inner, pad:pad+w][:, ::-1]
+        bottom_band = for_edges[pad+h+outer:pad+h-inner:-1, pad:pad+w][:, ::-1]
+        top = notch_depths(edges['t'][::-1], ppm, min_length=5, band=top_band)[::-1]
+        bottom = notch_depths(edges['b'][::-1], ppm, min_length=5, band=bottom_band)[::-1]
     else:
         top, bottom = (notch_depths(edges[side], ppm) for side in ('t', 'b'))
     if abs(np.count_nonzero(top) - np.count_nonzero(bottom)) > 2 * ppm:
         return None
     rows = np.arange(h)[:, None]
     alpha = ((rows >= top) & (rows < h - bottom)).astype(scan.dtype) * maximum
-    return np.dstack((padded[pad:pad+h, pad:pad+w], alpha))
+    if part == 'front':
+        reach = round(3 * ppm)
+        fold = pad + w - 1
+        right_trim = worn_fold_width(for_edges[pad:pad+h, fold-reach:fold+reach+1], ppm)
+        w -= right_trim
+    if geometry is not None:
+        geometry.update(matrix=unpadded, size=(w, h))
+    return np.dstack((padded[pad:pad+h, pad:pad+w], alpha[:, :w]))
 
 
 def sheet_colour(small):

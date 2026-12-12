@@ -244,7 +244,7 @@ def extend_backing_to_fold(preview, fold, *, compact=False):
     return repaired
 
 
-def trim_fold_fringe(image, dpi):
+def trim_fold_fringe(image, dpi, *, include_broad_shadow=True):
     """Remove a thin dark trace left along the straight fold edge."""
     maximum = np.iinfo(image.dtype).max
     ppm = dpi / 25.4
@@ -273,7 +273,7 @@ def trim_fold_fringe(image, dpi):
     # A fold can cast a broader, shallow shadow behind the first dark trace.
     # Measure it only on a consistently pale, low-texture margin across the sheet.
     span = round(2.4 * ppm)
-    if span < 12 or image.shape[1] < span:
+    if not include_broad_shadow or span < 12 or image.shape[1] < span:
         return image[:, trim:]
     wide = cv.cvtColor(image[guard:-guard, :span, :3], cv.COLOR_BGR2GRAY)
     wide = wide.astype(np.float32) * (255 / maximum)
@@ -387,6 +387,13 @@ def crop_insert(scan, dpi, margin):
                 tolerance = .35 * dpi / 25.4
                 if np.quantile(abs(clearance - pixels), .90) <= tolerance:
                     cut = candidate
+                else:
+                    # The broad shading can be real paper. Keep it while removing a separately
+                    # measured thin dark fringe if it still respects the native fold position.
+                    narrow = trim_fold_fringe(cut, dpi, include_broad_shadow=False)
+                    narrow_clearance = inset_x + cut.shape[1] - narrow.shape[1] - fold_x
+                    if np.quantile(abs(narrow_clearance - pixels), .90) <= tolerance:
+                        cut = narrow
 
     marked = outline_preview.copy()
     cv.polylines(marked, [outline], True, (65,220,35), 2, cv.LINE_AA)
