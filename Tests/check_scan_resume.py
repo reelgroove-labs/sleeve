@@ -73,4 +73,30 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not ScanCheckpoint(target, recipe(request, jobs)).recover(first, jobs)
     assert not list(target.iterdir())
 
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    first, second = root / 'first', root / 'second'
+    first.mkdir()
+    second.mkdir()
+    scan = root / 'gatefold.tif'
+    scan.write_bytes(b'source')
+    jobs = [('inside', [str(scan)])]
+    settings = recipe({'format': 'vinyl'}, jobs)
+    left, right = first / 'left.png', first / 'right.png'
+    left.write_bytes(b'left panel')
+    right.write_bytes(b'right panel')
+    details = first / 'details'
+    details.mkdir()
+    (details / 'seam.png').write_bytes(b'seam evidence')
+    panels = [{'path': str(left), 'part': 'insert_left'}, {'path': str(right), 'part': 'insert_right'}]
+    result = {'part': 'inside', 'scans': [str(scan)], 'path': str(left),
+              'panels': panels, 'seamDetails': str(details), 'verdict': 'GOOD'}
+    ScanCheckpoint(first, settings).save(0, result)
+    recovered = ScanCheckpoint(second, settings).recover(first, jobs)[0]
+    assert recovered['path'] == recovered['panels'][0]['path'] == str(second / 'left.png')
+    assert recovered['panels'][1]['path'] == str(second / 'right.png')
+    assert (second / 'left.png').read_bytes() == b'left panel'
+    assert (second / 'right.png').read_bytes() == b'right panel'
+    assert (Path(recovered['seamDetails']) / 'seam.png').read_bytes() == b'seam evidence'
+
 print('Scan resume: completed parts reused, failed parts retried, changed inputs rejected; evidence preserved.')

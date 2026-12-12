@@ -46,6 +46,7 @@ def recipe(req, jobs):
 
 
 def copy_file(source, destination):
+    destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == 'darwin':
         clone = ctypes.CDLL(None, use_errno=True).clonefile
@@ -93,10 +94,13 @@ class ScanCheckpoint:
         try:
             record = copy.deepcopy(result)
             fingerprints = {}
+            saved = set()
             for row, key in artifacts(record):
                 source = Path(row[key])
                 relative = contained(self.output, source)
-                copy_artifact(source, part / relative)
+                if relative not in saved:
+                    copy_artifact(source, part / relative)
+                    saved.add(relative)
                 row[key] = str(relative)
                 if key == 'path':
                     fingerprints[str(relative)] = signature(part / relative)
@@ -146,12 +150,15 @@ class ScanCheckpoint:
                 # Read everything before moving any output into the new run.
                 with tempfile.TemporaryDirectory(dir=self.output, prefix='.recovering-') as scratch:
                     staged = Path(scratch)
-                    for _, _, original, _, relative in copied:
+                    # The group path can also be the first panel's path.
+                    unique = {relative: (original, target) for _, _, original, target, relative in copied}
+                    for relative, (original, _) in unique.items():
                         copy_artifact(original, staged / relative)
-                    for row, key, _, target, relative in copied:
+                    for relative, (_, target) in unique.items():
                         target.parent.mkdir(parents=True, exist_ok=True)
                         (staged / relative).rename(target)
                         moved.append(target)
+                    for row, key, _, target, _ in copied:
                         row[key] = str(target)
             except OSError as error:
                 for target in reversed(moved):

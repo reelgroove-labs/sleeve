@@ -6,7 +6,7 @@ import tempfile,sys,json
 import numpy as np
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Resources/Tools'))
-from scan_memory import MappedScanStore,MappedArrayStore,render_tile_size,GiB
+from scan_memory import MappedScanStore,MappedArrayStore,MemoryLease,render_tile_size,GiB
 root=Path(sys.argv[1]).resolve();root.mkdir(parents=True,exist_ok=True)
 a=np.arange(40*32*3,dtype=np.uint8).reshape(40,32,3);paths=[]
 for k in range(2):
@@ -81,5 +81,15 @@ assert not work.maps and not work.arrays
 with patch('scan_memory.shutil.disk_usage',return_value=SimpleNamespace(free=0)):
  try:MappedArrayStore(4096,scratch=root);raise AssertionError('Expected space check')
  except ValueError as error:assert 'disk space' in str(error)
+with tempfile.TemporaryDirectory(dir=root) as pool, \
+     patch.dict('os.environ',{'SLEEVE_MEMORY_POOL':pool,'SLEEVE_MEMORY_SLOTS':'8'}):
+ with MemoryLease(4) as wide:
+  with MemoryLease(3):
+   assert wide.grow(6,wait=False) is False
+   assert wide.weight==4 and len(wide.held)==4
+   # A failed increase releases any partially acquired slots.
+   with MemoryLease(1):pass
+  assert wide.grow(6,wait=False) is True
+  assert wide.weight==6 and len(wide.held)==6
 checks={'work_buffers_preserve_pixels_and_cleanup':True,'source_pixels_exact' :True,'decode_once_per_source':True,'scratch_is_anonymous_and_closed':True,'failure_closes_scratch':True,'insufficient_space_rejected':True,'tile_size_matches_memory_budget':True,'large_group_checked_against_real_resources':True,'oversized_single_source_rejected':True}
 (root/'RESULT.json').write_text(json.dumps(checks,indent=2));print(checks)

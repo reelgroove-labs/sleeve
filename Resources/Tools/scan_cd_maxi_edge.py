@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-def paper_ridge(band, ppm, front):
+def paper_ridge(band, ppm, front, *, window=None):
     """Fit the raised, pale paper edge seen at separated stations along the leaf."""
     height, width = band.shape[:2]
     center = width // 2
@@ -14,7 +14,9 @@ def paper_ridge(band, ppm, front):
     gray = profiles.mean(axis=2)
     flank = max(2, round(.60 * ppm))
     limits = (-6.3, -.55) if front else (-2, 3.2)
-    xx = np.arange(center + round(limits[0] * ppm), center + round(limits[1] * ppm))
+    if window is None:
+        window = (center + round(limits[0] * ppm), center + round(limits[1] * ppm))
+    xx = np.arange(*window)
     crest = gray[:, xx]
     exterior, interior = gray[:, xx-flank], gray[:, xx+flank]
     strength = crest - np.maximum(exterior, interior)

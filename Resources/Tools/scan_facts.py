@@ -1033,7 +1033,6 @@ def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False):
     """Fact: whatever has the colour of the lid along the edge (measured just outside the part in the same scan), or
     its shadow (darker and more colourless than the print), is lid and not print. Per side, remove the outermost
     rows as long as they are closer to the lid than to the print next to them; at most max_mm."""
-    lab = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2LAB).astype(np.float32)
     # measure the paper next to it at 2-3 mm from the edge: a wide shadow reaches about 1.5 mm
     a, b = int(3.0 * px_mm), max(int(4.0 * px_mm), int(3.0 * px_mm) + 2); m = max(1, int(max_mm * px_mm))
     m_shadow = int(shadow_mm * px_mm)                    # fact: the cardboard edge of a sleeve is about 2-3 mm and not part of the front
@@ -1075,8 +1074,18 @@ def trim_edge_lines(img, px_mm, lid_lab, max_mm=1.0, shadow_mm=2.5, cd=False):
                 if len(part) > 20:
                     k = max(k, cut(view[:, part].mean(1), shadow_ok=False, far=FAR_FROM_LID))
         return k
-    t = side(lab); bt = side(lab[::-1])
-    l = side(lab.transpose(1, 0, 2)); r = side(lab.transpose(1, 0, 2)[::-1])
+    if cd:
+        lab = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2LAB).astype(np.float32)
+        t = side(lab); bt = side(lab[::-1])
+        l = side(lab.transpose(1, 0, 2)); r = side(lab.transpose(1, 0, 2)[::-1])
+    else:
+        # A cut decision only reads the first few mm from each side. A whole
+        # float32 Lab image of a 1200 dpi gatefold takes several GiB.
+        depth = max(b, m_shadow)
+        bgr_edges = (img[:depth], img[:-depth-1:-1],
+                     img[:, :depth].transpose(1, 0, 2), img[:, :-depth-1:-1].transpose(1, 0, 2))
+        t, bt, l, r = (side(cv2.cvtColor(edge[:, :, :3], cv2.COLOR_BGR2LAB).astype(np.float32))
+                       for edge in bgr_edges)
     if cd:
         # Fact (CD): along the edge of a card lies a narrow piece (at most CD_EDGE_MAX_MM) that deviates from the
         # paper right next to it: lid shining through, the shadow of the edge, the last mixed rows on a slanted cut.
@@ -1561,12 +1570,16 @@ def main():
                     pass                                   # only a helper image; edge too close to the image edge
         if shape != 'disc':
             # fact: pixels that were not scanned (transparent in the source) do not belong to the part
+            Hf, Wf = full_bgr.shape[:2]
             if F > 1.0:
-                Hf, Wf = full_alpha.shape[:2]
                 Rmf = cv2.getRotationMatrix2D((Wf / 2, Hf / 2), ang, 1.0)
                 acrop = cv2.warpAffine(full_alpha.astype(np.uint8), Rmf, (Wf, Hf), flags=cv2.INTER_NEAREST)[int(round(T * F)):int(round(B * F)), int(round(L * F)):int(round(Rr * F))] > 0
             else:
                 acrop = covered
+            if not a.pixels and F > 1.0:
+                # The native cut and coverage have been rendered. Do not retain
+                # the original wide scan while measuring its fringe or encoding.
+                full_bgr = full_alpha = None
             def gone(v): return v < .995
             m_ = int(1.0 * px_mm * F); h_, w_ = acrop.shape[:2]
             t0 = next((k for k in range(m_) if not gone(acrop[k].mean())), m_)
@@ -1592,7 +1605,6 @@ def main():
                 missing_part(result, exported, px_mm * F)
             # Exact raw-to-export geometry for checks after orientation and
             # optional source replacement. Do not infer it from rounded mm.
-            Hf, Wf = full_bgr.shape[:2]
             geometry = cv2.getRotationMatrix2D((Wf / 2, Hf / 2), ang, 1.0)
             geometry[:, 2] -= [int(round(L * F)) + trimmed[3],
                                int(round(T * F)) + trimmed[0]]

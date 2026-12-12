@@ -43,9 +43,10 @@ def crop(path, part, fmt, dpi):
             return image, 'disc'
     elif card:
         import kartonnen_single
-        image = kartonnen_single.crop_card(source, dpi, .5)[0]
+        notes = []
+        image = kartonnen_single.crop_card(source, dpi, .5, notes=notes)[0]
         if 115 <= image.shape[1] * 25.4 / dpi <= 132:
-            return image, 'cardsleeve'
+            return (image, 'cardsleeve', notes) if notes else (image, 'cardsleeve')
     else:
         if maxi:
             try:

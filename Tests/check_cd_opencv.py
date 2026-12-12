@@ -37,7 +37,15 @@ with patch.object(cv2,'imread',return_value=card), \
      patch('kartonnen_single.crop_card',return_value=(card,{})) as cut:
     result, kind = scan_cd_opencv.crop('card.tif','insert','cd-cardsleeve',254)
     assert result is card and kind == 'cardsleeve'
-    cut.assert_called_once_with(card,254,.5)
+    cut.assert_called_once_with(card,254,.5,notes=[])
+
+def card_with_shadow(source, dpi, margin, *, notes):
+    notes.append('shadow at the end of the printed line')
+    return card, {}
+
+with patch.object(cv2, 'imread', return_value=card), patch('kartonnen_single.crop_card', card_with_shadow):
+    _, kind, notes = scan_cd_opencv.crop('card.tif', 'back', 'cd-cardsleeve', 254)
+    assert kind == 'cardsleeve' and notes == ['shadow at the end of the printed line']
 # A failed or dimensionally invalid maxi guess must still allow jewelcase
 # paper, and an ambiguous paper edge must remain on the existing route.
 for part in ('front', 'insert', 'back', 'inlay', 'booklet_01'):
@@ -260,6 +268,18 @@ end[23:45, 60:63] = 40
 assert terminal_ink_extent(end, 48, 24, 17) == 17
 end[:, 40:69] = 215
 assert terminal_ink_extent(end, 48, 24, 17) == 0
+
+# The letter and a sustained shadow can reach the same cut. Check the
+# diffuse recovery on the glass in the raw scan before reporting the conflict.
+from kartonnen_single import scanner_shadow_beyond_cut
+source = np.full((1200, 1200, 3), 205, np.uint8)
+matrix = np.float64([[1, 0, -60], [0, 1, -60], [0, 0, 1]])
+outward = np.interp(np.arange(50), [0, 6, 16, 33, 49], [55, 55, 150, 244, 246])
+source[60-np.arange(50)] = np.uint8(outward)[:, None, None]
+assert scanner_shadow_beyond_cut(source, matrix, 1000, 0, 24)
+assert not scanner_shadow_beyond_cut(source, matrix, 1000, 2, 24)
+source[60-np.arange(50)] = np.where(np.arange(50) < 6, 45, 245).astype(np.uint8)[:, None, None]
+assert not scanner_shadow_beyond_cut(source, matrix, 1000, 0, 24)  # sharp black stripe on white
 
 
 # A continuous metallic rim qualifies. A short stroke or a dark band without recovery does not.

@@ -29,3 +29,12 @@ coverage[-1, 10:40] = False
 assert SF.trim_unscanned_fringe(coverage, 2) == (0, 0, 1, 0)
 coverage[50, 50] = False
 assert SF.trim_unscanned_fringe(coverage, 2) == (0, 0, 0, 0)
+
+# Native-resolution vinyl needs Lab only in the measured rim bands.
+from unittest.mock import patch
+wide = np.full((420, 820, 3), (90, 146, 180), np.uint8)
+wide[:, -9:] = 40
+with patch.object(SF.cv2, 'cvtColor', wraps=SF.cv2.cvtColor) as convert:
+    crop, trim = SF.trim_edge_lines(wide, 1200 / 25.4, None)
+    assert trim == (0, 9, 0, 0) and np.array_equal(crop, wide[:, :-9])
+    assert all(call.args[0].shape[0] <= 190 for call in convert.call_args_list)

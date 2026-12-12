@@ -405,11 +405,37 @@ def residual_shadow_inset(image, dpi):
     return tuple(edge_shadow_inset(np.rot90(tone, side), dpi / 25.4) for side in range(4))
 
 
-def crop_card(scan, dpi, margin):
+def scanner_shadow_beyond_cut(scan, matrix, size, edge, ppm):
+    """Verify a dark strip against the bare glass beyond the proposed cut."""
+    square = np.float32([[0, 0], [size-1, 0], [size-1, size-1], [0, size-1]])
+    start, end = square[edge], square[(edge+1) % 4]
+    along = (end-start)/(size-1)
+    outward = np.array([along[1], -along[0]])
+    local = np.eye(3)
+    local[:2] = np.column_stack((along, outward, start))
+    strip = cv.warpPerspective(scan, np.linalg.inv(matrix) @ local, (size, round(2*ppm)+1),
+                               flags=cv.WARP_INVERSE_MAP | cv.INTER_LINEAR)
+    gray = cv.cvtColor(strip, cv.COLOR_BGR2GRAY).astype(np.float32) * (255/np.iinfo(scan.dtype).max)
+    block = max(8, round(3*ppm))
+    samples = []
+    for x in range(block, size-2*block, block):
+        profile = np.median(gray[:, x:x+block], axis=1)
+        dark = np.median(profile[:max(1, round(.25*ppm))])
+        midway = profile[round(.65*ppm)]
+        glass = profile[round(1.5*ppm):]
+        # A sustained gradient to quiet glass distinguishes a cast shadow
+        # from a black printed border ending abruptly at the paper edge.
+        samples.append(midway-dark >= 25 and np.median(glass)-midway >= 20
+                       and np.ptp(glass) < 14 and np.median(glass) > 160)
+    return len(samples) >= 8 and np.mean(samples) >= .65
+
+
+def crop_card(scan, dpi, margin, *, notes=None):
     """Measure the paper at full resolution and apply the inset once."""
     from jewelcase_uitsnijden import paper_geometry
 
     kept_lettering = [False]*4
+    ends = [0]*4
     try:
         matrix, (width, height), _ = paper_geometry(scan, dpi, margin, edge_fit=fit_card_edge)
         if min(width, height) / max(width, height) < .95:
@@ -451,6 +477,12 @@ def crop_card(scan, dpi, margin):
     matrix = square_scale @ matrix
     cut = cv.warpPerspective(scan, matrix, (side, side), flags=cv.INTER_CUBIC)
     shadow = residual_shadow_inset(cut, dpi) if margin else (0, 0, 0, 0)
+    if notes is not None:
+        for edge, (terminal, inset) in enumerate(zip(ends, shadow)):
+            if terminal and inset and scanner_shadow_beyond_cut(scan, matrix, side, edge, dpi/25.4):
+                name = ('top', 'right', 'bottom', 'left')[edge]
+                notes.append(f'the scanner shadow meets the end of a printed line at the {name} edge '
+                             'in scan orientation; the cut preserves the last letters')
     top, right, bottom, left = (0 if keep else amount for keep, amount in zip(kept_lettering, shadow))
     if any((top, right, bottom, left)):
         end = side - 1

@@ -1,3 +1,9 @@
+# 0.5.92 — Maxi sleeve verification and scan recovery
+
+- Check the final maxi crop against the original scans to catch unsupported steps at notches and folds.
+- Protect cardsleeve text near scanner shadows and improve alignment on straight CD label lines.
+- Improve memory handling and resume interrupted large scan jobs with their source evidence intact.
+
 # 0.5.91 — CD sleeve edges and disc alignment
 
 - Preserve coloured printing and lettering at measured maxi and cardsleeve edges.

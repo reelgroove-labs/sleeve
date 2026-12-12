@@ -270,3 +270,64 @@ band[:, :80] = 246
 assert not clipped_colour_field(band, edge, 10)
 band[440:450, 73:80] = (170, 212, 239)
 assert not clipped_colour_field(band, edge, 10)
+
+# A long-side profile can join a pale stretch only when the measured edge
+# on both sides agrees. Dark print deeper in the sheet must not set the cut.
+long_edge = np.full((120, 1800, 3), 246, np.uint8)
+long_edge[45:, :] = (150, 100, 180)
+long_edge[45:85, 465:615] = 246
+profile = reverse_spread_recess(long_edge, 40, 10, corner_width=160)
+assert np.ptp(profile[485:595]) < 1
+assert abs(profile[540] - profile[400]) < 3
+# Both anchors can have a small slope, but a second, incompatible edge
+# is not evidence that the paper continues at the first edge.
+long_edge[:, 615:] = 246
+long_edge[59:, 615:] = (150, 100, 180)
+with np.testing.assert_raises(ValueError):
+    reverse_spread_recess(long_edge, 40, 10, corner_width=160)
+
+# A faint raised lip continues through white-on-white paper. The first
+# printed pixels beyond it slope into the sheet, independently of the lip.
+for slope in (0., .01):
+    xx = np.arange(1800)
+    lip = np.rint(35 + slope * (np.clip(xx, 500, 1000) - 850)).astype(int)
+    start_of_ink = lip + 3
+    start_of_ink[650:830] += 45
+    start_of_ink[830:890] += np.rint(np.linspace(9, 0, 60)).astype(int)
+    rows = np.arange(120)[:, None]
+    band = np.full((120, len(xx), 3), 243, np.uint8)
+    band[(rows >= lip - 2) & (rows <= lip + 1)] = 251
+    band[rows >= start_of_ink] = (80, 100, 150)
+    expected = np.maximum(0, lip + 3 - 40 + 5)
+    for direction in (1, -1):
+        cut = reverse_spread_recess(band[:, ::direction], 40, 10, corner_width=200)[::direction]
+        assert np.max(abs(cut[630:910] - expected[630:910])) < 1.6
+
+# Exercise the join at the end of the corner probe, in both scan orientations.
+# Hold the independently registered rectangle fixed and measure a real
+# high-contrast paper edge that continues past that join.
+from scan_cd_sheet import crop_reverse_spread
+
+ppm = 6.
+width, height, margin = 1680, 720, 40
+top = np.rint(np.interp(np.arange(width), [0, 140, 200, 400, 700, width],
+                        [17, 17, 3, 3, -4, -4])).astype(int)
+frame = np.full((height + 2 * margin, width + 2 * margin, 4), 246, np.uint8)
+frame[:, :, 3] = 255
+y = np.arange(frame.shape[0])[:, None] - margin
+frame[:, margin:margin + width, :3][(y >= top) & (y < height + 3)] = (85, 80, 150)
+matrix = np.float64([[1, 0, -margin], [0, 1, -margin], [0, 0, 1]])
+with TemporaryDirectory() as work:
+    scan = str(Path(work) / 'spread.png')
+    for portrait in (False, True):
+        assert cv2.imwrite(scan, cv2.transpose(frame) if portrait else frame)
+        shape = (height, width) if portrait else (width, height)
+        model = (280., 120., (margin, margin, margin + shape[0], margin + shape[1]), None, 0)
+        with patch('scan_cd.card_box_on_glass', return_value=model), \
+             patch('jewelcase_uitsnijden.paper_geometry', return_value=(matrix, shape, None)):
+            crop = crop_reverse_spread(scan, 25.4 * ppm)
+        alpha = crop[:, :, 3].T if portrait else crop[:, :, 3]
+        seam = round(42 * ppm)
+        near_join = slice(seam - 12, seam + 12)
+        depth = (alpha > 0).argmax(0)
+        assert np.max(abs(depth[near_join] - top[near_join] - .5 * ppm)) <= 1

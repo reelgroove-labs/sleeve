@@ -2333,9 +2333,15 @@ def main_with_resources(resources,lease=None):
         field_units=max(1,int(np.ceil((field_bytes+192*1024**2)/(64*1024**2))))
         decoder_units=max(field_units,int(np.ceil((max_source_pixels*8+field_bytes+192*1024**2)/(64*1024**2))))
         if lease is not None and decoder_units>lease.weight:
-            # Reject a group whose decoder would exceed its admitted maximum;
-            # never wait for an upgrade beyond the preparation reservation.
-            raise ValueError('This part needs more memory than was available beforehand. Process fewer parts at once.')
+            # A wide assembled canvas can need more than the initial
+            # scan-based estimate. Admit the measured increase only if it
+            # can be acquired immediately. Otherwise the bridge retries
+            # after the other parts have released their reservations.
+            if decoder_units>lease.capacity:
+                raise ValueError('The assembled image needs more memory than the processing budget allows.')
+            if not lease.grow(decoder_units,wait=False):
+                raise ValueError('This part needs more memory than was available beforehand. Process fewer parts at once.')
+            print(f'Memory reservation adjusted to the measured stitched canvas ({decoder_units * 64} MiB).',flush=True)
         def release_preparation():
             work.keep_only(set())
             if lease is not None:lease.resize(field_units)

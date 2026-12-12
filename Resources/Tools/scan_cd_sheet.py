@@ -138,7 +138,47 @@ def reverse_spread(paths):
     return 258 <= (end - begin) / slots.PXMM <= 313
 
 
-def reverse_spread_recess(edge, pad, ppm):
+def measure_pale_spread_edge(edge, contrast, measured, reliable, left, right, body, pad, ppm):
+    """Trace a faint paper lip through a pale patch, calibrated against print on both sides."""
+    from scan_cd_maxi_edge import paper_ridge
+
+    wing = round(10 * ppm)
+    start, stop = max(body, left - wing), min(len(measured) - body, right + wing + 1)
+    flank = max(3, round(3 * ppm))
+    if left - start < flank or stop - right - 1 < flank:
+        return False
+    # The scanner can show a narrow light ridge even when the background
+    # and paper match. Locate it independently of deeper, darker artwork.
+    radius = round(1.6 * ppm)
+    band = edge[:, start:stop].transpose(1, 0, 2)
+    line = paper_ridge(band, ppm, True, window=(pad - radius, pad + radius + 1))
+    if line is None:
+        return False
+    xs = np.arange(start, stop)
+    ridge = np.polyval(line, xs - start)
+    rows = measured[xs].astype(int)
+    step = max(1, round(.20 * ppm))
+    rise = contrast[np.minimum(rows + step, len(edge) - 1), xs] - contrast[np.maximum(rows - step, 0), xs]
+    offsets = measured[xs] - ridge
+    clear = reliable[xs] & (rise >= 12) & (np.abs(offsets) <= .45 * ppm)
+    anchors = []
+    for side in (slice(0, flank), slice(-flank, None)):
+        samples = offsets[side][clear[side]]
+        if len(samples) < .7 * flank:
+            return False
+        anchors.append(np.median(samples))
+    if abs(anchors[0] - anchors[1]) > .20 * ppm:
+        return False
+    # Join the actual measurements at the ends. Near the pale patch an
+    # apparently reliable contrast crossing can lie on the print.
+    fitted = ridge + np.interp(xs, [start, stop - 1], anchors)
+    replace = ~reliable[xs] | (np.abs(measured[xs] - fitted) > .15 * ppm)
+    measured[xs[replace]] = fitted[replace]
+    reliable[xs[replace]] = True
+    return True
+
+
+def reverse_spread_recess(edge, pad, ppm, *, corner_width=None):
     """Trace the continuous paper edge through an unfolded corner."""
     lab = cv2.cvtColor(np.ascontiguousarray(edge), cv2.COLOR_BGR2LAB).astype(np.float32)
     smooth = cv2.GaussianBlur(lab, (0, 0), .20 * ppm, sigmaY=.08 * ppm)
@@ -151,13 +191,58 @@ def reverse_spread_recess(edge, pad, ppm):
     sustained = np.lib.stride_tricks.sliding_window_view(changed, run, axis=0).all(axis=2)
     reliable = sustained.any(axis=0)
     x = np.arange(edge.shape[1])
-    gaps = np.diff(np.r_[-1, x[reliable], len(x)]) - 1
-    if reliable.mean() < .90 or gaps.max() > 1.5 * ppm:
+    measured = sustained.argmax(axis=0).astype(np.float32)
+    if corner_width is not None:
+        # A pale patch can hide the edge while darker print farther inside
+        # gives a false crossing. The straight body must stay near the
+        # independently fitted rectangular crop.
+        body = (x >= corner_width) & (x < len(x) - corner_width)
+        reliable &= ~body | (abs(measured - pad) <= 1.2 * ppm)
+    points = np.r_[-1, x[reliable], len(x)]
+    gaps = np.diff(points) - 1
+    for i in np.flatnonzero(gaps > 1.5 * ppm):
+        left, right = points[i:i+2]
+        if (corner_width is None or left < corner_width or right >= len(x) - corner_width
+                or gaps[i] > 28 * ppm):
+            raise ValueError('The recess of the unfolded card has no continuous paper edge')
+        if reliable[left+1:right].all():
+            continue
+        if measure_pale_spread_edge(edge, contrast, measured, reliable, left, right, corner_width, pad, ppm):
+            continue
+        # Compare stretches of paper on both sides of the gap. A station
+        # at the edge of the pale patch can still land on the print.
+        look = round(6 * ppm)
+        before = slice(max(corner_width, left - look + 1), left + 1)
+        after = slice(right, min(len(x) - corner_width, right + look))
+        anchors = []
+        for interval in (before, after):
+            valid = reliable[interval]
+            if np.count_nonzero(valid) < 2 * ppm:
+                raise ValueError('The pale paper edge has too few measurements beside it')
+            values = measured[interval][valid]
+            if np.ptp(np.percentile(values, [10, 90])) > .30 * ppm:
+                raise ValueError('The paper edge beside the pale patch is ambiguous')
+            anchor = np.median(values)
+            anchors.append(anchor)
+            reliable[interval] &= abs(measured[interval] - anchor) <= .5 * ppm
+        if abs(anchors[0] - anchors[1]) > .7 * ppm:
+            raise ValueError('The measured paper edges disagree across the pale patch')
+    if reliable.mean() < .90 or np.max(np.diff(np.r_[-1, x[reliable], len(x)]) - 1) > 28 * ppm:
         raise ValueError('The recess of the unfolded card has no continuous paper edge')
-    profile = np.interp(x, x[reliable], sustained.argmax(axis=0)[reliable]).astype(np.float32)
+    profile = np.interp(x, x[reliable], measured[reliable]).astype(np.float32)
     half = max(2, round(1.20 * ppm))
     neighbours = np.lib.stride_tricks.sliding_window_view(np.pad(profile, half, mode='edge'), 2 * half + 1)
     profile = np.median(neighbours, axis=1)
+    if corner_width is not None:
+        # A longer median on the straight body rejects short excursions
+        # onto pale print. Blend it in past the measured corner shoulders.
+        half = round(4 * ppm)
+        body_neighbours = np.lib.stride_tricks.sliding_window_view(
+            np.pad(profile, half, mode='edge'), 2 * half + 1)
+        body_profile = np.median(body_neighbours, axis=1)
+        distance = np.minimum(x, len(x) - 1 - x) - corner_width
+        weight = np.clip(distance / half, 0, 1)
+        profile = (profile + weight * (body_profile - profile)).astype(np.float32)
     profile = cv2.GaussianBlur(profile[None], (0, 0), .25 * ppm)[0]
     return np.maximum(0, profile - pad + .50 * ppm)
 
@@ -211,13 +296,20 @@ def crop_reverse_spread(path, dpi):
     for band, matte in ((view, alpha), (view[::-1], alpha[::-1])):
         limit = round(42 * edge_ppm)
         edge = band[:3 * pad, pad:-pad]
-        for side in (slice(0, limit), slice(-limit, None)):
-            depth = reverse_spread_recess(edge[:, side], pad, edge_ppm)
+        left = reverse_spread_recess(edge[:, :limit], pad, edge_ppm)
+        right = reverse_spread_recess(edge[:, -limit:], pad, edge_ppm)
+        # A recess that reaches the end of the corner probe needs a
+        # continuous profile across the side, without a splice at 42 mm.
+        if max(left[-1], right[0]) / edge_scale >= 1:
+            profiles = [(matte, reverse_spread_recess(edge, pad, edge_ppm, corner_width=limit))]
+        else:
             native_size = round(limit / edge_scale)
-            native = np.interp(np.arange(native_size) * edge_scale, np.arange(limit), depth) / edge_scale
-            corner = matte[:, :native_size] if side.start == 0 else matte[:, -native_size:]
+            profiles = [(matte[:, :native_size], left), (matte[:, -native_size:], right)]
+        for region, depth in profiles:
+            positions = np.arange(region.shape[1]) * edge_scale
+            native = np.interp(positions, np.arange(len(depth)), depth) / edge_scale
             for col in np.flatnonzero(native >= 1):
-                corner[:round(native[col]), col] = 0
+                region[:round(native[col]), col] = 0
     return crop
 
 

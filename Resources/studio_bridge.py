@@ -453,10 +453,12 @@ VERDICT_WORDS={'GOOD':'good','DOUBT':'in doubt','FAILED':'not made'}
 def verdict_word(result):return VERDICT_WORDS.get(result.get('verdict'),str(result.get('verdict')))
 
 def facts_file(result):
- return {'path':result.get('path',''),'source':(result.get('scans') or [''])[0],'partial':False,'part':result.get('part','unknown'),
+ facts={'path':result.get('path',''),'source':(result.get('scans') or [''])[0],'partial':False,'part':result.get('part','unknown'),
          'verdict':result.get('verdict'),'why':result.get('why',[]),'choices':result.get('choices',[]),'scans':result.get('scans',[]),
          'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails'),
          'upright':result.get('upright'),'assignmentEvidence':result.get('assignmentEvidence')}
+ if 'maxi_final_edge_audit' in result:facts['maxi_final_edge_audit']=result['maxi_final_edge_audit']
+ return facts
 
 def warm_up_text_recognition(work):
  """Let macOS prepare its accurate text model in the background (about 1 minute the first time) while stitching and

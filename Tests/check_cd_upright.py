@@ -59,6 +59,17 @@ hold = [('rim', 57.1, .45), ('ANOUK', 3.1, .42), ('UNIVERSAL MUSIC', 3.3, .12), 
         ('Written', 1.4, .25), ('Published by', 3.1, .43), ('(c) 2015', 3.0, .52)]
 assert abs(R.disc_text_tilt(hold) - 3.1) < .3, R.disc_text_tilt(hold)
 
+# A second OCR pass mistook an arc fragment, a headline box and a logo for
+# three sloping lines on an already horizontal label.
+from unittest.mock import patch
+slope_votes = [('rim print', -16.1, .20), ('artist', -16.4, .25), ('label logo', -17.4, .14)]
+with patch.object(R, 'text_rows', return_value=slope_votes) as read:
+    established = {'verdict': 'GOOD', 'read_upright': ['level: parallel label text (3 rows)']}
+    assert R.initial_disc_text_tilt(None, established, 60) == 0.0
+    read.assert_not_called()
+    uncertain = dict(established, verdict='DOUBT')
+    assert R.initial_disc_text_tilt(None, uncertain, 60) == -16.4
+
 # test_short_lines_tilt: with enhanced contrast Vision only reads short lines (copper text, about -13 degrees): short
 # lines then count, but at least 4 must agree
 gf = [('Thrp: Cooy', -14.0, .049), ('CREN L E', -13.2, .077), ('a thade', -13.7, .079), ('Pevandursed', -12.5, .066),
@@ -72,6 +83,20 @@ box = cv2.boxPoints(((600, 800), (240, 90), 12.0)).astype(np.int32)   # 12 degre
 cv2.fillPoly(img, [box], (60, 90, 200))
 t = R.rect_tilt(img, px_mm=10.0)
 assert t is not None and abs(t + 12.0) < 1.0, t                         # y up: -12°
+
+# A frame can break a zero-degree OCR tie only if two separated printed
+# words also acquire level baselines. Test the glyphs with both ink polarities.
+label = np.full((900, 900, 3), 170, np.uint8)
+cv2.putText(label, 'ALBUM', (120, 447), cv2.FONT_HERSHEY_SIMPLEX, 1.35, (35, 35, 35), 2, cv2.LINE_AA)
+cv2.rectangle(label, (630, 423), (792, 453), (30, 30, 30), -1)
+cv2.putText(label, 'TRACK', (640, 447), cv2.FONT_HERSHEY_SIMPLEX, .9, (240, 240, 240), 2, cv2.LINE_AA)
+matrix = cv2.getRotationMatrix2D((450, 450), 9, 1)
+sloping = cv2.warpAffine(label, matrix, (900, 900), borderMode=cv2.BORDER_REPLICATE)
+with patch.object(R, 'rect_tilt', return_value=9.0):
+    assert R.frame_confirmed_by_glyphs(sloping, 9) == 9.0
+    assert R.frame_confirmed_by_glyphs(label, 9) is None  # intentionally angled logo on level text
+    sloping[:, 600:] = 170
+    assert R.frame_confirmed_by_glyphs(sloping, 9) is None  # one word cannot confirm a frame
 assert R.rect_tilt(np.full((600, 600, 3), 140, np.uint8), px_mm=10.0) is None   # nothing: no fact
 
 # test_remaining_tilt: one disc was still 0.39 degrees off after levelling; less than 0.3 is left alone

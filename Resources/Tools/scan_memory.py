@@ -192,15 +192,15 @@ class MemoryLease:
         if weight>self.weight:raise ValueError('A memory lease can only shrink')
         self.weight=weight
         while len(self.held)>weight:self.held.pop().close()
-    def grow(self,weight,phase=None):
+    def grow(self,weight,phase=None,*,wait=True):
         """Acquire the decoder budget after reserving disk, retaining small fields.
 
         Callers first held the larger preparation budget, then shrank it to the
         resident fields. Thus the last preparer can always regain its former
         budget; no renderer grows again before releasing its source maps.
         """
-        if weight<=self.weight:self.resize(weight);return
-        if not self.root:self.weight=weight;return
+        if weight<=self.weight:self.resize(weight);return True
+        if not self.root:self.weight=weight;return True
         if weight>self.capacity:raise ValueError('Invalid memory budget')
         import fcntl,time
         from pathlib import Path
@@ -223,6 +223,9 @@ class MemoryLease:
             finally:
                 for slot in acquired:slot.close()
             if self.weight<weight:
+                # Do not let an unplanned increase hold up another worker's
+                # reservation while retaining our preparation slots.
+                if not wait:return False
                 if not announced:
                     from scan_progress import progress
                     progress('Waiting for available memory');announced=True
@@ -230,6 +233,7 @@ class MemoryLease:
         if announced and phase:
             from scan_progress import progress
             progress(phase)
+        return True
 
     def release(self):
         while self.held:self.held.pop().close()

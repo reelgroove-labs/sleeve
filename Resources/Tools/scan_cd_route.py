@@ -2169,6 +2169,71 @@ def levelling_allowed(upright, why):
     return (upright or {}).get('verdict') == 'GOOD' or any(k in w for w in why for k in LEVEL_ONLY_DOUBTS)
 
 
+def initial_disc_text_tilt(image, upright, max_angle):
+    """Keep the converged angle of three or more independent printed rows."""
+    if upright.get('verdict') == 'GOOD' and any(
+            line.startswith('level: parallel label text (') for line in upright.get('read_upright') or ()):
+        # A fresh OCR pass can agree on tangents of the curved rim text.
+        # Keep the pixel-based orientation and leave fine levelling to the
+        # baseline measurement on the rendered result.
+        return 0.0
+    return disc_text_tilt(text_rows(image), max_angle=max_angle)
+
+
+def separated_glyph_baselines(gray):
+    """Find two horizontal lines of individual letters farther apart than a logo."""
+    size = gray.shape[0]  # 900 px square disc preview
+    background = cv2.GaussianBlur(gray, (0, 0), 12)
+    centers = []
+    for ink in (cv2.subtract(background, gray), cv2.subtract(gray, background)):
+        stats = cv2.connectedComponentsWithStats(np.uint8(ink > 22))[2][1:]
+        x, y, w, h, area = stats.T
+        radius = np.hypot(x + w/2 - size/2, y + h/2 - size/2)
+        glyph = ((w >= 3) & (h >= 7) & (h <= 80) & (w >= .12*h) & (w <= 1.6*h)
+                 & (area >= .15*w*h) & (area <= .95*w*h)
+                 & (radius > .12*size) & (radius < .435*size))
+        # A uniformly busy texture cannot supply individually distinguishable letters.
+        if glyph.sum() > 900:
+            continue
+        x, w, h, bottom = x[glyph], w[glyph], h[glyph], (y+h)[glyph]
+        order = np.argsort(x)
+        for i in order:
+            same_line = ((abs(bottom-bottom[i]) <= max(1.5, .05*h[i]))
+                         & (h >= .55*h[i]) & (h <= 1.65*h[i]))
+            rows = order[same_line[order]]
+            gaps = x[rows][1:] - (x+w)[rows][:-1]
+            overlap = x[rows][1:] < (x+.55*w)[rows][:-1]
+            for group in np.split(rows, np.flatnonzero((gaps > 1.35*h[i]) | overlap)+1):
+                if len(group) < 4 or i not in group:
+                    continue
+                xx, yy = x[group] + w[group]/2, bottom[group]
+                height = np.median(h[group])
+                if np.ptp(xx) < max(.07*size, 2.9*height):
+                    continue
+                slope, offset = np.polyfit(xx, yy, 1)
+                if abs(slope) > math.tan(math.radians(.8)) or np.mean(abs(yy-(slope*xx+offset))) > max(.7, .025*height):
+                    continue
+                center = np.array([xx.mean(), yy.mean()])
+                if any(np.linalg.norm(center-other) > .42*size for other in centers):
+                    return True
+                if not any(np.linalg.norm(center-other) < height for other in centers):
+                    centers.append(center)
+    return False
+
+
+def frame_confirmed_by_glyphs(image, ppm):
+    """Resolve a weak zero-degree OCR vote only if actual print supports the frame."""
+    tilt = rect_tilt(image, ppm)
+    if tilt is None or not 3 <= abs(tilt) <= PHOTO_LEVEL_MAX_DEG:
+        return None
+    gray = cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (900, 900), interpolation=cv2.INTER_AREA)
+    matrix = cv2.getRotationMatrix2D((450, 450), -tilt, 1)
+    candidate = cv2.warpAffine(gray, matrix, (900, 900))
+    if separated_glyph_baselines(candidate) and not separated_glyph_baselines(gray):
+        return tilt
+    return None
+
+
 def rotate_keep_all(img, deg):
     """Turns a card around its centre without cutting anything off: the canvas grows along (owner, 2 Dec: when
     straightening, the four corners of the card just fell outside the image). What falls outside the card is
@@ -2981,10 +3046,15 @@ def main():
         max_angle = PHOTO_LEVEL_MAX_DEG if from_photo else 60
         # A matched photo already establishes the turn. Wide corrections from
         # local rows can follow tangents of print around the rim instead.
-        tilt, how = disc_text_tilt(text_rows(flat_), max_angle=max_angle), 'its straight text lines'
+        tilt, how = initial_disc_text_tilt(flat_, up_, max_angle), 'its straight text lines'
         if tilt is None:
             tilt, how = disc_text_tilt(enhanced_text_rows(flat_), min_width=.04, min_agree=4,
                                        max_angle=max_angle), 'its text lines (contrast enhanced)'
+        if (tilt == 0 and dpi and up_.get('verdict') == 'GOOD'
+                and any(line.startswith('level: largest text:') for line in up_.get('read_upright') or ())):
+            measured = frame_confirmed_by_glyphs(flat_, float(dpi)/25.4)
+            if measured is not None:
+                tilt, how = measured, 'a printed frame confirmed by two separate letter baselines'
         if (a.format == 'cd-slimjewel' and img.ndim == 3 and img.shape[2] == 4 and up_.get('verdict') == 'GOOD'
                 and any(line.startswith('level: largest text:') for line in (up_.get('read_upright') or []))
                 and (tilt is None or abs(tilt) < 4)):
@@ -3418,6 +3488,15 @@ def main():
                 im.load(); im.save(path, dpi=(dpi, dpi))
         except Exception:
             pass
+    maxi_formats = ('cd-maxi', 'cd-maxi-inside', 'cd-foldout')
+    maxi_paper = fmt in maxi_formats or result_fmt in maxi_formats or (opencv_kind or '').startswith('maxi ')
+    if maxi_paper and fact_part in ('front', 'insert', 'inside', 'outside'):
+        from scan_maxi_final import audit_final_png, record_audit
+        try:
+            audit = audit_final_png(path, a.scans, dpi)
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            audit = {'status': 'unmeasured', 'reason': str(error)}
+        record_audit(result, audit, keep=decision.get('crop') == 'keep')
     result['path'] = path; result['dpi'] = dpi
     if result.get('why_note'):
         result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()
