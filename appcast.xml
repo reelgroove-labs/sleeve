@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.91</title>
+      <description>&lt;ul&gt;&lt;li&gt;Preserve coloured printing and lettering at measured maxi and cardsleeve edges.&lt;/li&gt;&lt;li&gt;Follow maxi insert folds and notches, and verify jewelcase cuts against the scan.&lt;/li&gt;&lt;li&gt;Refine CD spindle holes, printed rims and alignment on faint track text.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.91</link>
+      <pubDate>Sat, 12 Dec 2026 08:42:04 +0000</pubDate>
+      <sparkle:version>100</sparkle:version>
+      <sparkle:shortVersionString>0.5.91</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.91/Sleeve-0.5.91-update.zip" type="application/octet-stream" length="5391228" sparkle:edSignature="I0AOXnug1Blmu0L0Z+a5LzRF+/xtVTBXmhMVHbDIe+yYLNx956/8rbodXEChd8biU1c82o2w51lTf7bTvtc+BA==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.90</title>
       <description>&lt;ul&gt;&lt;li&gt;Keep the project open when saving fails and pause automatic retries until a save succeeds.&lt;/li&gt;&lt;li&gt;Identify jewelcase artwork and stickers more reliably, and preserve spine text when a scan edge is unclear.&lt;/li&gt;&lt;li&gt;Confirm the final maxi insert cut against the original scan and refine CD spindle holes and sleeve notches.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.90</link>
