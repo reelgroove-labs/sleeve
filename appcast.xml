@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.92</title>
+      <description>&lt;ul&gt;&lt;li&gt;Check the final maxi crop against the original scans to catch unsupported steps at notches and folds.&lt;/li&gt;&lt;li&gt;Protect cardsleeve text near scanner shadows and improve alignment on straight CD label lines.&lt;/li&gt;&lt;li&gt;Improve memory handling and resume interrupted large scan jobs with their source evidence intact.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.92</link>
+      <pubDate>Sat, 12 Dec 2026 14:06:26 +0000</pubDate>
+      <sparkle:version>101</sparkle:version>
+      <sparkle:shortVersionString>0.5.92</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.92/Sleeve-0.5.92-update.zip" type="application/octet-stream" length="5399692" sparkle:edSignature="fRMpTANVzn239jFU3ld6IHACnGrGS09Fd7RjS8wyGapRAoqq/BoUkELIVsbRYjPSRF2A9nWN9NrMxl7lez0MBQ==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.91</title>
       <description>&lt;ul&gt;&lt;li&gt;Preserve coloured printing and lettering at measured maxi and cardsleeve edges.&lt;/li&gt;&lt;li&gt;Follow maxi insert folds and notches, and verify jewelcase cuts against the scan.&lt;/li&gt;&lt;li&gt;Refine CD spindle holes, printed rims and alignment on faint track text.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.91</link>
