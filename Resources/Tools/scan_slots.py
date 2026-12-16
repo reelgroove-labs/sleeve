@@ -334,6 +334,34 @@ def same_barcode(a, b):
     return len(a) >= 8 and a == b
 
 
+def corroborated_cd(im, center, radius, px_mm, gx, gy):
+    """A narrow rim recheck and an independent physical spindle wall."""
+    from cd_uitsnijden import native_hole_wall, spindle_wall_sectors
+
+    dpi = px_mm*25.4
+    wall = native_hole_wall(im, (*center, 7.5*px_mm), dpi)
+    if (wall is None or np.linalg.norm(wall[:2]-center) > .65*px_mm
+            or spindle_wall_sectors(im, wall, dpi) < 7):
+        return False
+
+    angles = np.arange(144)*2*np.pi/144
+    directions = np.column_stack((np.cos(angles), np.sin(angles))).astype(np.float32)
+    offsets = np.arange(-.37*px_mm, .37*px_mm+.15, .35, dtype=np.float32)
+    points = center + (radius+offsets[:, None, None])*directions
+    x, y = points[..., 0].astype(np.float32), points[..., 1].astype(np.float32)
+    height, width = gx.shape
+    valid = (x > 1) & (x < width-2) & (y > 1) & (y < height-2)
+    dx = cv2.remap(gx, x, y, cv2.INTER_LINEAR)
+    dy = cv2.remap(gy, x, y, cv2.INTER_LINEAR)
+    gradient = np.where(valid, np.abs(dx*directions[:, 0]+dy*directions[:, 1]), 0.)
+    observed = valid.any(axis=0)
+    peaks = gradient.argmax(axis=0)
+    supported = gradient[peaks, np.arange(len(angles))] >= 40
+    if observed.sum() < 120 or supported.sum() < .85*observed.sum():
+        return False
+    return np.ptp(np.percentile(offsets[peaks[supported]], (10, 90))) <= .35*px_mm
+
+
 def has_cd(im, px_mm):
     """Circle of 120 mm (within 2 mm) with a clear edge all around."""
     if px_mm <= 0:
@@ -355,6 +383,8 @@ def has_cd(im, px_mm):
                 n += 1
                 hits += mag[ys - 1:ys + 2, xs - 1:xs + 2].max() > 40
         if n >= 120 and hits / n >= 0.85:
+            return True
+        if n >= 120 and hits / n >= .80 and corroborated_cd(im, (x, y), r, px_mm, gx, gy):
             return True
     return False
 

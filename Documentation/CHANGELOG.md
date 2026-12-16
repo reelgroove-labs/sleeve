@@ -1,3 +1,8 @@
+# 0.5.94 — Maxi inserts and coloured scan backing
+
+- Identify complete maxi inserts from the measured paper outline and both notches, even when the scan has already been cropped to a narrow border.
+- Remove confirmed coloured backing from the front and insert while preserving the original notches and printing.
+
 # 0.5.92 — Maxi sleeve verification and scan recovery
 
 - Check the final maxi crop against the original scans to catch unsupported steps at notches and folds.

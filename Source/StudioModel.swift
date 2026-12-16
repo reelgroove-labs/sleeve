@@ -110,6 +110,54 @@ final class PipeReader: @unchecked Sendable {
     func finish() { lock.lock();let rest=pending;pending=Data();lock.unlock();if let event=try? JSONDecoder().decode(BridgeEvent.self,from:rest) {callback(event)} }
 }
 
+/// Read complete bridge events and finish when the worker exits. A descendant
+/// can inherit the pipe and leave it open after the worker has finished.
+func startBridgeProcess(_ process: Process, reader: PipeReader,
+                        onFinish: @escaping @Sendable (Int32) -> Void) throws {
+    let pipe = Pipe()
+    let handle = pipe.fileHandleForReading
+    let fd = handle.fileDescriptor
+    let flags = fcntl(fd, F_GETFL)
+    guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    let queue = DispatchQueue(label: "Sleeve.bridge-output", qos: .userInitiated)
+    let input = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+    let drain: @Sendable () -> Void = {
+        var buffer = [UInt8](repeating: 0, count: 32_768)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if count > 0 {
+                reader.accept(Data(buffer.prefix(count)))
+            } else if count == 0 || errno != EINTR {
+                return
+            }
+        }
+    }
+    input.setEventHandler(handler: drain)
+    input.setCancelHandler { try? handle.close() }
+    process.standardOutput = pipe
+    process.standardError = pipe
+    process.terminationHandler = { worker in
+        let status = worker.terminationStatus
+        queue.async {
+            drain()
+            reader.finish()
+            input.cancel()
+            onFinish(status)
+        }
+    }
+    input.activate()
+    do {
+        try process.run()
+        try? pipe.fileHandleForWriting.close()
+    } catch {
+        process.terminationHandler = nil
+        input.cancel()
+        throw error
+    }
+}
+
 @MainActor final class StudioModel: ObservableObject {
     @Published var mode: WorkMode = .scans
     @Published var inputs: [MediaItem] = []
@@ -152,6 +200,9 @@ final class PipeReader: @unchecked Sendable {
     @Published var referenceFromDiscogs = true
     @Published var references: [MediaItem] = []
     @Published var referenceURL: URL?
+    @Published var processCover: URL?
+    @Published var processDisc: URL?
+    var usesLocalProcessPhotos: Bool { mediaFormat != "vinyl" && (processCover != nil || processDisc != nil) }
     @Published var strength = 1.0
     @Published var colourLightness = 0.0   // colour panel: Brightness in L points (-10...+10)
     @Published var colourVividness = 1.0   // colour panel: Saturation as a factor (0.8...1.3)
@@ -226,8 +277,6 @@ final class PipeReader: @unchecked Sendable {
     var projectSaveWork: DispatchWorkItem?
     var projectObservation: AnyCancellable?
     private var process: Process?
-    private var reader: PipeReader?
-    private var readPipe: Pipe?
     private var currentToken = UUID()
     private var reportedError = false
     private var receivedComplete = false
@@ -281,7 +330,7 @@ final class PipeReader: @unchecked Sendable {
         cancelReleaseAdvice(clear:true);cancelReleaseLoading();cancelSuggestion()
         reviewBeforeColour=nil;restoringProject=true;defer{restoringProject=false}
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
-        errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
+        errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;processCover=nil;processDisc=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
         strength=1;colourLightness=0;colourVividness=1   // the colour sliders belong to one record
         outputFolder=Self.chosenOutputFolder   // not the folder of the previous release
@@ -364,6 +413,23 @@ final class PipeReader: @unchecked Sendable {
         let p=NSOpenPanel();p.title="Choose where new results may go";p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
         if p.runModal() == .OK,let url=p.url{outputFolder=url;UserDefaults.standard.set(url.path,forKey:"outputFolder")}
     }
+    func chooseProcessPhoto(disc: Bool) {
+        guard !busy, !suggesting else { return }
+        let panel = NSOpenPanel()
+        panel.title = disc ? "Choose an upright CD photo" : "Choose the front cover photo"
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        cancelReleaseAdvice(clear: true)
+        if disc { processDisc = url }
+        else {
+            processCover = url
+            for slot in slots where slot.part == "unknown" && slotNotes[slot.id] != nil {
+                removeSlot(slot.id)
+            }
+        }
+        if mediaFormat == "auto" { chooseScanFormat("cd") }
+        else if !disc { suggestWhenFormatIsKnown() }
+    }
     func chooseReference() {
         guard !busy else{return}
         let p=NSOpenPanel();p.title="Choose a reference photo";p.allowedContentTypes=[.image];p.allowsMultipleSelection=false
@@ -435,7 +501,16 @@ final class PipeReader: @unchecked Sendable {
             if let ref=referenceURL{req["reference"]=ref.path}
             if action=="namesApply" {req["proposals"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(proposals))}
             for (key,value) in extra {req[key]=value}
-            if action=="scan" {req["useColour"]=false;req["slotReasons"]=slotNotes}
+            if action == "scan" {
+                req["useColour"] = false
+                req["slotReasons"] = slotNotes
+                if usesLocalProcessPhotos {
+                    req["discogs"] = ""
+                    req["useNames"] = false
+                    req["processCover"] = processCover?.path
+                    req["processDisc"] = processDisc?.path
+                }
+            }
             activeScanRecipe=action=="scan" ? StudioScanRecipe(inputs:rows,discogs:req["discogs"] as? String ?? "",variant:req["variant"] as? String ?? "",useNames:req["useNames"] as? Bool ?? true,useColour:req["useColour"] as? Bool ?? false,labelExpandMM:enlargeLabel ? 1 : 0) : nil
             let request=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:req,options:.prettyPrinted).write(to:request)
             componentPhaseClocks=[:];componentDetails=[:];activePartCount=1
@@ -444,22 +519,16 @@ final class PipeReader: @unchecked Sendable {
             else if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(action) {outputs=[];showResults=false}
             let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
             var env=StudioDiscogsCredential.environment();env["SLEEVE_APP_VERSION"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String;env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
-            let pipe=Pipe();p.standardOutput=pipe;p.standardError=pipe;let token=UUID();currentToken=token
+            let token=UUID();currentToken=token
             let lineReader=PipeReader{[weak self] event in
                 DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.receive(event)}
             }
-            reader=lineReader;readPipe=pipe;process=p;try p.run()
-            DispatchQueue.global(qos:.userInitiated).async { [weak self] in
-                while true {
-                    let data=pipe.fileHandleForReading.availableData
-                    if data.isEmpty {break}
-                    lineReader.accept(data)
-                }
-                lineReader.finish();p.waitUntilExit()
-                DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.didFinish(p.terminationStatus)}
+            process=p
+            try startBridgeProcess(p, reader:lineReader) { [weak self] status in
+                DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.didFinish(status)}
             }
         } catch {
-            busy=false;finishEditing(success:false);lastEditingWasRetry=false;stateText="Not started";errorMessage="Processing couldn't be started: "+error.localizedDescription
+            busy=false;process=nil;finishEditing(success:false);lastEditingWasRetry=false;stateText="Not started";errorMessage="Processing couldn't be started: "+error.localizedDescription
         }
     }
     func receive(_ event:BridgeEvent) {
@@ -541,7 +610,7 @@ final class PipeReader: @unchecked Sendable {
         }
     }
     func didFinish(_ status:Int32) {
-        busy=false;activePartCount=1;process=nil;readPipe=nil;reader=nil
+        busy=false;activePartCount=1;process=nil
         if let folder=activeLogFolder{try? logText.write(to:folder.appendingPathComponent("app-log.txt"),atomically:true,encoding:.utf8)}
         if cancelled {stateText="Stopped by you"}
         else if status != 0 || !receivedComplete {

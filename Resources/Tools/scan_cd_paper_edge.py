@@ -132,3 +132,87 @@ def preserve_card_print(image, bounds, trimmed, ppm):
         if not edge_shadow_inset(cv2.cvtColor(exposed, cv2.COLOR_BGR2GRAY), ppm):
             result[side] = inset
     return tuple(result)
+
+
+def recover_spread_print(image, bounds, trimmed, ppm):
+    """Recover a spread's printed face when a parallel trim crossed its measured edge."""
+    from kartonnen_single import fit_card_edge
+
+    reach = round(2.6 * ppm)
+    left, top, right, bottom = bounds
+    if min(left, top, image.shape[1] - right, image.shape[0] - bottom) < reach:
+        return trimmed, {}
+    amounts = list(trimmed)
+    repairs = {}
+    px = lambda mm: max(1, round(mm * ppm))
+    for side, (band, trim) in enumerate(zip(side_bands(image, bounds, reach), trimmed)):
+        if not px(.7) <= trim < reach - px(.35):
+            continue
+        try:
+            line, samples = fit_card_edge(band, ppm)
+        except ValueError:
+            continue
+        width = band.shape[1]
+        if len(samples) < 12 or np.ptp(samples[:, 0]) < .72 * width:
+            continue
+        columns = np.arange(width)
+        edge = np.polyval(line, columns)
+        depth = edge - reach
+        independent = paper_edge(band, ppm)
+        if (independent is None or abs(np.median(depth) - independent) > .20 * ppm
+                or np.ptp(depth) > .30 * ppm or np.min(depth) < 0
+                or trim - np.max(depth) < .20 * ppm):
+            continue
+        rows = np.rint(edge).astype(int)
+        light = band.mean(axis=2)
+        recovery = light[rows + px(.085), columns] - light[rows - px(.13), columns]
+        # Verify the sharp rise out of a dark shadow along the whole edge.
+        # A printed boundary or a local crease cannot define the entire cut.
+        sections = np.array_split(recovery, 24)[1:-1]
+        supported = np.array([np.median(section) >= 16 for section in sections])
+        if supported.mean() < .80 or min(q.mean() for q in np.array_split(supported, 4)) < .65:
+            continue
+        lab = cv2.cvtColor(band, cv2.COLOR_BGR2LAB).astype(np.float32)
+        ink_start = px(.085)
+        ink_end = max(ink_start + 1, px(.21))
+        near_edge = np.median(lab[rows[None, :] + np.arange(ink_start, ink_end)[:, None], columns], axis=0)
+        cut = reach + trim
+        retained = np.median(lab[cut+1:cut+px(.17)+1], axis=0)
+        detail = []
+        for profile in (near_edge, retained):
+            smooth = cv2.GaussianBlur(profile[None], (0, 1), sigmaX=px(.10))[0]
+            detail.append(smooth - cv2.GaussianBlur(smooth[None], (0, 1), sigmaX=px(2.0))[0])
+        before, after = detail
+        contrast_before, contrast_after = map(lambda a: np.linalg.norm(a, axis=1), detail)
+        ink = ((contrast_before > 12) & (contrast_after > 12)
+               & ((before * after).sum(axis=1) > .75 * contrast_before * contrast_after))
+        guard = px(3)
+        ink[:guard] = ink[-guard:] = False
+        segments = np.flatnonzero(np.diff(np.r_[False, ink, False])).reshape(-1, 2)
+        if not any(px(.30) <= end - start <= px(6) for start, end in segments):
+            continue
+        # The sloped edge itself is retained. The newly exposed strip still
+        # comes from the original rectified source, including its printed dots.
+        cutline = depth + .05 * ppm
+        amounts[side] = int(np.floor(np.min(cutline)))
+        repairs[side] = cutline
+    return tuple(amounts), repairs
+
+
+def mask_spread_edges(crop, trimmed, repairs):
+    """Apply the measured subpixel line only in the recovered outer strip."""
+    if not repairs:
+        return crop
+    if crop.shape[2] == 3:
+        crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA)
+    alpha = crop[:, :, 3]
+    top, right, bottom, left = trimmed
+    views = (alpha, alpha.T[::-1], alpha[::-1], alpha.T)
+    for side, line in repairs.items():
+        view = views[side]
+        start = left if side in (0, 2) else top
+        depths = line[start:start+view.shape[1]] - trimmed[side]
+        height = int(np.ceil(np.max(depths))) + 1
+        coverage = np.clip(np.arange(height)[:, None] + .5 - depths, 0, 1)
+        view[:height] = np.minimum(view[:height], np.rint(255 * coverage).astype(np.uint8))
+    return crop

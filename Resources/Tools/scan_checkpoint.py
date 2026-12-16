@@ -36,7 +36,10 @@ def recipe(req, jobs):
     decisions = {str(folder): optional_signature(find(folder / '.sleeve-decisions.json'))
                  for folder in folders}
     details = [req.get('windowDetail') or remembered_detail(paths) for part, paths in jobs if part == 'front']
+    photos = {key: [path, optional_signature(path)] for key in ('processCover', 'processDisc')
+              if (path := req.get(key))}
     return {'settings': {key: req.get(key) for key in RECIPE_KEYS},
+            **({'processPhotos': photos} if photos else {}),
             'environment': {key: os.environ.get(key) for key in ENV_KEYS},
             'decisions': decisions,
             'windowDetails': [[str(path), optional_signature(path)] for path in details if path],

@@ -2,7 +2,7 @@
 set -eu
 cd "${0:A:h}/.."
 ROOT_DIR="$PWD"
-APP="$ROOT_DIR/Sleeve.app"
+APP="${SLEEVE_APP_PATH:-$ROOT_DIR/Sleeve.app}"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
 DESTINATION="${1:-$ROOT_DIR/../Sleeve-release}"
 mkdir -p "$DESTINATION"

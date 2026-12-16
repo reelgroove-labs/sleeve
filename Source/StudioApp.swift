@@ -318,9 +318,29 @@ struct StudioView: View {
                     Text("CD").font(.system(size:12,weight:.semibold))
                     Toggle(isOn:$model.removeStackRing){VStack(alignment:.leading,spacing:2){Text("Remove stacking ring");Text("Off: only the 16 mm centre hole is transparent and the clear ring stays as scanned. On: the clear plastic is made transparent too, up to the print. A disc with print on that clear plastic keeps its ring.").font(.caption).foregroundStyle(.secondary)}}
                 }
+                if model.mediaFormat != "vinyl" {
+                    Text("Local reference photos").font(.system(size:12,weight:.semibold))
+                    ForEach([false, true], id: \.self) { disc in
+                        let photo = disc ? model.processDisc : model.processCover
+                        HStack {
+                            Button(disc ? "Choose CD Photo…" : "Choose Front Cover Photo…") {
+                                model.chooseProcessPhoto(disc: disc)
+                            }
+                            if let photo {
+                                Button {
+                                    if disc { model.processDisc = nil } else { model.processCover = nil }
+                                } label: { Image(systemName: "xmark.circle") }
+                                .accessibilityLabel(disc ? "Remove CD photo" : "Remove front cover photo")
+                                Text(photo.lastPathComponent).lineLimit(1)
+                            }
+                        }.disabled(model.busy || model.suggesting)
+                    }
+                    Text("With a local photo, Process uses the selected photos and skips Discogs lookup and naming.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("File names").font(.system(size:12,weight:.semibold))
-                Toggle("Name files from Discogs",isOn:$model.useNames)
-                if model.useNames {
+                Toggle("Name files from Discogs",isOn:model.usesLocalProcessPhotos ? .constant(false) : $model.useNames).disabled(model.usesLocalProcessPhotos)
+                if model.useNames && !model.usesLocalProcessPhotos {
                     TextField("Name pattern",text:$model.nameTemplate,axis:.vertical).lineLimit(1...3).textFieldStyle(.roundedBorder).font(.system(size:11,design:.monospaced))
                     HStack {
                         Menu("Add Part") {ForEach(nameTemplateTokens,id:\.self){token in Button(token){model.nameTemplate=(model.nameTemplate.trimmingCharacters(in:.whitespaces).isEmpty ? token : model.nameTemplate+"_"+token)}}}.fixedSize().tint(.gray)

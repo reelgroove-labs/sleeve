@@ -542,6 +542,102 @@ def crop_card_from_outline(scan, dpi, margin):
     return result, check, corrections, protected
 
 
+def lifted_corner_depth(band, boundary, ppm):
+    """Find where a perpendicular card edge starts in an otherwise blank band."""
+    light = cv.cvtColor(band, cv.COLOR_RGB2GRAY).astype(np.float32)
+    reach = round(.9*ppm)
+    step = max(2, round(.18*ppm))
+    strip = light[:, boundary-reach:boundary+reach+1]
+    across = np.max(abs(strip[:, step:]-strip[:, :-step]), axis=1)
+    smooth = cv.GaussianBlur(across[:, None], (1, 0), sigmaX=.8, sigmaY=max(1., .10*ppm))[:, 0]
+    run = round(.85*ppm)
+    for y in range(round(2.4*ppm), len(smooth)-2*run):
+        if (smooth[y] >= 5 and np.mean(smooth[y:y+run] >= 5) >= .85
+                and np.median(smooth[y:y+2*run]) >= 9):
+            if np.quantile(smooth[:y-step], .90) <= 4.0:
+                return y
+            break
+    return None
+
+
+def white_backing_line(band, span, pad, ppm):
+    """Require both physical corners and the same paper transition between them."""
+    corners = [lifted_corner_depth(band, x, ppm) for x in (pad, pad+span-1)]
+    if None in corners or abs(corners[0]-corners[1]) > 2.5*ppm:
+        return None
+    samples = np.linspace(.05, .95, 25)
+    line = np.interp(samples, (0, 1), corners)
+    reach = round(.17*ppm)
+    near = round(.40*ppm)
+    far = round(.95*ppm)
+    agreed = []
+    for where, height in zip(samples, line):
+        x, y = round(pad+where*(span-1)), round(height)
+        earlier = band[y-far:y-near, x-reach:x+reach]
+        inside = band[y+near:y+far, x-reach:x+reach]
+        blank = np.median(earlier, axis=(0, 1))
+        paper = np.median(inside, axis=(0, 1))
+        agreed.append(blank.min() >= 224 and np.ptp(blank) <= 17
+                      and (np.ptp(paper)-np.ptp(blank) >= 9 or blank.mean()-paper.mean() >= 12))
+    if (np.mean(agreed) < .80 or min(group.mean() for group in np.array_split(agreed, 3)) < .65):
+        return None
+    return corners
+
+
+def remove_white_backing(image, path, dpi):
+    """Recover a missed straight edge only when the original shows both corners."""
+    from PIL import Image
+    from scan_final_check import quarter_turn_matrix
+    from scan_maxi_final import registered_plane, source_patch
+    from scan_review_tiles import features
+
+    ppm = dpi/25.4
+    if len(image.shape) != 3 or image.shape[2] != 3 or not 8 <= ppm <= 75:
+        return image, None
+    pad = round(2.1*ppm)
+    depth = round(8.65*ppm)
+    scale = 255/np.iinfo(image.dtype).max
+    preview = cv.cvtColor(cv.convertScaleAbs(image, alpha=scale), cv.COLOR_BGR2RGB)
+    candidates = []
+    for turn in range(4):
+        view = np.rot90(preview, turn)
+        # A several-mm blank bright band is the symptom. Narrow normal
+        # margins, printed edges and clean, close cuts skip source matching.
+        outside = view[:round(2.2*ppm)]
+        if np.mean((outside.min(axis=2) >= 220) & (np.ptp(outside, axis=2) <= 18)) >= .96:
+            candidates.append((turn, view.shape[:2]))
+    if len(candidates) != 1:
+        return image, None
+    turn, (height, width) = candidates[0]
+    detector = cv.SIFT_create(nfeatures=4500)
+    frame = quarter_turn_matrix((height, width), 90*turn)
+    offset = np.float64([[1, 0, -pad], [0, 1, 0], [0, 0, 1]])
+    with Image.open(path) as raw:
+        plane = registered_plane(features(Image.fromarray(preview), detector), features(raw, detector))
+        if plane is None:
+            return image, None
+        band = source_patch(raw, plane @ frame @ offset, width+2*pad, depth)
+    if band is None:
+        return image, None
+    edge = white_backing_line(band, width, pad, ppm)
+    if edge is None:
+        return image, None
+    first, last = np.add(edge, .5*ppm)
+    end = width-1
+    bottom = height-1
+    new_height = round(height - (first+last)/2)
+    if new_height/ppm < 113:
+        return image, None
+    # Keep the other three edges at their existing intersections. Rectify
+    # only the missed edge and keep the resulting measured aspect ratio.
+    old = np.float32([[0, first], [end, last], [end, bottom], [0, bottom]])
+    new = np.float32([[0, 0], [end, 0], [end, new_height-1], [0, new_height-1]])
+    transform = cv.getPerspectiveTransform(old, new)
+    cut = cv.warpPerspective(np.rot90(image, turn), transform, (width, new_height), flags=cv.INTER_CUBIC)
+    return np.rot90(cut, -turn), {'side': ('top', 'right', 'bottom', 'left')[turn],
+                                  'inset_mm': [round(float(x/ppm), 2) for x in (first,last)]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uitvoer", required=True, type=Path)

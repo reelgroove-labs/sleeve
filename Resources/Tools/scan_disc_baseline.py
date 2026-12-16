@@ -15,6 +15,128 @@ def normal(text):
     return ''.join(c for c in text.casefold() if c.isalnum())
 
 
+def separated_print_rules(image):
+    """Measure long, parallel print edges in separate areas of a photo-aligned CD."""
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if gray.dtype == np.uint16:
+        gray = (gray >> 8).astype(np.uint8)
+    lines = cv2.createLineSegmentDetector(cv2.LSD_REFINE_NONE).detect(gray)[0]
+    if lines is None:
+        return None
+
+    height, width = gray.shape
+    segments = lines.reshape(-1, 2, 2) / np.array([width, height])
+    centers = segments.mean(axis=1)
+    delta = segments[:, 1] - segments[:, 0]
+    lengths = np.linalg.norm(delta, axis=1)
+    angles = (np.degrees(np.arctan2(delta[:, 1], delta[:, 0])) + 90) % 180 - 90
+    valid = (lengths >= .095) & (np.abs(angles) <= 1) & (np.linalg.norm(centers - .5, axis=1) < .39)
+    edges = np.flatnonzero(valid)
+    # Opposite edges of a thin rule are one observation. Keep its longest edge.
+    rules = []
+    for edge in sorted(edges, key=lambda index: -lengths[index]):
+        if not any(abs(centers[edge, 1] - centers[other, 1]) < .006
+                   and abs(centers[edge, 0] - centers[other, 0]) < .04 for other in rules):
+            rules.append(edge)
+    if len(rules) < 3:
+        return None
+
+    votes = angles[rules]
+    positions = centers[rules]
+    groups = []
+    for angle in votes:
+        agree = np.abs(votes - angle) <= .13
+        chosen = positions[agree]
+        if (len(chosen) >= 3 and np.ptp(chosen[:, 0]) >= .15 and np.ptp(chosen[:, 1]) >= .07):
+            groups.append((int(agree.sum()), float(np.median(votes[agree]))))
+    if not groups:
+        return None
+    count, tilt = max(groups)
+    if any(n >= count - 1 and abs(other - tilt) > .18 for n, other in groups):
+        return None
+    return round(-tilt, 2)
+
+
+def dark_print_projection_tilt(image):
+    """Confirm a small photo tilt across separate patches of faint print."""
+    if image.ndim != 3 or image.shape[2] != 4:
+        return 0.0
+    size = 1050
+    preview = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+    maximum = np.iinfo(image.dtype).max
+    opaque = preview[:, :, 3] >= .98 * maximum
+    gray = cv2.cvtColor(preview[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32) * (255 / maximum)
+    if not opaque.any() or np.median(gray[opaque]) > 35:
+        return 0.0
+    ink = gray - cv2.GaussianBlur(gray, (0, 0), 3)
+    height, width = 72, 195
+    angles = np.arange(-4, 4.01, .10) + .013
+    transforms = [cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1) for angle in angles]
+    votes = []
+    for y in range(120, 850, 42):
+        for x in range(100, 755, 55):
+            if not opaque[y:y + height, x:x + width].all():
+                continue
+            patch = ink[y:y + height, x:x + width]
+            if np.std(patch) < .45:
+                continue
+            scores = []
+            for transform in transforms:
+                aligned = cv2.warpAffine(patch, transform, (width, height))[9:-9, 8:-8]
+                scores.append(float(np.mean(np.diff(aligned.mean(axis=1)) ** 2)))
+            peak = int(np.argmax(scores))
+            if 8 <= peak < len(scores) - 8 and scores[peak] > 1.24 * max(scores[peak - 8], scores[peak + 8]):
+                votes.append((float(angles[peak]), x, y))
+    candidates = []
+    for angle, _, _ in votes:
+        if not .65 <= abs(angle) <= 3.2:
+            continue
+        agree = [(a, x, y) for a, x, y in votes if abs(a - angle) <= .34]
+        if len(agree) < 7:
+            continue
+        slopes, xs, ys = np.asarray(agree).T
+        if np.ptp(xs) >= width and np.ptp(ys) >= 2 * height and len(set(ys)) >= 3:
+            candidates.append((len(agree), float(np.median(slopes))))
+    if not candidates:
+        return 0.0
+    count, tilt = max(candidates)
+    if any(n >= .75 * count and abs(a - tilt) > .65 for n, a in candidates):
+        return 0.0
+    # Revisit the confirmed marks at native resolution. Join neighbouring
+    # windows on each row to give the finer angle search a longer baseline.
+    native = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    scale = native.shape[0] / size
+    agreed = [(x, y) for angle, x, y in votes if abs(angle - tilt) <= .34]
+    refined = []
+    for y in sorted({y for _, y in agreed}):
+        xs = sorted(x for x, row in agreed if row == y)
+        groups = np.split(xs, np.flatnonzero(np.diff(xs) > width // 2) + 1)
+        for group in groups:
+            left, right = round(group[0] * scale), round((group[-1] + width) * scale)
+            top, bottom = round(y * scale), round((y + height) * scale)
+            patch = native[top:bottom, left:right].astype(np.float32)
+            patch -= cv2.GaussianBlur(patch, (0, 0), 2.5 * scale)
+            h, w = patch.shape
+            margin = math.ceil(w * math.sin(math.radians(4)) / 2) + 3
+            if h <= 2 * margin + 6:
+                continue
+            fine_angles = tilt + np.arange(-.50, .501, .025)
+            scores = []
+            for angle in fine_angles:
+                matrix = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1)
+                sharp = cv2.warpAffine(patch, matrix, (w, h))[margin:-margin, 8:-8]
+                scores.append(float(np.mean(np.diff(sharp.mean(axis=1)) ** 2)))
+            peak = int(np.argmax(scores))
+            if 0 < peak < len(scores) - 1:
+                refined.append((float(fine_angles[peak]), y))
+    if len(refined) >= 3 and np.ptp([row for _, row in refined]) >= 2 * height:
+        fine = float(np.median([angle for angle, _ in refined]))
+        agree = [(angle, row) for angle, row in refined if abs(angle - fine) <= .22]
+        if len(agree) >= 3 and len(agree) >= .6 * len(refined) and np.ptp([row for _, row in agree]) >= 2 * height:
+            tilt = float(np.median([angle for angle, _ in agree]))
+    return round(-tilt, 2)
+
+
 def straight_ink_angle(grey, box, peak_gain=.025, *, reach_fraction=.063):
     """Project locally contrasted ink at candidate angles, without trusting OCR box angles."""
     x0, y0, x1, y1 = box

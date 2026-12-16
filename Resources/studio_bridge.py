@@ -375,6 +375,9 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
   if os.access(cd_python,os.X_OK):python=str(cd_python)
  cmd=[python,str(route),'--part',part,'--out',str(output),'--work',str(work),*files]
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
+ if route.name=='scan_cd_route.py':
+  reference=req.get('processDisc' if part.startswith('cd') else 'processCover')
+  if reference:cmd+=['--local-photo',cd_readable([reference])[reference]]
  if not req.get('useNames',True):cmd+=['--own-names']
  if req.get('variant'):cmd+=['--variant',req['variant']]
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
@@ -505,6 +508,50 @@ def release_resolution(files):
  dpis=[SD.read(f) for f in files];good=sorted(d for d in dpis if d)
  return (good[len(good)//2] if good else 0.0),any(not d for d in dpis)
 
+def add_foldout_panels(req, layout, results):
+ """Publish derived panels only when the release has no separate scans for them."""
+ if not (req.get('discogs') or req.get('processCover')) or any(g['part'] in ('front','insert') for g in layout):
+  return
+ for result in results:
+  audit=result.get('maxi_final_edge_audit',{})
+  if result.get('part')!='outside' or 'foldout_measured' not in audit or not result.get('path'):
+   continue
+  split=None
+  panels=[]
+  if result.get('verdict')=='GOOD' and audit['foldout_measured'] and len(result.get('scans',[]))==1:
+   import cv2, scan_cd, scan_foldout_panels
+   try:
+    if local_cover:=req.get('processCover'):
+     cover=cv2.imread(cd_readable([local_cover])[local_cover],cv2.IMREAD_COLOR)
+    else:
+     cover=scan_cd.release_facts(release_url(req['discogs'])).get('cover')
+    if cover is not None:
+     split=scan_foldout_panels.measure(result['path'],result['scans'][0],cover,result['dpi'])
+     if split:
+      panels=scan_foldout_panels.export(result['path'],split)
+   except (OSError,ValueError,cv2.error) as error:
+    emit('log',message=f'Folded cover panel export unavailable: {error}')
+  if panels:
+   result['foldout_split']={'verdict':'GOOD',**split}
+   result['panels']=[{'path':result['path'],'part':'outside'},*panels]
+   emit('log',message='Fold measured in the raw scan. Separate front and insert exported beside the complete outside.')
+   if split.get('insert_trim_px'):
+    emit('log',message=f"Insert: removed {split['insert_trim_px']} px of fold highlight confirmed in the raw scan.")
+   if 'insert_bottom_line' in split:
+    emit('log',message='Insert: straightened the lower edge where the raw paper boundary continues across the step.')
+   emit('outputs',files=[dict(facts_file(result),**panel) for panel in panels])
+  else:
+   result['foldout_split']={'verdict':'DOUBT'}
+   if split is None:
+    reason='Sleeve could not confirm the fold in the raw scan.'
+   else:
+    reason='Sleeve confirmed the fold but could not save both panels.'
+   notice=f'Folded cover split: DOUBT. {reason} The complete outside is available.'
+   result['message']=' '.join(filter(None,(result.get('message'),notice)))
+   emit('warning',message=notice)
+   emit('outputs',files=[facts_file(result)])
+
+
 def facts_scan(req,rows,layout,work):
  """Facts route: every slot is one part; cut out and set upright by facts, good or doubt."""
  import concurrent.futures as CF
@@ -545,13 +592,18 @@ def facts_scan(req,rows,layout,work):
  if req.get('resumeFrom'):
   if reused:emit('log',message=f'Resuming with {len(reused)} saved scan parts.')
   else:emit('warning',message='No compatible saved scan parts were found. Processing this scan set from the start.')
+ part_names=[part for part,_ in jobs]
+ paired=part_names.count('front')==1 and part_names.count('insert')==1
+ def waits_for_fold(r):
+  return paired and r.get('part') in ('front','insert') and any(
+    note.get('kind')=='panel_fold' and note.get('status')=='unmeasured' for note in r.get('maxi_source_geometry',[]))
  done=len(reused);results=list(reused.values())
  for result in results:
   evidence=assignment.get(tuple(result.get('scans') or []))
   if evidence:result['assignmentEvidence']=evidence
   else:result.pop('assignmentEvidence',None)
   if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
-  else:emit('outputs',files=[facts_file(result)])
+  elif not waits_for_fold(result):emit('outputs',files=[facts_file(result)])
  emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
  # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
  release_dpi,unknown=release_resolution([f for _,files in jobs for f in files])
@@ -572,12 +624,14 @@ def facts_scan(req,rows,layout,work):
    if tuple(files) in assignment:result['assignmentEvidence']=assignment[tuple(files)]
    try:checkpoint.save(index,result)
    except (OSError,ValueError) as error:emit('warning',message=f'{part}: could not save a resume checkpoint: {error}')
-   emit('status',message=f'{part}: {verdict_word(result)} ({done} of {len(jobs)})')
+   status='waiting for the shared fold check' if waits_for_fold(result) else verdict_word(result)
+   emit('status',message=f'{part}: {status} ({done} of {len(jobs)})')
    if result.get('applied'):emit('log',message=f'{part}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
    if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
-   elif result.get('path'):emit('outputs',files=[facts_file(result)])
-   for why in result.get('why',[]):emit('warning',message=f'{part}: {why}')
+   elif result.get('path') and not waits_for_fold(result):emit('outputs',files=[facts_file(result)])
+   if not waits_for_fold(result):
+    for why in result.get('why',[]):emit('warning',message=f'{part}: {why}')
  # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
  # was available beforehand'), now processed once more on its own
  for i_,r_ in enumerate(list(results)):
@@ -594,8 +648,21 @@ def facts_scan(req,rows,layout,work):
     try:checkpoint.save(saved_index,again)
     except (OSError,ValueError) as error:emit('warning',message=f'{part_}: could not save a resume checkpoint: {error}')
    if again.get('panels'):emit('outputs',files=[dict(facts_file(again),path=q['path'],part=q['part']) for q in again['panels']])
-   elif again.get('path'):emit('outputs',files=[facts_file(again)])
-   for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
+   elif again.get('path') and not waits_for_fold(again):emit('outputs',files=[facts_file(again)])
+   if not waits_for_fold(again):
+    for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
+ pending=[r for r in results if waits_for_fold(r)]
+ if pending:
+  import cv2 as cv_fold
+  from scan_maxi_shared_fold import reconcile
+  pair=[r for r in results if r.get('part') in ('front','insert')]
+  emit('status',message='Comparing the panel fold in the two raw scans…')
+  try:reconcile(pair)
+  except (OSError,ValueError,cv_fold.error) as error:emit('log',message=f'Shared panel fold could not be verified: {error}')
+  for r in pending:
+   emit('outputs',files=[facts_file(r)])
+   emit('status',message=f"{r['part']}: {verdict_word(r)} after the fold check")
+   for reason in r.get('why',[]):emit('warning',message=f"{r['part']}: {reason}")
  # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
  # slots (Hotel New York 2022: slot A reads 'B', slot B reads 'A'; side B was scanned first). Fact: the side on the
  # label. Then swap the sides (files, parts, the scans for the separate label).
@@ -720,6 +787,7 @@ def facts_scan(req,rows,layout,work):
     for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
    except subprocess.TimeoutExpired:
     emit('warning',message=f'{x} and {y}: matching the colour took too long and was skipped; both sides are kept as scanned.')
+ add_foldout_panels(req,layout,results)
  files=[]
  for r in results:
   if r.get('panels'):files+=[dict(facts_file(r),path=q['path'],part=q['part']) for q in r['panels']]
@@ -1253,20 +1321,27 @@ def main():
   # fill slots in advance by facts (barcode, Discogs sleeve photo, CD of 120 mm); the rest stays empty
   files=[r['path'] for r in req.get('inputs',[]) if not r.get('reference')]
   if not files:emit('complete',message='Drag the scans into the slots.');return
-  emit('status',message='Sorting the scans into stacks: overlap, barcode, Discogs cover photo, record rim…')
+  cover_source='local cover photo' if req.get('processCover') else 'Discogs cover photo'
+  emit('status',message=f'Sorting the scans into stacks: overlap, barcode, {cover_source}, record rim…')
   fmt_=str(req.get('format') or '');fmt_=fmt_ if fmt_ in ('cd','vinyl') else ''
   use={p:p for p in files}
   if is_cd(req):use=cd_readable(files)
   sorter=tool('scan_slots.py',req)
   packaging=['--'+req['packaging']] if sorter.name=='scan_cd.py' and req.get('packaging') in ('maxi','cardsleeve') else []
-  cmd=[sys.executable,str(sorter),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*packaging,*use.values()]
+  reference=[]
+  if sorter.name=='scan_cd.py' and (local_cover:=req.get('processCover')):
+   reference=['--local-cover',cd_readable([local_cover])[local_cover]]
+  cmd=[sys.executable,str(sorter),release_url(req['discogs']) if req.get('discogs') else '',fmt_,','.join(req.get('slots') or []),*reference,*packaging,*use.values()]
   try:res=suggest_group_result(cmd,120+45*len(files))
   except subprocess.TimeoutExpired:emit('complete',message='Automatic arrangement took too long.');return
   if res is None:emit('complete',message='No slots could be filled automatically.');return
   back={v:k for k,v in use.items()}
   groups=[dict(g,files=[back.get(f,f) for f in g.get('files',[])]) for g in res.get('groups',[])];emit('groups',groups=groups)
-  named=sum(g['part']!='unknown' for g in groups);loose=len(files)-sum(len(g['files']) for g in groups)
-  msg=(f"{len(groups)} slots made: {named} named on facts" + (f", {len(groups)-named} to name (choose the part)" if len(groups)>named else '') + (f"; {loose} scans could not be read" if loose>0 else '') + '. Check them before processing.') if groups else 'No stacks made. Drag the scans into the slots.'
+  slots=[g for g in groups if g['part']!='reference']
+  references=sum(len(g['files']) for g in groups if g['part']=='reference')
+  named=sum(g['part']!='unknown' for g in slots);loose=len(files)-sum(len(g['files']) for g in groups)
+  reference_note='; 1 scan kept as reference' if references==1 else f'; {references} scans kept as references' if references else ''
+  msg=(f"{len(slots)} slots made: {named} named on facts" + (f", {len(slots)-named} to name (choose the part)" if len(slots)>named else '') + reference_note + (f"; {loose} scans could not be read" if loose>0 else '') + '. Check them before processing.') if groups else 'No stacks made. Drag the scans into the slots.'
   emit('complete',message=msg);return
  if action=='releaseInfo':
   import scan_release as RI,scan_name as N

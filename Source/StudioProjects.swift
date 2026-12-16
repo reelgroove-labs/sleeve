@@ -53,6 +53,8 @@ struct WorkspaceSnapshot: Codable {
     var referenceFromDiscogs: Bool
     var references: [MediaItem]
     var referenceURL: URL?
+    var processCover: URL? = nil
+    var processDisc: URL? = nil
     var strength: Double
     var colourScope: String
     var colourBatch: Bool
@@ -167,6 +169,8 @@ enum ProjectFiles {
             return portable ? URL(string:"studio-asset:///"+name)! : target
         }
         copy.referenceURL=try copy.referenceURL.map{try retained($0)}
+        copy.processCover=try copy.processCover.map(retained)
+        copy.processDisc=try copy.processDisc.map(retained)
         for i in copy.references.indices {copy.references[i].url=try retained(copy.references[i].url)}
         return copy
     }
@@ -179,6 +183,8 @@ enum ProjectFiles {
             return folder.appendingPathComponent("Assets").appendingPathComponent(name)
         }
         copy.referenceURL=try copy.referenceURL.map{try resolved($0)}
+        copy.processCover=try copy.processCover.map(resolved)
+        copy.processDisc=try copy.processDisc.map(resolved)
         for i in copy.references.indices {copy.references[i].url=try resolved(copy.references[i].url)}
         return copy
     }
@@ -214,7 +220,7 @@ extension JSONEncoder {
         if busy,let session=editingSession{return session.workspace}
         var checked=reviews
         for item in outputs {checked[item.url.path]=review(for:item)}
-        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots,savedSlotNotes:slotNotes)
+        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,processCover:processCover,processDisc:processDisc,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots,savedSlotNotes:slotNotes)
     }
     func captureProject() -> StudioProject {StudioProject(id:projectID,title:titleForEdition,workspace:scanReviewAfterColour ?? captureWorkspace(),runs:runs)}
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
@@ -224,7 +230,7 @@ extension JSONEncoder {
         let sameScans = inputs.map{$0.id}==snapshot.inputs.map{$0.id}
         mode=snapshot.mode;inputs=snapshot.inputs;outputs=snapshot.outputs.map{repairLegacyResultPart($0)};selectedID=snapshot.selectedID;showResults=snapshot.showResults
         discogs=snapshot.discogs;useNames=snapshot.useNames;useColour=snapshot.useColour;variant=snapshot.variant
-        referenceFromDiscogs=snapshot.referenceFromDiscogs;references=snapshot.references;referenceURL=snapshot.referenceURL;strength=snapshot.strength
+        referenceFromDiscogs=snapshot.referenceFromDiscogs;references=snapshot.references;referenceURL=snapshot.referenceURL;processCover=snapshot.processCover;processDisc=snapshot.processDisc;strength=snapshot.strength
         colourScope=snapshot.colourScope;colourBatch=snapshot.colourBatch;colourSelection=snapshot.colourSelection ?? Set((colourScope=="vinyl" ? colourCandidates : Array(colourCandidates.prefix(1))).map{$0.id});proposals=snapshot.proposals;outputFolder=snapshot.outputFolder;lastJobFolder=snapshot.lastJobFolder
         enlargeLabel=snapshot.enlargeLabel ?? false
         lightCorrection=snapshot.lightCorrection ?? false

@@ -2,6 +2,24 @@ import Foundation
 import SwiftUI
 @main struct ModelChecks {
     @MainActor static func main() async throws {
+        // A lingering subprocess may hold stdout open after the bridge exits.
+        let bridge = Process()
+        bridge.executableURL = URL(fileURLWithPath:"/bin/sh")
+        bridge.arguments = ["-c", #"sleep 5 & printf '%s\n' '{"event":"warning","message":"Folded cover split: DOUBT"}' '{"event":"complete","message":"Finished"}'; exit 0"#]
+        var bridgeEvents:[String] = []
+        var bridgeStatus:Int32?
+        let bridgeReader = PipeReader { event in
+            DispatchQueue.main.async { bridgeEvents.append(event.event) }
+        }
+        try startBridgeProcess(bridge, reader:bridgeReader) { status in
+            DispatchQueue.main.async { bridgeStatus=status }
+        }
+        let bridgeDeadline = Date().addingTimeInterval(3)
+        while bridgeStatus == nil && Date() < bridgeDeadline {
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+        precondition(bridgeStatus==0 && bridgeEvents==["warning","complete"],
+                     "Bridge completion must drain events without waiting for a descendant to close stdout")
         let model=StudioModel(libraryDirectory:FileManager.default.temporaryDirectory.appendingPathComponent("StudioModelChecks-"+UUID().uuidString))
         // projects from before 0.5.70
         let old=#"{"mode":"Kleur aanpassen","verdict":"GOED","logText":"a \"GOED\" b"}"#
@@ -59,6 +77,13 @@ import SwiftUI
         precondition(arrange.inputs[0].group==nil && arrange.inputs[1].group==nil,"Slot removed: scans free again")
         arrange.clearArrangement()
         precondition(arrange.arrangedCount==0 && arrange.emptySlots.isEmpty && arrange.inputs[6].reference,"Clearing keeps references")
+        arrange.applySuggestion([
+            SuggestedGroup(files:["/tmp/arrange/Scan 2.jpeg"],part:"cd"),
+            SuggestedGroup(files:["/tmp/arrange/Scan 3.jpeg"],part:"reference"),
+        ])
+        precondition(arrange.inputs[2].reference && arrange.inputs[2].group==nil,
+                     "An identical disc scan remains in the project as an unprocessed reference")
+        precondition(arrange.slots.count==1 && arrange.slots.first?.part=="cd","No second disc slot for a duplicate")
         print("Arrangement: slots, drag, suggestion without overwriting, clear.")
         // Another link is another release: nothing of the old one may end up in names or sizes
         func release(_ link:String)->StudioModel {

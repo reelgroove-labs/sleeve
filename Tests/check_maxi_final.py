@@ -8,7 +8,9 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
-from scan_maxi_final import audit_final_png, record_audit
+from scan_cd_maxi_edge import confirm_inset_panel_fold, panel_fold
+from scan_maxi_geometry import correct_panel_folds
+from scan_maxi_final import audit_final_png, print_crossings, record_audit, trim_confirmed_shadows
 
 
 def source(folder, name, paper, step, inset=0):
@@ -40,6 +42,10 @@ with tempfile.TemporaryDirectory() as work:
     intact = source(folder, 'flat.tif', paper, 0)
     notched = source(folder, 'notch.tif', paper, 12)
     path = output(folder, paper, 12, 1)
+    missing_alpha = audit_final_png(intact, [intact], 300, check_foldout=True)
+    lost_mask = dict(verdict='GOOD', choices=[], why=[])
+    record_audit(lost_mask, missing_alpha, keep=False)
+    assert lost_mask['verdict'] == 'DOUBT' and not missing_alpha['foldout_measured']
     finding = audit_final_png(path, [intact], 300)
     assert finding['status'] == 'contradicted', finding
     defect, = finding['findings']
@@ -66,4 +72,97 @@ with tempfile.TemporaryDirectory() as work:
     record_audit(existing, finding, keep=False)
     assert existing['choices'] == ['rotate0'] and len(existing['why']) == 2
 
+    # Matte purple backing, a cast shadow that extends into the candidate,
+    # then a continuous bright face. Exercise all four orientations.
+    pp = np.full((540, 800, 3), (159, 147, 186), np.uint8)
+    for y, shade in enumerate(np.linspace((159, 147, 186), (60, 60, 60), 10), start=48):
+        pp[y, 70:730] = shade
+    pp[58:69, 70:730] = 60
+    pp[69:480, 70:730] = 224
+    pp[92:476, 76:724] = paper[23:407, 6:654]
+    scan = folder / 'shadow.tif'
+    Image.fromarray(pp).save(scan)
+    cropped = cv.cvtColor(pp[64:475, 76:724], cv.COLOR_RGB2BGR)
+    for k, side in enumerate(('top', 'left', 'bottom', 'right')):
+        viewed = np.rot90(cropped, k)
+        trimmed, notes = trim_confirmed_shadows(viewed, scan, 300)
+        assert len(notes) == 1 and notes[0]['side'] == side, (k, notes)
+        assert np.array_equal(trimmed, np.rot90(cropped[notes[0]['trim_px']:], k))
+    clean = cropped[11:]
+    assert trim_confirmed_shadows(clean, scan, 300)[0] is clean
+    alpha = np.full(cropped.shape[:2], 255, np.uint8)
+    alpha[:8, :40] = 0
+    notched_crop = np.dstack((cropped, alpha))
+    assert trim_confirmed_shadows(notched_crop, scan, 300)[0] is notched_crop
+    # The same dark output border can be a stripe printed on the paper:
+    # without a brighter exterior beyond the stripe it stays in place.
+    pp[:58] = 224
+    Image.fromarray(pp).save(scan)
+    assert trim_confirmed_shadows(cropped, scan, 300)[0] is cropped
+    pp[:69] = 60
+    Image.fromarray(pp).save(scan)
+    assert trim_confirmed_shadows(cropped, scan, 300)[0] is cropped
+
 print('Final maxi PNG: artificial and genuine steps, ambiguous, missing and sub-tolerance source evidence.')
+
+
+# A crease, a printed rule, a free edge, and conflicting measurements.
+ppm = 24
+height,width = 1600, 217
+origin = width//2
+rows,x = np.ogrid[:height,:width]
+line = origin+11 + .007*(rows-(height-1)/2)
+distance = x-line
+base = np.where(distance < 0, 165.+30*np.sin(rows/120),
+                183.+42*np.cos(rows/200))
+crease = -32*np.exp(-(distance/3.2)**2) + 22*np.exp(-((distance-6)/2.4)**2)
+def rgb(luma):
+    return np.repeat(np.uint8(np.clip(luma,0,255))[:,:,None],3,axis=2)
+proof = panel_fold(rgb(base+crease), origin, ppm)
+assert proof is not None, proof
+expected = line[[0,-1],0]-origin
+assert np.max(np.abs(proof-expected)) < .20*ppm, (proof,expected)
+assert panel_fold(rgb(base-32*np.exp(-(distance/2.5)**2)),origin,ppm) is None
+assert panel_fold(rgb(np.where(distance<0,191,base)+crease),origin,ppm) is None
+image=np.full((height,2400,4),255,dtype=np.uint8)
+unchanged,notes=correct_panel_folds(image,[('source','right',-proof)],ppm,'right')
+assert unchanged is image and notes[0]['status']=='measured'
+corrected,notes=correct_panel_folds(image,[('source','right',proof)],ppm,'right')
+assert corrected.shape[1]<image.shape[1] and notes[0]['status']=='trimmed'
+assert np.all(corrected[:,5:-12,:]==255)
+ambiguous,notes=correct_panel_folds(image,[('a','right',proof),('b','right',proof+6)],ppm,'right')
+assert ambiguous is image and notes[0]['status']=='conflict'
+
+# A subtle crease between regions with different print texture can confirm
+# an existing inset. The same method must not authorize moving the crop.
+rows, cols = np.ogrid[:1450, :217]
+distance = cols - (origin - 12 + .001*(rows-725))
+outside = 188 + 28*np.sin(rows/64) + 32*np.sin(rows*1.65)
+inside = 222 + 22*np.cos(rows/93) + 6*np.sin(rows*1.65)
+shadow = 25*np.exp(-(distance/2.5)**2)
+subtle = np.where(distance < 0, outside, inside) - shadow
+aligned = confirm_inset_panel_fold(rgb(subtle), origin, ppm)
+assert aligned is not None and np.max(np.abs(aligned-[-12.725, -11.276])) < .2*ppm
+assert confirm_inset_panel_fold(rgb(subtle), origin-20, ppm) is None
+assert confirm_inset_panel_fold(rgb(outside + np.zeros_like(cols) - shadow), origin, ppm) is None
+assert confirm_inset_panel_fold(rgb(np.where(distance < 0, 211, inside) - shadow), origin, ppm) is None
+
+
+# Continuous print beyond a proposed side must be retained. Uniform backing
+# beyond the same side does not warrant keeping the entire scanner image.
+with tempfile.TemporaryDirectory() as work:
+    folder = Path(work)
+    rng = np.random.default_rng(128)
+    marks = rng.integers(30, 215, (550, 900, 3), dtype=np.uint8)
+    raw = cv.GaussianBlur(marks, (3, 3), .7)
+    rows = np.arange(len(raw))
+    texture = (128 + 19*np.sin(rows*.83) + 5*np.cos(rows*.22)).astype(np.uint8)
+    raw[:, 635:750] = texture[:, None, None]
+    candidate = raw[:, :680].copy()
+    path = folder / 'continuous-print.png'
+    cv.imwrite(str(path), raw)
+    assert print_crossings(candidate, path, 300) == ['right']
+    raw[:, 680:] = 243
+    path = folder / 'scanner-backing.png'
+    cv.imwrite(str(path), raw)
+    assert print_crossings(candidate, path, 300) == []

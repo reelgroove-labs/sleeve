@@ -384,6 +384,44 @@ def native_hole_wall(scan, hole, dpi):
     return None
 
 
+def spindle_wall_sectors(scan, circle, dpi):
+    """Count sectors with a dark spindle wall followed by clear plastic."""
+    ppm = dpi / 25.4
+    angles = np.arange(288) * (2 * np.pi / 288)
+    directions = np.column_stack((np.cos(angles), np.sin(angles)))
+    distances = circle[2] + np.linspace(-.75, .75, 47) * ppm
+    points = circle[:2] + distances[:, None, None] * directions
+    samples = cv.remap(scan, points[..., 0].astype(np.float32), points[..., 1].astype(np.float32),
+                       cv.INTER_LINEAR)
+    tones = samples.mean(axis=2) * (255 / np.iinfo(scan.dtype).max)
+    wall = np.min(tones[16:31], axis=0)
+    following = np.mean(tones[-10:], axis=0)
+    sectors = np.median((following - wall).reshape(8, -1), axis=1)
+    return int(np.count_nonzero(sectors >= 18))
+
+
+def recover_spindle_wall(scan, hole, disc_center, dpi):
+    """Re-measure from the disc centre when the existing hole fit disagrees."""
+    ppm = dpi / 25.4
+    if np.linalg.norm(hole[:2] - disc_center) <= .9 * ppm:
+        return hole, None
+    candidate = native_hole_wall(scan, np.r_[disc_center, 7.5 * ppm], dpi)
+    if candidate is None:
+        return hole, None
+    delta = np.linalg.norm(candidate[:2] - hole[:2]) / ppm
+    if delta < .65:
+        return hole, None
+    old_support = spindle_wall_sectors(scan, hole, dpi)
+    new_support = spindle_wall_sectors(scan, candidate, dpi)
+    repaired = new_support >= 7 and new_support >= old_support + 2
+    return (candidate if repaired else hole), {
+        'status': 'repaired' if repaired else 'conflict',
+        'shift_mm': round(float(delta), 2),
+        'original_sectors': old_support,
+        'candidate_sectors': new_support,
+    }
+
+
 def clean_thin_rim(result, alpha, center, radius, dpi):
     """Remove scan spill at affected angles without changing the outer mask."""
     maximum = np.iinfo(result.dtype).max
@@ -458,24 +496,118 @@ def reflective_rim_inset(tone, opacity, ppm):
     return int(deeper[-1])+1 if len(deeper) else 0
 
 
-def trim_dark_outer_line(image, dpi):
-    """Inset a circular mask when a dark line survives in nearly opaque pixels."""
+def output_disc_circle(image, dpi):
+    """Fit the outer circle of an already cut native-size disc."""
     if image.ndim != 3 or image.shape[2] != 4:
-        return 0
+        return None
     maximum = np.iinfo(image.dtype).max
     alpha = image[:, :, 3]
     contours, _ = cv.findContours((alpha >= maximum / 2).astype(np.uint8),
                                   cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
     if not contours:
-        return 0
+        return None
     x, y = max(contours, key=cv.contourArea)[:, 0].astype(float).T
     if len(x) < 3:
-        return 0
+        return None
     cx, cy, c = np.linalg.lstsq(np.column_stack((2*x, 2*y, np.ones(len(x)))), x*x+y*y, rcond=None)[0]
     radius = np.sqrt(c+cx*cx+cy*cy)
     ppm = dpi / 25.4
     if not 54*ppm <= radius <= 62*ppm or np.std(np.hypot(x-cx, y-cy)) > .08*ppm:
+        return None
+    return cx, cy, radius
+
+
+def apply_outer_inset(alpha, circle, trim):
+    cx, cy, radius = circle
+    yy, xx = np.ogrid[:alpha.shape[0], :alpha.shape[1]]
+    distance = np.hypot(xx-cx, yy-cy)
+    maximum = np.iinfo(alpha.dtype).max
+    coverage = np.rint(np.clip(radius-trim+.5-distance, 0, 1)*maximum).astype(alpha.dtype)
+    np.minimum(alpha, coverage, out=alpha)
+
+
+def light_rim_on_black_inset(colour, ppm):
+    """Find a narrow pale arc and confirm a separate, safely inset band of lettering."""
+    px = lambda mm: max(1, round(mm * ppm))
+    field = np.median(colour[px(.76):px(1.05)], axis=0)
+    if np.quantile(field.max(axis=1), .95) > 55:
         return 0
+    count = colour.shape[1]
+    arc = max(1, round(4 * count / 360))
+    radius = px(.64)
+    lift = np.linalg.norm(np.maximum(colour[:px(.72)] - field, 0), axis=2)
+    extended = np.pad(lift, ((0, 0), (radius + arc, radius + arc)), mode='wrap')
+    arc_mean = cv.blur(extended, (2 * radius + 1, 1))
+    jointly_bright = cv.erode((arc_mean > 6.5).astype(np.uint8),
+                              np.ones((1, arc), np.uint8))
+    active = np.flatnonzero(jointly_bright[:, radius + arc:radius + arc + count].any(axis=1))
+    if not len(active) or active[0] > px(.10) or active[-1] >= len(lift) - 1:
+        return 0
+    trim = int(active[-1]) + max(2, px(.16))
+
+    # Unwrapped letters form repeated tangential gradients with radial height.
+    # A flat ring produces a radial gradient instead. Ignore isolated dust by
+    # requiring several adjacent angular sectors at the same depth.
+    gray = cv.cvtColor(colour, cv.COLOR_BGR2GRAY)
+    soft = cv.GaussianBlur(gray, (0, 0), max(.65, .034 * ppm))
+    tangential = np.abs(cv.Sobel(soft, cv.CV_32F, 1, 0, ksize=3, scale=.125))
+    vertical = cv.blur(np.clip(tangential - 1.6, 0, 5), (1, px(.21)))
+    groups = 72
+    width = count // groups
+    density = (vertical[:, :groups * width].reshape(len(vertical), groups, width) > .75).mean(axis=2)
+    word_width = np.ones((1, 5), np.uint8)
+    word_height = px(.40)
+    # First confirm there is a readable pattern in a deeper arc. Then check
+    # whether another such pattern reaches the new edge or its safety margin.
+    words = cv.erode(np.pad((density > .09).astype(np.uint8), ((0, 0), (2, 2)), mode='wrap'),
+                     word_width)[:, 2:-2]
+    band = cv.erode(words, np.ones((word_height, 1), np.uint8))
+    deep = trim + px(.65) + word_height // 2
+    if not band[deep:].any() or band[:deep].any():
+        return 0
+    # Short sections of sharp print can sit closer than the main text arc.
+    short_height = px(.30)
+    width = max(3, count // 108)
+    padded = np.pad((vertical > .75).astype(np.float32), ((0, 0), (width, width)), mode='wrap')
+    local_density = cv.blur(padded, (width, 1))[:, width:-width]
+    short_words = cv.erode(local_density, np.ones((short_height, 1), np.uint8))
+    first = trim + short_height // 2 - px(.12)
+    last = trim + short_height // 2 + px(.40)
+    if (short_words[first:last] >= .26).any():
+        return 0
+    return trim
+
+
+def trim_light_outer_line(image, dpi):
+    """Tighten a circular cut when the light rim and the print are separable."""
+    if dpi < 300:
+        return 0
+    circle = output_disc_circle(image, dpi)
+    if circle is None:
+        return 0
+    cx, cy, radius = circle
+    ppm = dpi / 25.4
+    count = round(2 * np.pi * radius)
+    angles = np.arange(count) * (2 * np.pi / count)
+    depths = np.arange(round(4.5 * ppm))
+    r = radius - depths[:, None]
+    sampled = cv.remap(image, (cx + r * np.cos(angles)).astype(np.float32),
+                       (cy - r * np.sin(angles)).astype(np.float32), cv.INTER_LINEAR)
+    colour = sampled[:, :, :3].astype(np.float32) * (255 / np.iinfo(image.dtype).max)
+    trim = light_rim_on_black_inset(colour, ppm)
+    if trim:
+        apply_outer_inset(image[:, :, 3], circle, trim)
+    return trim
+
+
+def trim_dark_outer_line(image, dpi):
+    """Inset a circular mask when a dark line survives in nearly opaque pixels."""
+    circle = output_disc_circle(image, dpi)
+    if circle is None:
+        return 0
+    cx, cy, radius = circle
+    maximum = np.iinfo(image.dtype).max
+    ppm = dpi / 25.4
     angles = np.arange(3600)*np.pi/1800
     depths = np.arange(max(12, round(.84*ppm)))
     r = radius-depths[:, None]
@@ -504,16 +636,83 @@ def trim_dark_outer_line(image, dpi):
             remains = np.flatnonzero(continuous.any(axis=1))
             if remains.size and remains[0] == 0 and remains[-1] < stop-trim-1:
                 trim += int(remains[-1])+1
-    if not trim:
-        return 0
-    yy, xx = np.ogrid[:alpha.shape[0], :alpha.shape[1]]
-    distance = np.hypot(xx-cx, yy-cy)
-    coverage = np.rint(np.clip(radius-trim+.5-distance, 0, 1)*maximum).astype(alpha.dtype)
-    np.minimum(alpha, coverage, out=alpha)
+    if trim:
+        apply_outer_inset(image[:, :, 3], circle, trim)
     return trim
 
 
-def crop_disc(scan,dpi):
+def dark_print_on_light_backing(scan, dpi):
+    """Cut where a dark printed face meets the rim on a light backing."""
+    ppm = dpi / 25.4
+    height, width = scan.shape[:2]
+    if not 121 <= min(height, width)/ppm <= max(height, width)/ppm <= 145:
+        return None
+    scale = 700 / max(height, width)
+    gray = cv.cvtColor(scan, cv.COLOR_BGR2GRAY)
+    gain = 255 / np.iinfo(scan.dtype).max
+    small = np.rint(cv.resize(gray, None, fx=scale, fy=scale,
+                              interpolation=cv.INTER_AREA)*gain).astype(np.uint8)
+    candidates = cv.HoughCircles(cv.GaussianBlur(small, (7, 7), 1.5),
+                                cv.HOUGH_GRADIENT, 1, 80, param1=75, param2=35,
+                                minRadius=round(58.5*ppm*scale), maxRadius=round(61.5*ppm*scale))
+    if candidates is None:
+        return None
+    hint = candidates[0, 0]/scale
+    hole = native_hole_wall(scan, np.r_[hint[:2], 7.5*ppm], dpi)
+    if hole is None:
+        return None
+    angles = np.arange(1440) * (2*np.pi/1440)
+    unit = np.column_stack((np.cos(angles), np.sin(angles)))
+    step = max(1, round(ppm/24))
+    radius = np.arange(round(55*ppm), round(63*ppm), step)
+    probe = hole[:2] + radius[:, None, None]*unit
+    values = cv.remap(gray, probe[...,0].astype(np.float32), probe[...,1].astype(np.float32),
+                      cv.INTER_LINEAR).astype(np.float32)*gain
+    profiles = np.median(values.reshape(len(radius), 360, 4), axis=2)
+    spokes = unit[::4]
+    px = lambda mm: max(1, round(mm*ppm/step))
+    backing = profiles[(radius >= 60.8*ppm), :]
+    light = (backing > 209).mean(axis=0) >= .64
+    if sum(s.mean() >= .65 for s in np.array_split(light, 8)) < 7:
+        return None
+    indices = np.flatnonzero((radius >= 56.8*ppm) & (radius <= 59.3*ppm))
+    blur = cv.GaussianBlur(profiles, (1, 0), .9)
+    gradient = np.gradient(blur, axis=0)[indices]
+    inside = np.stack([np.median(profiles[i-px(.52):i-px(.24)],axis=0) for i in indices])
+    after = np.stack([np.median(profiles[i+px(.15):i+px(.45)],axis=0) for i in indices])
+    rising = (inside < 62) & (after - inside >= 33) & (gradient >= 5)
+    peak = np.argmax(np.where(rising, gradient, -1), axis=0)
+    rays = np.arange(len(spokes))
+    okay = rising[peak, rays]
+    if min(s.mean() for s in np.array_split(okay, 8)) < .64:
+        return None
+    edges = hole[:2] + radius[indices[peak], None]*spokes
+    fitted = fit_label_circle(edges[okay], hole[:2], 58.2*ppm)
+    residual = np.linalg.norm(edges - fitted[:2], axis=1)-fitted[2]
+    consistent = okay & (abs(residual) < .20*ppm)
+    if min(s.mean() for s in np.array_split(consistent, 8)) < .64:
+        return None
+    if not 57 <= fitted[2]/ppm <= 59.3 or np.linalg.norm(fitted[:2]-hole[:2]) > .65*ppm:
+        return None
+    # Stay just inside the transition, on the printed side of the rim.
+    fitted[2] += min(0., np.quantile(residual[consistent], .05)) - .13*ppm
+    cx, cy, r = fitted
+    x, y = np.floor(fitted[:2]-r-2).astype(int)
+    end_x, end_y = np.ceil(fitted[:2]+r+2).astype(int)
+    if min(x, y, width-end_x, height-end_y) < 0:
+        return None
+    image = cv.cvtColor(scan[y:end_y, x:end_x], cv.COLOR_BGR2BGRA)
+    alpha = image[:,:,3]
+    apply_outer_inset(alpha, (cx-x,cy-y,r), 0)
+    shift = 4
+    center = tuple(np.rint((hole[:2]-(x,y))*(1<<shift)).astype(int))
+    mask = np.full(image.shape[:2], 255, np.uint8)
+    cv.circle(mask, center, round(hole[2]*(1<<shift)), 0, -1, cv.LINE_AA, shift=shift)
+    np.minimum(alpha, (mask.astype(np.uint32)*np.iinfo(scan.dtype).max//255).astype(scan.dtype), out=alpha)
+    return image
+
+
+def crop_disc(scan, dpi, *, hole_audit=None):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max
     # Keep the detection scale stable when empty scanner margins were cropped.
@@ -624,6 +823,9 @@ def crop_disc(scan,dpi):
     wall = native_hole_wall(scan, hole, dpi)
     if wall is not None:
         hole = wall
+    hole, audit = recover_spindle_wall(scan, hole, seed / scale, dpi)
+    if audit and hole_audit is not None:
+        hole_audit.update(audit)
 
     x, y, w, h = cv.boundingRect(outline.astype(np.float32))
     padding = 2

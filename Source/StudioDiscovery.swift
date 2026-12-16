@@ -20,7 +20,7 @@ extension StudioModel {
     }
     func scheduleReleaseAdvice() {
         cancelReleaseAdvice(clear:true)
-        guard mode == .scans,discogs.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,!queueRunning,!restoringProject else{return}
+        guard mode == .scans,!usesLocalProcessPhotos,discogs.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,!queueRunning,!restoringProject else{return}
         let work=DispatchWorkItem{[weak self] in self?.findReleaseAdvice(recognize:true)}
         adviceWorkItem=work;DispatchQueue.main.asyncAfter(deadline:.now()+0.7,execute:work)
     }

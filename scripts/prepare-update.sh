@@ -6,7 +6,7 @@ if [[ $# != 1 ]]; then
   exit 1
 fi
 destination=${1:A}
-app="$PWD/Sleeve.app"
+app="${SLEEVE_APP_PATH:-$PWD/Sleeve.app}"
 plist="$app/Contents/Info.plist"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")

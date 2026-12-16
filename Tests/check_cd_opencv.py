@@ -329,3 +329,119 @@ assert fitted is not None and np.linalg.norm(fitted[:2]-print_center) < .6, fitt
 gray[depth >= 0] = 100
 assert printed_rim_circle(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), coarse, dpi) is None
 print('CD crop handoff: native pixels and DPI, vinyl isolation and the cardsleeve insert slot.')
+
+# A pale arc on dark material is safe to remove when the repeated strokes
+# of the rim lettering are confined to a distinct band further inside.
+from cd_uitsnijden import light_rim_on_black_inset
+
+ppm = 600 / 25.4
+no_print = np.full((110, 8640), 16, np.uint8)
+no_print[:10, 500:900] = np.arange(32, 22, -1)[:, None]
+with_print = no_print.copy()
+for x in range(1300, 2300, 200):
+    cv2.putText(with_print, 'RIGHTS', (x, 75), cv2.FONT_HERSHEY_SIMPLEX, 1.3, 36, 2, cv2.LINE_AA)
+close_print = with_print.copy()
+for x in range(1300, 2300, 200):
+    cv2.putText(close_print, 'RIGHTS', (x, 32), cv2.FONT_HERSHEY_SIMPLEX, 1.3, 36, 2, cv2.LINE_AA)
+short_print = with_print.copy()
+cv2.putText(short_print, 'RIGHTS', (7100, 25), cv2.FONT_HERSHEY_SIMPLEX, 1.3, 36, 2, cv2.LINE_AA)
+no_rim = with_print.copy()
+no_rim[:10] = 16
+
+
+def light_inset(profile):
+    colour = cv2.cvtColor(profile, cv2.COLOR_GRAY2BGR).astype(np.float32)
+    return light_rim_on_black_inset(colour, ppm)
+
+
+assert light_inset(with_print) == 13
+assert light_inset(np.roll(with_print, -700, axis=1)) == 13
+assert not any(map(light_inset, (no_print, close_print, short_print, no_rim, with_print + 120)))
+
+# A reflected arc can displace the preview fit. The corrected hole must be
+# supported around the hub on the original scan, with the old fit retained
+# for a genuinely ambiguous second candidate.
+from cd_uitsnijden import recover_spindle_wall
+
+hub = np.full((700, 700, 3), 202, np.uint8)
+centre = np.array([350., 350.])
+wall = np.r_[centre, 177.]
+cv2.circle(hub, (350, 350), 177, (40, 40, 40), 5, cv2.LINE_AA)
+wrong = np.array([417., 394., 179.])
+with patch('cd_uitsnijden.native_hole_wall', return_value=wall):
+    repaired, audit = recover_spindle_wall(hub, wrong, centre, 600)
+    assert np.array_equal(repaired, wall) and audit['status'] == 'repaired', audit
+    unchanged, audit = recover_spindle_wall(hub, wall, centre, 600)
+    assert np.array_equal(unchanged, wall) and audit is None
+    unchanged, audit = recover_spindle_wall(np.full_like(hub, 202), wrong, centre, 600)
+    assert np.array_equal(unchanged, wrong) and audit['status'] == 'conflict'
+
+# A physical notch survives while sub-millimetre fluctuations along the
+# straight shelf do not become vertices in the final mask.
+sheet = np.full((1290, 1640, 3), 15, np.uint8)
+cv2.fillPoly(sheet, [np.array([[40, 67], [370, 67], [390, 47], [1600, 47],
+                             [1600, 1247], [390, 1247], [370, 1227], [40, 1227]])],
+             (25, 30, 138))
+for x in range(500, 1400, 45):
+    sheet[45:47, x:x+12] = (25, 30, 138)
+cut = scan_cd_opencv.crop_dark_maxi(sheet, 254)
+assert cut is not None
+alpha = cut[..., 3]
+top = (alpha > 127).argmax(axis=0)
+assert np.ptp(top[550:1300]) <= 1
+assert 16 <= np.median(top[30:230]) - np.median(top[550:1300]) <= 24
+
+# A folded sheet may have two long parallel paper edges that meet in a
+# short offset at the crease. A coarse polygon can spread that offset over
+# a wide bevel. Correct only where the raw image supports both features.
+coarse = np.array([[30, 30], [30, 195], [175, 195], [315, 189],
+                   [510, 189], [510, 30]], dtype=np.float32)
+pose = np.eye(2, 3)
+
+
+def folded_source(join, crease):
+    canvas = np.full((235, 540, 3), 15, np.uint8)
+    paper = np.array([[25, 25], [25, 200], *join, [515, 194], [515, 25]])
+    cv2.fillPoly(canvas, [paper], (220, 220, 220))
+    if crease:
+        cv2.line(canvas, (249, 26), (249, 197), (135, 135, 135), 2)
+    return canvas
+
+
+short_edge = [(247, 200), (251, 194)]
+source = folded_source(short_edge, True)
+repaired = scan_cd_opencv.refit_folded_joints(source, coarse, 1, pose, 15)
+assert np.array_equal(repaired[[0, 1, 2, 5, 6, 7]], coarse)
+assert np.allclose(repaired[3:5], [[247, 195], [251, 189]], atol=2), repaired
+assert np.array_equal(scan_cd_opencv.refit_folded_joints(source, repaired, 1, pose, 15), repaired)
+for ambiguous in (folded_source([(175, 200), (315, 194)], True),
+                  folded_source(short_edge, False)):
+    assert np.array_equal(scan_cd_opencv.refit_folded_joints(ambiguous, coarse, 1, pose, 15), coarse)
+
+# The upper fold and a reversed contour use the same physical measurements.
+reflected = coarse[::-1].copy()
+reflected[:, 1] = source.shape[0] - 1 - reflected[:, 1]
+upper = scan_cd_opencv.refit_folded_joints(cv2.flip(source, 0), reflected, 1, pose, 15)
+expected = repaired[::-1].copy()
+expected[:, 1] = source.shape[0] - 1 - expected[:, 1]
+assert np.allclose(upper, expected, atol=1), upper
+
+# A compact scan with a scanner border and a light backing can still have
+# a measurable dark print boundary distinct from its reflective plastic.
+from cd_uitsnijden import dark_print_on_light_backing
+
+ppm = 300 / 25.4
+compact = np.full((1570, 1515, 3), 242, np.uint8)
+cv2.rectangle(compact, (0, 0), (1514, 12), (30, 30, 30), -1)
+center = (762, 772)
+for radius, tone in ((60, 135), (58.35, 22), (8.2, 112), (7.5, 238)):
+    cv2.circle(compact, center, round(radius*ppm), (tone,)*3, -1, cv2.LINE_AA)
+cv2.putText(compact, 'TRACKLIST', (800, 710), 0, 1.8, (220,)*3, 3, cv2.LINE_AA)
+rendered = dark_print_on_light_backing(compact, 300)
+assert rendered is not None
+assert 116 < rendered.shape[1]/ppm < 117.5
+assert rendered[rendered.shape[0]//2, rendered.shape[1]//2, 3] == 0
+assert np.any((rendered[..., 0] > 200) & (rendered[..., 3] == 255))
+ambiguous = compact.copy()
+cv2.ellipse(ambiguous, center, (round(58.35*ppm),)*2, 0, 0, 90, (135,)*3, -1)
+assert dark_print_on_light_backing(ambiguous, 300) is None

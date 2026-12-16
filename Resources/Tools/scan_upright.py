@@ -379,6 +379,65 @@ def ocr_lines(view, precise_record=False):
     return lines
 
 
+def printed_tracklist_turn(image, tracks):
+    """Propose a small turn from glyph geometry and confirm it with the printed tracklist."""
+    known = [(str(track.get('position', '')), norm(track.get('title') or '')) for track in tracks]
+    known = [(position, title) for position, title in known if position.isdecimal() and len(title) >= 4]
+    if len(known) < 3:
+        return None
+
+    side = 1400
+    green = image[:, :, 1]
+    if green.dtype == np.uint16:
+        green = (green >> 8).astype(np.uint8)
+    gray = cv2.resize(green, (side, side), interpolation=cv2.INTER_AREA)
+    yy, xx = np.ogrid[:side, :side]
+    radius_sq = ((xx - side / 2)**2 + (yy - side / 2)**2) / side**2
+
+    proposals = []
+    for channel in (gray, 255 - gray):
+        mask = cv2.adaptiveThreshold(channel, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                     cv2.THRESH_BINARY, 33, -7)
+        mask[(radius_sq > .48**2) | (radius_sq < .16**2)] = 0
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        x, y, w, h, area = stats[1:].T
+        glyph = (h >= 6) & (h <= 43) & (w >= 2) & (w <= 41) & (area >= 14) & (w < 2.1 * h)
+        if np.count_nonzero(glyph) < 20:
+            continue
+        px, py = x[glyph] + .5 * w[glyph], y[glyph] + h[glyph]
+        votes = []
+        for angle in np.linspace(-25, 25, 501):
+            radians = np.deg2rad(angle)
+            rows = np.rint(-np.sin(radians) * px + np.cos(radians) * py).astype(int)
+            bins = np.convolve(np.bincount(rows - rows.min()), [1, 2, 2, 1], 'same')
+            peaks = bins[1:-1][(bins[1:-1] >= bins[:-2]) & (bins[1:-1] > bins[2:])]
+            votes.append((float(np.sum(peaks**2)), float(angle)))
+        score, angle = max(votes)
+        proposals.append((score, angle, mask))
+
+    for _, angle, mask in sorted(proposals, key=lambda proposal: proposal[0], reverse=True):
+        if not .25 <= abs(angle) < 25:
+            continue
+        matrix = cv2.getRotationMatrix2D((side / 2, side / 2), angle, 1)
+        preview = cv2.warpAffine(255 - mask, matrix, (side, side), borderValue=255)
+        matched = []
+        for line in sorted(ocr_lines(preview, precise_record=True), key=lambda row: row['box'][1]):
+            match = re.search(r"\b\d{1,2}[:.'’][0-5]\d\b", line['text'])
+            if match is None or abs(line['direction']) > 1:
+                continue
+            prefix = line['text'][:match.start()]
+            hits = [int(position) for position, title in known
+                    if re.search(rf'\b{position}\b', prefix) and found(title, norm(prefix))]
+            if len(hits) == 1:
+                matched.append((hits[0], line))
+        for start in range(len(matched) - 2):
+            rows = matched[start:start+3]
+            first = rows[0][0]
+            if [number for number, _ in rows] == list(range(first, first + 3)):
+                return round(-angle, 2) % 360, [line['text'] for _, line in matched]
+    return None
+
+
 def dark_disc_text_turn(image):
     """Read two parallel label lines on a temporary shadow-stretched view."""
     if image.ndim != 3 or image.shape[2] != 4 or ocr_unavailable():

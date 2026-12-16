@@ -102,6 +102,10 @@ extension StudioModel {
             let paths=Set(group.files.map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL.path})
             let free=inputs.indices.filter{!inputs[$0].reference && (inputs[$0].group ?? "").isEmpty && paths.contains(inputs[$0].url.resolvingSymlinksInPath().standardizedFileURL.path)}
             guard !free.isEmpty else{continue}
+            if group.part == "reference" {
+                for i in free {inputs[i].reference=true}
+                continue
+            }
             let part=slotParts.contains(group.part) ? partForConfirmedPackaging(group.part) : "unknown"
             // fill an empty slot for this part (from the release); otherwise a new slot
             let slot=emptySlots.first(where:{$0.part==part})?.id ?? UUID().uuidString
@@ -166,7 +170,11 @@ extension StudioModel {
         do {
             try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
             let candidates=mediaFormat=="cd" && packaging=="maxi" ? inputs.filter{!$0.reference} : unassignedInputs
-            let request:[String:Any]=["action":"suggestGroups","inputs":candidates.map{["path":$0.url.path,"part":$0.part,"reference":false]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"format":mediaFormat,"packaging":packaging,"slots":emptySlots.map{$0.part}]
+            var request:[String:Any]=["action":"suggestGroups","inputs":candidates.map{["path":$0.url.path,"part":$0.part,"reference":false]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"format":mediaFormat,"packaging":packaging,"slots":emptySlots.map{$0.part}]
+            if usesLocalProcessPhotos {
+                request["discogs"] = ""
+                request["processCover"] = processCover?.path
+            }
             let path=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:request).write(to:path)
             let process=Process()
             let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
@@ -180,7 +188,8 @@ extension StudioModel {
                 switch event.event {
                 case "complete":
                     if let message=event.message,
-                       message.contains("took too long") || message.hasPrefix("No slots") || message.hasPrefix("No stacks") {
+                       message.contains("took too long") || message.contains("kept as reference") ||
+                       message.hasPrefix("No slots") || message.hasPrefix("No stacks") {
                         self.suggestStatus=message
                     } else {self.suggestStatus="Automatic arrangement finished."}
                 case "error", "status":self.suggestStatus=event.message ?? self.suggestStatus

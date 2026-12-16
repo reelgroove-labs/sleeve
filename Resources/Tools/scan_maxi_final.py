@@ -84,14 +84,133 @@ def source_patch(source, matrix, width, height):
                               flags=cv.WARP_INVERSE_MAP | cv.INTER_LINEAR)
 
 
-def paper_transition(profile, ppm):
+def shadow_inset(patch, zero, ppm):
+    """Measure a dark strip between the backing and a straight light paper face."""
+    light = cv.cvtColor(patch, cv.COLOR_RGB2GRAY).astype(np.float32)
+    along = np.array_split(light, 24, axis=1)
+    profiles = np.stack([np.median(block, axis=1) for block in along], axis=1)
+    near = max(1, round(.10*ppm))
+    far = max(near+1, round(.32*ppm))
+    candidates = zero + np.arange(near, round(.85*ppm)+1)
+    columns = np.arange(len(along))
+    contrast = profiles[candidates+near]-profiles[candidates-near]
+    best = candidates[np.argmax(contrast, axis=0)]
+    paper = profiles[best+far, columns]
+    shadow = np.min(profiles[zero-near:zero+near+1], axis=0)
+    backing = np.median(profiles[:max(2, round(.36*ppm))], axis=0)
+    outside = np.arange(near, zero+near)
+    fall = profiles[outside-near]-profiles[outside+near]
+    fall = np.max(np.where(outside[:, None] < best-2*near, fall, 0), axis=0)
+    rise = contrast.max(axis=0)
+    # A cast shadow fades toward the backing. A dark printed rule tends
+    # to have two sharp transitions and is not enough to justify a trim.
+    supported = ((paper >= 184) & (paper-shadow >= 40) & (backing-shadow >= 27)
+                 & (rise >= 31) & (fall <= .55*rise) & (paper >= backing-14))
+    if (supported.mean() < .83
+            or min(group.mean() for group in np.array_split(supported, 3)) < .75):
+        return 0
+    edge = best[supported]-zero
+    if np.ptp(np.percentile(edge, [5, 95])) > max(2, .14*ppm):
+        return 0
+    # Crop one parallel strip. A second edge, missing ink clearance, or an
+    # uneven shadow does not get converted into a new contour.
+    cut = round(float(np.median(edge))+.5*ppm)
+    first_paper = round(float(np.min(edge)))+near
+    paper_band = light[zero+first_paper:zero+cut+near]
+    if not paper_band.size or np.any(np.quantile(paper_band, .02, axis=0) < 157):
+        return 0
+    return cut
+
+
+def coloured_backing_shadow_inset(patch, zero, ppm):
+    """Confirm a soft shadow from coloured backing into lighter printed paper."""
+    px = lambda mm: max(1, round(mm * ppm))
+    rgb = np.stack([np.median(segment, axis=1) for segment in np.array_split(patch, 24, axis=1)], axis=1)
+    profiles = rgb.mean(axis=2)
+    backing = np.median(rgb[:px(.55)], axis=0)
+    paper = np.median(profiles[zero + px(1.45):], axis=0)
+    shadow = profiles[zero - px(.55):zero + px(.12)]
+    trough = shadow.min(axis=0)
+    trough_pos = shadow.argmin(axis=0) - px(.55)
+    depths = np.arange(0, px(1.30) + 1)
+    recovery = profiles[zero + depths[:, None] + np.arange(px(.22)), :]
+    recovered = (recovery >= (paper - 10)[None, None, :]).all(axis=1)
+    reach = np.where(recovered.any(axis=0), depths[recovered.argmax(axis=0)], -1)
+    outside_shadow = ((backing.max(axis=1) - backing.min(axis=1) >= 13)
+                      & (backing.mean(axis=1) - trough >= 38) & (trough_pos < 0))
+    if outside_shadow.mean() < .90 or np.mean(paper >= 180) < .65:
+        return 0
+    rise_band = profiles[zero:zero + px(1.30) + 1]
+    strength = paper - trough
+    lower = np.argmax(rise_band >= trough + .25 * strength, axis=0)
+    upper = np.argmax(rise_band >= trough + .75 * strength, axis=0)
+    supported = (outside_shadow & (paper >= 80) & (paper - profiles[zero] >= 34)
+                 & (upper - lower >= px(.16))
+                 & (reach >= px(.30)) & (reach <= px(1.20)))
+    if supported.mean() < .70 or min(np.mean(group) for group in np.array_split(supported, 3)) < .50:
+        return 0
+    recovered_depth = reach[supported]
+    if np.ptp(np.percentile(recovered_depth, [10, 90])) > px(.48):
+        return 0
+    return round(float(np.percentile(recovered_depth, 80)))
+
+
+def trim_confirmed_shadows(image, scan, dpi, *, coloured_backing=False):
+    """Keep the original frame unless the native scan proves a retained shadow."""
+    ppm = dpi/25.4
+    if image.ndim != 3 or image.shape[2] not in (3, 4) or not 8 <= ppm <= 75:
+        return image, []
+    scale = 255/np.iinfo(image.dtype).max
+    reach = round(2.4*ppm)
+    candidates = []
+    for turn in range(4):
+        view = np.rot90(image, turn)
+        # Preserve any existing notch or rounded end. A clipped rectangular
+        # edge can be shifted in parallel without changing its shape.
+        if view.shape[2] == 4 and np.any(view[:reach, :, 3] < np.iinfo(view.dtype).max):
+            continue
+        start, stop = round(.04*view.shape[1]), round(.96*view.shape[1])
+        edge = view[:reach, start:stop, :3].mean(axis=2)*scale
+        near = max(1, round(.11*ppm))
+        dark = np.median(edge[:near], axis=0)
+        pale = np.median(edge[round(1.45*ppm):], axis=0)
+        required_coverage = .75 if coloured_backing else .78
+        if np.mean((pale >= 181) & (pale-dark >= 32)) >= required_coverage:
+            candidates.append((turn, view.shape[:2], start, stop))
+    if not candidates:
+        return image, []
+    rgb = cv.cvtColor(cv.convertScaleAbs(image, alpha=scale), cv.COLOR_BGR2RGB
+                      if image.shape[2] == 3 else cv.COLOR_BGRA2RGB)
+    detector = cv.SIFT_create(nfeatures=4500)
+    with Image.open(scan) as source:
+        plane = registered_plane(features(Image.fromarray(rgb), detector), features(source, detector))
+        if plane is None:
+            return image, []
+        amounts = [0]*4
+        for turn, shape, start, stop in candidates:
+            matrix = quarter_turn_matrix(shape, 90*turn)
+            shift = np.float64([[1, 0, start], [0, 1, -reach], [0, 0, 1]])
+            patch = source_patch(source, plane @ matrix @ shift, stop-start, 2*reach+1)
+            if patch is not None:
+                amounts[turn] = shadow_inset(patch, reach, ppm)
+                if not amounts[turn] and coloured_backing:
+                    amounts[turn] = coloured_backing_shadow_inset(patch, reach, ppm)
+    top, right, bottom, left = amounts
+    if not any(amounts):
+        return image, []
+    notes = [dict(side=side, kind='source_shadow', source=Path(scan).name, trim_px=n)
+             for side, n in zip(('top', 'right', 'bottom', 'left'), amounts) if n]
+    return image[top:image.shape[0]-bottom, left:image.shape[1]-right], notes
+
+
+def paper_transition(profile, ppm, *, minimum_contrast=10.):
     """First sustained departure from a plain exterior, measured at two contrast levels."""
     outer = profile[:max(3, round(.4 * ppm))]
     distance = np.linalg.norm(profile - np.median(outer, axis=0), axis=1)
     noise = np.percentile(distance[:len(outer)], 90)
     if noise > 7:
         return None
-    low = max(10., 4 * noise)
+    low = max(minimum_contrast, 4 * noise)
     hold = max(3, round(.3 * ppm))
     # The scanner may add a bright halo immediately before a darker sheet.
     # Measure contrast in the direction of the subsequently sustained paper
@@ -198,23 +317,70 @@ def observe(source, plane, final_gray, probe, ppm):
                 raw_edge_offset_px=round(location-up, 2), match=round(score, 3))
 
 
-def audit_final_png(path, scans, dpi):
+def foldout_missing_paper(source, plane, alpha, ppm):
+    """Check all four saved alpha edges against independently registered raw pixels."""
+    from scan_cd_sheet import foldout_outline
+    scale = min(1., 15 / ppm)
+    small_ppm = scale * ppm
+    width, height = max(2, round(source.width * scale)), max(2, round(source.height * scale))
+    thumb = np.asarray(source.convert('RGB').resize((width, height), Image.Resampling.BOX))
+    measured = foldout_outline(cv.cvtColor(thumb, cv.COLOR_RGB2BGR), small_ppm)
+    if measured is None:
+        return None
+    face = cv.resize(alpha, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA) > 127
+    physical = np.zeros(thumb.shape[:2], np.uint8)
+    cv.drawContours(physical, [measured[1]], -1, 1, cv.FILLED)
+    raw_scale = np.diag([width/source.width, height/source.height, 1.])
+    transform = raw_scale @ plane @ np.diag([1/scale, 1/scale, 1.])
+    expected = cv.warpPerspective(physical, transform, face.shape[::-1],
+                                  flags=cv.WARP_INVERSE_MAP | cv.INTER_NEAREST)
+    # The export insets the measured edge; allow 1 mm for that inset,
+    # matching and rasterisation. Look for an area, not isolated pixels.
+    inside = cv.distanceTransform(expected, cv.DIST_L2, 5) > small_ppm
+    removed = cv.distanceTransform((~face).astype(np.uint8), cv.DIST_L2, 5)
+    missing = (inside & (removed > .75*small_ppm)).astype(np.uint8)
+    regions = cv.findContours(missing, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)[0]
+    findings = []
+    for region in regions:
+        if cv.contourArea(region) < small_ppm**2:
+            continue
+        x, y, w, h = cv.boundingRect(region)
+        patch = missing[y:y+h, x:x+w].astype(bool)
+        depth = float(removed[y:y+h, x:x+w][patch].max()/small_ppm)
+        margin = (y, face.shape[1]-x-w, face.shape[0]-y-h, x)
+        side = ('top', 'right', 'bottom', 'left')[int(np.argmin(margin))]
+        findings.append(dict(side=side, depth_mm=round(depth, 2)))
+    return findings
+
+
+def audit_final_png(path, scans, dpi, *, check_foldout=False):
     """Read the actual exported PNG. Missing registration or weak paper evidence abstains."""
     with Image.open(path) as output:
         ppm = dpi / 25.4
         if 'A' not in output.getbands() or not .1 < ppm < 160:
-            return {'status': 'unmeasured', 'reason': 'no alpha outline or usable resolution'}
-        samples = probes(np.asarray(output.getchannel('A')), ppm)
+            audit = {'status': 'unmeasured', 'reason': 'no alpha outline or usable resolution'}
+            if check_foldout:
+                audit['foldout_measured'] = False
+            return audit
+        alpha = np.asarray(output.getchannel('A'))
+        samples = probes(alpha, ppm)
         detector = cv.SIFT_create(nfeatures=4500)
         final_features = features(output, detector)
         final_gray = np.asarray(output.convert('L'))
     observations = [[] for _ in samples]
+    missing_paper = []
+    foldout_measured = False
     for name in dict.fromkeys(scans):
         try:
             with Image.open(name) as source:
                 plane = registered_plane(final_features, features(source, detector))
                 if plane is None:
                     continue
+                if check_foldout:
+                    measured = foldout_missing_paper(source, plane, alpha, ppm)
+                    if measured is not None:
+                        foldout_measured = True
+                        missing_paper.extend(measured)
                 for sample, readings in zip(samples, observations):
                     reading = observe(source, plane, final_gray, sample, ppm)
                     if reading is not None:
@@ -248,15 +414,27 @@ def audit_final_png(path, scans, dpi):
         status = 'within_tolerance'
     if not any(coverage.values()):
         status = 'unmeasured'
-    return dict(status=status, candidate_steps=candidates, source_samples=coverage, findings=findings, minor_steps=minor)
+    audit = dict(status=status, candidate_steps=candidates, source_samples=coverage, findings=findings, minor_steps=minor)
+    if check_foldout:
+        audit['foldout_measured'] = foldout_measured
+    if missing_paper:
+        audit.update(status='contradicted', missing_paper=missing_paper)
+    return audit
 
 
 def record_audit(result, audit, keep):
     """Only reopen an automatic decision on measured contradictory evidence."""
     result['maxi_final_edge_audit'] = audit
-    if audit['status'] != 'contradicted' or keep:
+    if keep:
         return
-    for finding in audit['findings']:
+    if audit.get('foldout_measured') is False:
+        result['why'].append('the saved folded cover outline could not be verified against the raw scan')
+    elif audit['status'] != 'contradicted':
+        return
+    for missing in audit.get('missing_paper', []):
+        result['why'].append(f"the final {missing['side']} cut removes {missing['depth_mm']:g} mm "
+                             "of paper inside a straight edge measured in the raw scan")
+    for finding in audit.get('findings', []):
         x, y = finding['point_px']
         size = abs(finding['cut_jump_px'])
         result['why'].append(f"the final {finding['side']} edge steps {size:g} px at ({x}, {y}); "
@@ -265,3 +443,54 @@ def record_audit(result, audit, keep):
         result['verdict'] = 'DOUBT'
         if 'keep' not in result['choices']:
             result['choices'].append('keep')
+
+
+def print_crossings(image, path, dpi):
+    """Locate strong artwork that continues across a proposed rectangular cut."""
+    ppm = dpi/25.4
+    if not 6 <= ppm <= 75:
+        return []
+    maximum = np.iinfo(image.dtype).max
+    rgb = cv.cvtColor(cv.convertScaleAbs(image, alpha=255/maximum), cv.COLOR_BGR2RGB)
+    detector = cv.SIFT_create(nfeatures=4500)
+    final = features(Image.fromarray(rgb), detector)
+    hits = []
+    with Image.open(path) as source:
+        short, long = sorted(dimension/ppm for dimension in source.size)
+        if short > 150 or long > 180:
+            return []
+        plane = registered_plane(final, features(source, detector))
+        if plane is None:
+            return []
+        reach = round(2.4*ppm)
+        for turn, name in enumerate(('top','right','bottom','left')):
+            view = np.rot90(image, turn)
+            height, width = view.shape[:2]
+            margin = round(.10*width)
+            orient = quarter_turn_matrix((height, width), 90*turn)
+            shift = np.float64([[1, 0, margin], [0, 1, -reach], [0, 0, 1]])
+            raw = source_patch(source, plane @ orient @ shift, width-2*margin, 2*reach+1)
+            if raw is None:
+                continue
+            # Read small tiles independently along each side. Halftone and
+            # linework need to extend into both bands, across the cut.
+            tiles = np.array_split(raw, 18, axis=1)
+            crossings = []
+            for i, patch in enumerate(tiles):
+                lab = cv.cvtColor(patch, cv.COLOR_RGB2LAB).astype(np.float32)
+                gray = lab[:, :, 0]
+                soft = cv.GaussianBlur(lab, (0, 0), max(.7, .07*ppm))
+                transition = np.linalg.norm(np.diff(soft, axis=0), axis=2)
+                center = max(2, round(.18*ppm))
+                across_cut = np.mean(transition[reach-center:reach+center], axis=1)
+                # A continuous step would indicate an actual edge or a fold.
+                if across_cut.max() > 5.0:
+                    continue
+                ink = np.abs(gray-cv.GaussianBlur(gray, (0, 0), max(.9, .083*ppm)))
+                outer, inner = ink[:reach-center], ink[reach+center:]
+                energy = [float(np.percentile(band, 80)) for band in (outer, inner)]
+                if min(energy) >= 1.8 and max(energy) <= 3.2*min(energy):
+                    crossings.append(i)
+            if len(crossings) >= 5 and (crossings[-1]-crossings[0]) >= 7:
+                hits.append(name)
+    return hits

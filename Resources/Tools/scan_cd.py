@@ -19,7 +19,7 @@ barcode of the release, otherwise with most titles of the tracklist -> back; the
 7. a small thing with the shape of a sticker (never a card) -> sticker
 8. no fact -> no name: you choose
 A missing fact (no barcode, Discogs mentions no code) is never counter-evidence. (Claude, 29 Nov 2026)"""
-import json, os, re, subprocess, sys, tempfile
+import hashlib, json, os, re, subprocess, sys, tempfile
 from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -58,6 +58,10 @@ class Scan:
     opened: str = None     # a complete leaf identified from the fold and the available glass
     whole_cover_match: bool = False  # layout across the registered photo, including its blank areas
     booklet_mm: tuple = None   # a square measured from a filled paper outline
+    duplicate_of: str = None   # another scan with the same disc pixels
+    full_outside: bool = False   # complete folded sheet with a registered front on one panel
+    repeat_print: bool = False   # same disc printing on a separate exposure
+    dark_maxi: object = None   # measured long-edge profiles of a complete dark-backed card
 
     @property
     def long(self):
@@ -154,6 +158,117 @@ def release_packaging(url):
         return 'unknown'
 
 
+def identify_duplicate_discs(scans):
+    """Skip a repeated source only when the decoded disc pixels are identical."""
+    import cv2
+    from PIL import Image
+
+    discs = [scan for scan in scans if scan.disc]
+    if len(discs) < 2:
+        return
+    seen = {}
+    for scan in sorted(discs, key=lambda scan: (os.path.basename(scan.path).casefold(), scan.path)):
+        try:
+            with Image.open(scan.path) as source:
+                if getattr(source, 'n_frames', 1) != 1:
+                    continue
+                encoding = (source.mode, tuple(source.info.get('dpi') or ()),
+                            source.info.get('icc_profile'), source.getexif().get(274, 1))
+            image = cv2.imread(scan.path, cv2.IMREAD_UNCHANGED)
+            if image is None:
+                continue
+            key = (encoding, image.shape, image.dtype, hashlib.sha256(image).digest())
+        except (OSError, ValueError):
+            continue
+        if key in seen:
+            scan.duplicate_of = seen[key]
+        else:
+            seen[key] = scan.path
+
+
+def identify_repeat_exposures(scans, release, work):
+    """Match the printing and physical spindle when one CD is documented."""
+    if release.get('disc_count') != 1:
+        return
+    import cv2, numpy as np
+    import scan_discogs as D, scan_dpi, scan_slots
+    from cd_uitsnijden import fit_center_hole
+
+    eligible = [s for s in scans if not s.duplicate_of and 117 <= s.short <= s.long <= 140
+                and s.long <= 1.08*s.short and not s.cover and not s.opened]
+    known = [s for s in eligible if s.disc]
+    if not known or len(eligible) < 2:
+        return
+
+    evidence = {}
+    angles = np.arange(360)*np.pi/180
+    directions = np.float32(np.column_stack((np.cos(angles), np.sin(angles))))
+    for scan in eligible:
+        preview, scale = scan_slots.thumb(scan.path, work)
+        dpi = scan_dpi.read(scan.path)
+        if preview is None or not dpi:
+            continue
+        ppm = dpi*scale/25.4
+        try:
+            gray = cv2.cvtColor(preview, cv2.COLOR_BGR2GRAY)
+            hole = fit_center_hole(gray, np.array(preview.shape[1::-1])/2, 60*ppm, ppm*25.4, directions)
+        except (ValueError, cv2.error, np.linalg.LinAlgError):
+            continue
+        # The scanner lid, barcode rulers and the variable reflective hub
+        # cannot establish identity. Match only print inside the disc.
+        yy, xx = np.ogrid[:preview.shape[0], :preview.shape[1]]
+        radius = np.hypot(xx-hole[0], yy-hole[1])/ppm
+        artwork = preview.copy()
+        artwork[(radius < 23) | (radius > 56)] = 127
+        evidence[scan.path] = (artwork, hole, ppm)
+
+    for scan in sorted(eligible, key=lambda s: s.path):
+        if scan.path not in evidence or scan.duplicate_of:
+            continue
+        if scan.disc and not any(s.disc and s.path < scan.path for s in eligible):
+            continue
+        artwork, hole, ppm = evidence[scan.path]
+        matches = []
+        for original in known:
+            if original is scan or original.duplicate_of or original.path not in evidence:
+                continue
+            if (scan.disc and original.path >= scan.path) or not same_card(scan, original):
+                continue
+            other, other_hole, other_ppm = evidence[original.path]
+            for count, _, matrix, coverage in D.matches(artwork, [other], with_coverage=True):
+                mapped = matrix[:, :2] @ hole[:2] + matrix[:, 2]
+                if (count >= 100 and coverage >= .24 and
+                        abs(np.hypot(*matrix[0, :2])*ppm/other_ppm - 1) <= .015 and
+                        np.linalg.norm(mapped-other_hole[:2]) <= .55*other_ppm):
+                    matches.append(original.path)
+        if len(matches) == 1:
+            scan.duplicate_of, scan.repeat_print = matches[0], True
+
+
+def is_exact_panel_crop(spread_path, panel_path):
+    """Recognize a digital copy of one complete end of the same spread."""
+    from PIL import Image, ImageChops
+
+    try:
+        with Image.open(spread_path) as spread, Image.open(panel_path) as panel:
+            if spread.height != panel.height or not spread.width/3 <= panel.width <= spread.width*.68:
+                return False
+            if spread.mode != panel.mode or spread.mode not in ('RGB', 'RGBA'):
+                return False
+            if max(high-low for low, high in panel.convert('RGB').getextrema()) < 50:
+                return False
+            for x in (0, spread.width-panel.width):
+                # Native pixels, including alpha. A second optical scan
+                # of the same face is still independent source evidence.
+                candidate = spread.crop((x, 0, x+panel.width, spread.height))
+                changes = ImageChops.difference(candidate, panel)
+                if all(high == 0 for _, high in changes.getextrema()):
+                    return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def classify(scans, release):
     """[part, [paths], reason] per slot, in scan order."""
     part, why = {}, {}
@@ -162,9 +277,19 @@ def classify(scans, release):
     def put(s, p, r):
         part[s.path], why[s.path] = p, r
 
-    discs = [s for s in scans if s.disc]
+    discs = [s for s in scans if s.disc and not s.duplicate_of]
+    duplicates = {}
+    for s in scans:
+        if s.duplicate_of:
+            duplicates.setdefault(s.duplicate_of, []).append(os.path.basename(s.path))
+            reason = ('the printed layout and spindle match another exposure of the single CD'
+                      if s.repeat_print else 'identical disc pixels')
+            put(s, 'reference', f'{reason}: {os.path.basename(s.duplicate_of)}')
     for n, s in enumerate(discs, 1):
-        put(s, 'cd' if len(discs) == 1 else f'cd{n}', f'a {s.disc:.0f} mm disc lies on this scan')
+        evidence = f'a {s.disc:.0f} mm disc lies on this scan'
+        if s.path in duplicates:
+            evidence += '; repeated scan kept as reference: ' + ', '.join(duplicates[s.path])
+        put(s, 'cd' if len(discs) == 1 else f'cd{n}', evidence)
     free = lambda: [s for s in scans if s.path not in part]
 
     # A measured overlay is stronger evidence than the cover underneath.
@@ -181,11 +306,25 @@ def classify(scans, release):
             other = next(s for s in spreads if s is not outside[0])
             put(other, 'inside', 'the other full-width spread of the opened package')
 
+    if len(discs) == 1 and len(free()) == 1 and free()[0].full_outside:
+        put(free()[0], 'outside', 'the complete folded outside is on one sheet: the registered front, spine and adjoining panel')
+
     # An opening can put an extra panel on the glass. Use the paired scans
     # only when they show opposite complete leaves of the same fold.
     front = None
     if packaging in ('maxi', 'slimjewel', 'jewel', 'unknown', None):
         fronts = [s for s in free() if s.opened == 'front']
+        measured_front = None
+        if len(fronts) == 1:
+            candidate = fronts[0]
+            if (candidate.on_glass and candidate.cover >= 50 and candidate.cover_mm
+                    and 180 <= candidate.long <= 300 and 112 <= candidate.short <= 130):
+                measured_front = candidate
+                for other in free():
+                    if (other is not candidate and MAXI_INSIDE[0][0] <= other.long <= MAXI_INSIDE[0][1]
+                            and abs(other.short-candidate.short) <= SAME_CARD_MM
+                            and is_exact_panel_crop(candidate.path, other.path)):
+                        put(other, 'reference', 'a pixel-identical panel cropped from the open cover scan')
         inserts = [s for s in free() if s.opened == 'insert']
         if len(fronts) == len(inserts) == 1:
             front = fronts[0]
@@ -203,6 +342,23 @@ def classify(scans, release):
                     inside = paths
                     for s in reverse:
                         put(s, 'inside', 'two scans of the reverse of the folded card share print and show opposite ends')
+        elif measured_front is not None:
+            front = measured_front
+            put(front, 'front', 'the source and cover photo confirm the front of the open card; no second leaf was confirmed')
+
+    if not front and packaging in ('maxi', 'slimjewel', 'unknown', None) and len(discs) == 1 and len(free()) == 2:
+        from scan_cd_sheet import matching_dark_maxi_profiles
+
+        first, second = sorted(free(), key=lambda s: s.cover, reverse=True)
+        if (same_card(first, second, tol=1.5) and first.cover_mm and first.cover >= 80
+                and first.cover >= 2.5 * second.cover and cover_fits(first)
+                and matching_dark_maxi_profiles(first.dark_maxi, second.dark_maxi)):
+            front = first
+            put(first, 'front', 'the release photo fits the full maxi card; its notches match the other side')
+            put(second, 'insert', 'the measured outline and mirrored notches match the reverse of the front card')
+        elif first.dark_maxi is not None and second.dark_maxi is not None and same_card(first, second, tol=1.5):
+            for scan in (first, second):
+                put(scan, 'unknown', 'two maxi-sized scans, but opposite sides are not confirmed')
 
     # 2. front
     cover = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
@@ -376,7 +532,9 @@ def release_facts(url, images=True):
             cover = cv2.imdecode(np.frombuffer(D.get(prim['uri']), np.uint8), cv2.IMREAD_COLOR)
         except Exception:
             cover = None
-    return {'packaging': pk,
+    disc_counts = [str(f.get('qty') or '') for f in fmts if (f.get('name') or '').lower() == 'cd']
+    disc_count = sum(int(q) for q in disc_counts) if disc_counts and all(q.isdigit() for q in disc_counts) else None
+    return {'packaging': pk, 'disc_count': disc_count,
             'barcodes': [re.sub(r'\D', '', i.get('value', '')) for i in rel.get('identifiers', []) if i.get('type') == 'Barcode'],
             'tracks': [t['title'] for t in rel.get('tracklist', []) if t.get('title')], 'cover': cover}
 
@@ -601,6 +759,7 @@ def measure(path, work, release):
         # The measured disc gets its own slot. Any text on it is read later when setting it upright.
         return Scan(path, round(w, 1), round(h, 1), disc=disc)
     on_glass = open_panel = False
+    dark_maxi = None
     scan_long, scan_short = sorted((w, h), reverse=True)
     trimmed_spread = scan_long >= 180 and scan_short >= 115
     trimmed_maxi = (release.get('cover') is not None and MAXI_FRONT[0][0] <= scan_long < 180
@@ -610,15 +769,30 @@ def measure(path, work, release):
                      and 100 <= scan_long <= 160)
     trimmed_sleeve = (release.get('packaging') == 'cardsleeve' and scan_short >= SQUARE[0]
                       and SQUARE[1] < scan_long <= SQUARE[1] + 20 and scan_long <= 1.12 * scan_short)
+    compact_maxi_size = (release.get('packaging') == 'maxi'
+                         and 124 <= scan_long <= 180 and 115 <= scan_short <= 145)
     if th is not None and dpi and (scan_short > GLASS_MIN or trimmed_spread or trimmed_maxi
-                                   or trimmed_sleeve or compact_print):
+                                   or trimmed_sleeve or compact_print or compact_maxi_size):
         # Measure the card even when unused glass around it was removed.
         import scan_cd_sheet
         open_card = None
-        if release.get('cover') is not None and scan_cd_sheet.sheet_colour(th) is not None:
+        ppm = dpi * scale / 25.4
+        if release.get('packaging') in ('maxi', 'slimjewel', 'unknown', None) and trimmed_maxi:
+            dark_maxi = scan_cd_sheet.dark_maxi_outline(th, ppm)
+        if dark_maxi is None and release.get('cover') is not None and scan_cd_sheet.sheet_colour(th) is not None:
             # opened card on coloured paper: the free panel counts, not the front attached to it
             open_card = scan_cd_sheet.panel(path, [release['cover']], dpi)
-        card = open_card['mm'] if open_card else card_on_glass(th, dpi * scale / 25.4)
+        compact_maxi = None
+        if compact_maxi_size:
+            compact_maxi = scan_cd_sheet.compact_maxi_outline(th, ppm)
+        if dark_maxi is not None:
+            card = dark_maxi[0]
+        elif open_card:
+            card = open_card['mm']
+        elif compact_maxi:
+            card = compact_maxi[1]
+        else:
+            card = card_on_glass(th, ppm)
         if card:
             w, h = card; on_glass = True; open_panel = open_card is not None
     cover, cover_mm = 0, None
@@ -663,6 +837,29 @@ def measure(path, work, release):
     scan = Scan(path, round(w, 1), round(h, 1), disc=disc, cover=cover,
                 cover_mm=tuple(round(x, 1) for x in cover_mm) if cover_mm else None,
                 on_glass=on_glass, opened=opened)
+    if (opened in (None, 'front') and cover >= 50 and trimmed_spread and release.get('packaging') in ('maxi', 'slimjewel', 'unknown', None)
+            and scan_long >= 258 and scan_short <= 150 and cover_mm and 112 <= min(cover_mm) <= 132):
+        from scan_cd_sheet import cover_corners, foldout_outline, front_on_foldout
+        outline = foldout_outline(th, ppm)
+        if outline is None:
+            # At sorting resolution a thin boundary can be interrupted by
+            # JPEG thumbnail artefacts. Measure it at the crop's resolution.
+            source = cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+            if source is not None and source.shape[:2] == (hpx, wpx):
+                edge_scale = min(1., 15 * 25.4 / dpi)
+                edge_image = cv2.resize(source, None, fx=edge_scale, fy=edge_scale,
+                                        interpolation=cv2.INTER_AREA)
+                native = foldout_outline(edge_image, dpi * edge_scale / 25.4)
+                if native is not None:
+                    mm, contour, centre, angle = native
+                    ratio = scale / edge_scale
+                    outline = mm, contour.astype(np.float32) * ratio, tuple(v * ratio for v in centre), angle
+        if outline is not None and front_on_foldout(cover_corners(M, release['cover']), outline, ppm):
+            scan.full_outside = True
+            scan.w, scan.h = map(lambda value: round(value, 1), outline[0])
+            scan.on_glass = True
+    if dark_maxi is not None:
+        scan.dark_maxi = scan_cd_sheet.dark_maxi_profile(dark_maxi, ppm)
     if dpi and th is not None and not opened and scan.shape == 'square':
         ppm = dpi * scale / 25.4
         if cover < COVER_MIN:
@@ -695,6 +892,12 @@ def measure(path, work, release):
 def main():
     url, scans = sys.argv[1], sys.argv[4:]
     release = release_facts(url)
+    if scans and scans[0] == '--local-cover':
+        import cv2
+        release['cover'] = cv2.imread(scans[1], cv2.IMREAD_COLOR)
+        if release['cover'] is None:
+            raise ValueError('The local front cover photo could not be read.')
+        scans = scans[2:]
     if scans and scans[0] in ('--maxi', '--cardsleeve'):
         release['packaging'] = scans[0][2:]
         scans = scans[1:]
@@ -703,6 +906,8 @@ def main():
         for n, s in enumerate(scans):
             print(f'SLEEVE_STEP looking at scan {n + 1} of {len(scans)}', file=sys.stderr, flush=True)
             measured.append(measure(s, work, release))
+        identify_duplicate_discs(measured)
+        identify_repeat_exposures(measured, release, work)
     groups = classify(measured, release)
     print(json.dumps({'groups': [{'part': p, 'files': g, 'why': r} for p, g, r in groups],
                       'why': {g[0]: r for _, g, r in groups},

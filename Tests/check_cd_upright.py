@@ -279,3 +279,19 @@ with patch('scan_disc_baseline.fast_vision_rows', return_value=touching) as read
     read.assert_called_once()
 with patch('scan_disc_baseline.fast_vision_rows', return_value=touching[:1]):
     assert faint_track_turn(tilted_dark, terms, photo_aligned=True) is None
+
+
+# A small turn needs evidence from separated areas of the print. Several
+# edges of the same logo alone cannot override the existing orientation.
+from scan_disc_baseline import separated_print_rules
+
+rules = np.full((1200, 1200, 3), 30, dtype=np.uint8)
+matrix = cv2.getRotationMatrix2D((600, 600), .48, 1)
+for y in (330, 355, 380):
+    cv2.rectangle(rules, (410, y), (615, y + 3), (205, 205, 205), -1)
+one_area = cv2.warpAffine(rules, matrix, (1200, 1200), borderMode=cv2.BORDER_REPLICATE)
+assert separated_print_rules(one_area) is None
+cv2.rectangle(rules, (740, 485), (915, 488), (205, 205, 205), -1)
+two_areas = cv2.warpAffine(rules, matrix, (1200, 1200), borderMode=cv2.BORDER_REPLICATE)
+tilt = separated_print_rules(two_areas)
+assert tilt is not None and abs(tilt - .48) < .12, tilt

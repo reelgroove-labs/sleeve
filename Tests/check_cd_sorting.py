@@ -164,3 +164,199 @@ assert parts([S('a', 120, 120, disc=120), S('b', 120, 120, disc=120)]) == {'a': 
 assert C.codes_in('ISRC: NL-XA9-15-00003\nUPC: 00602547489760') == {'NLXA91500003', '602547489760'}
 
 print('CD sorting: front/insert, back/inlay, cross shape, flap, booklet, sticker and unknown by facts.')
+
+# Compare native precision, not an 8-bit thumbnail. A second disc may share
+# the same design and still be a distinct scan.
+import tempfile
+import cv2
+import numpy as np
+from PIL import Image, TiffImagePlugin
+from scan_cd_sheet import circle_matches_artwork
+
+with tempfile.TemporaryDirectory() as work:
+    paths = [Path(work) / f'scan-{n:02d}.tif' for n in (1, 2, 3)]
+    disc = np.full((80, 80), 31000, dtype=np.uint16)
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[270] = 'A different TIFF description'
+    Image.fromarray(disc).save(paths[0], dpi=(600, 600))
+    Image.fromarray(disc).save(paths[1], dpi=(600, 600), tiffinfo=tags)
+    disc[38:42, 38:42] += 1
+    Image.fromarray(disc).save(paths[2], dpi=(600, 600))
+    scans = [S(str(p), 120, 120, disc=120) for p in reversed(paths)]
+    C.identify_duplicate_discs(scans)
+    assert parts(scans) == {str(paths[2]): 'cd1', str(paths[1]): 'reference', str(paths[0]): 'cd2'}
+
+# A digital crop is a reference. A second scan remains independent evidence,
+# including when only one native alpha sample distinguishes the files.
+with tempfile.TemporaryDirectory() as work:
+    spread_path = Path(work) / 'spread.png'
+    panel_path = Path(work) / 'panel.png'
+    pixels = np.random.default_rng(16).integers(0, 256, (120, 290, 4), dtype=np.uint8)
+    Image.fromarray(pixels).save(spread_path)
+    panel = pixels[:, -130:].copy()
+    Image.fromarray(panel).save(panel_path)
+
+    outside = C.Scan(str(spread_path), 287, 115, cover=367, cover_mm=(110, 115),
+                     on_glass=True, opened='front')
+    inside = C.Scan(str(panel_path), 130, 115, on_glass=True, opened='insert')
+    assert parts([outside, inside]) == {outside.path: 'front', inside.path: 'reference'}
+    panel[12, 35, 3] ^= 1
+    Image.fromarray(panel).save(panel_path)
+    assert parts([outside, inside]) == {outside.path: 'front', inside.path: 'insert'}
+
+# A strong outer rim can only corroborate a borderline disc with a real spindle wall.
+from scan_slots import corroborated_cd
+
+disc = np.full((1250, 1250, 3), 230, np.uint8)
+cv2.circle(disc, (625, 625), 600, (115, 115, 115), -1)
+
+def corroborates_disc(image):
+    gray = cv2.medianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 5)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1)
+    return corroborated_cd(image, (625, 625), 600, 10., gx, gy)
+
+assert not corroborates_disc(disc)
+cv2.circle(disc, (625, 625), 103, (222, 222, 222), -1)
+cv2.circle(disc, (625, 625), 76, (12, 12, 12), -1)
+cv2.circle(disc, (625, 625), 72, (238, 238, 238), -1)
+assert corroborates_disc(disc)
+
+# Real photograph detail survives exposure and small fit differences.
+photo = np.random.default_rng(42).integers(35, 205, (35, 35, 3), dtype=np.uint8)
+photo = cv2.resize(photo, (280, 280), interpolation=cv2.INTER_CUBIC)
+same_artwork = (photo.astype(np.float32) * 1.15 + 15).astype(np.uint8)
+assert circle_matches_artwork(same_artwork, photo, 140, 140, 75, 4)
+overlay = same_artwork.copy()
+cv2.circle(overlay, (140, 140), 75, (245, 245, 245), -1)
+cv2.putText(overlay, 'CD', (106, 149), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (5, 5, 5), 3)
+assert not circle_matches_artwork(overlay, photo, 140, 140, 75, 4)
+
+# Dark scanner backing: measure the whole two-sided card, not artwork islands.
+from scan_cd_sheet import dark_maxi_outline, dark_maxi_profile, matching_dark_maxi_profiles
+
+canvas = np.full((655, 830, 3), 14, np.uint8)
+cv2.fillPoly(canvas, [np.array([[22, 36], [198, 36], [208, 26], [802, 26],
+                              [802, 625], [208, 625], [198, 615], [22, 615]])],
+             (25, 30, 138))
+cv2.rectangle(canvas, (215, 72), (451, 227), (50, 60, 170), -1)
+shape = dark_maxi_outline(canvas, 5)
+assert shape and all(abs(a-b) < .6 for a, b in zip(shape[0], (156, 119.8)))
+reverse_canvas = cv2.flip(canvas, 1)
+front_profile = dark_maxi_profile(shape, 5)
+reverse_profile = dark_maxi_profile(dark_maxi_outline(reverse_canvas, 5), 5)
+assert matching_dark_maxi_profiles(front_profile, reverse_profile)
+# The scan mat can have pale ridges touching the paper edge.
+with_glare = canvas.copy()
+cv2.rectangle(with_glare, (320, 8), (323, 28), (85, 85, 85), -1)
+glare_shape = dark_maxi_outline(with_glare, 5)
+assert glare_shape is not None
+assert np.max(np.abs(dark_maxi_profile(glare_shape, 5) - front_profile)) < .5
+with_barcode = canvas.copy()
+cv2.rectangle(with_barcode, (22, 105), (94, 290), (243, 243, 243), -1)
+for y in range(110, 285, 8):
+    cv2.line(with_barcode, (24, y), (87, y), (15, 15, 15), 1)
+barcode_shape = dark_maxi_outline(with_barcode, 5)
+assert barcode_shape is not None
+assert cv2.pointPolygonTest(barcode_shape[1], (28, 196), False) >= 0
+
+
+
+dark_front = C.Scan('dark-front', 156, 120, cover=330, cover_mm=(137, 120),
+                    on_glass=True, dark_maxi=front_profile)
+dark_inside = C.Scan('dark-inside', 156, 120, cover=60, cover_mm=(119, 105),
+                     on_glass=True, dark_maxi=reverse_profile)
+disc = S('disc', 127, 127, disc=120)
+assert parts([dark_inside, disc, dark_front]) == {'dark-front': 'front', 'dark-inside': 'insert', 'disc': 'cd'}
+other_front = C.Scan('other-front', 156, 120, cover=290, cover_mm=(137, 120),
+                     on_glass=True, dark_maxi=front_profile)
+assert parts([other_front, disc, dark_front]) == {'dark-front': 'unknown', 'other-front': 'unknown', 'disc': 'cd'}
+canvas[:, :25] = (25, 30, 138)
+assert dark_maxi_outline(canvas, 5) is None
+
+# A complete registered outside is one physical sheet. A second paper side
+# requires its own evidence even when the release specifies a single CD.
+spread = C.Scan('folded', 278, 120, cover=160, cover_mm=(136, 120), on_glass=True,
+                opened='front', full_outside=True)
+disc = S('disc', 129, 128, disc=120)
+repeat = C.Scan('other scan', 129, 128, duplicate_of=disc.path, repeat_print=True)
+assert parts([spread, disc, repeat]) == {'folded': 'outside', 'disc': 'cd', 'other scan': 'reference'}
+
+from scan_cd_sheet import dark_foldout_outline, foldout_outline, front_on_foldout
+ppm = 5
+sheet = np.full((680, 1450, 3), 9, np.uint8)
+edge = np.int32([(25, 50), (150, 50), (162, 38), (1325, 38), (1338, 50), (1423, 50),
+                 (1423, 624), (1338, 624), (1325, 638), (162, 638), (150, 624), (25, 624)])
+cv2.fillPoly(sheet, [edge], (188, 195, 188))
+# A scanner ruler touches the paper in a short section and extends beyond it.
+cv2.rectangle(sheet, (235, 638), (325, 670), (157, 157, 158), -1)
+folded = dark_foldout_outline(sheet, ppm)
+assert folded is not None
+assert cv2.pointPolygonTest(folded[1], (281., 652.), False) < 0
+assert cv2.pointPolygonTest(folded[1], (281., 635.), False) >= 0
+assert cv2.pointPolygonTest(folded[1], (85., 45.), False) < 0
+photo_corners = np.float32([[105, 38], [785, 38], [785, 638], [105, 638]])
+assert front_on_foldout(photo_corners, folded, ppm)
+assert not front_on_foldout(photo_corners+[300, 0], folded, ppm)
+assert dark_foldout_outline(sheet[:, :820], ppm) is None
+
+# Only a documented single CD, a real spindle and distributed matching
+# printing can turn an alternate optical exposure into a reference.
+import scan_slots
+def disc_print(seed):
+    rng = np.random.default_rng(seed)
+    fine = rng.integers(10, 230, (350, 350), dtype=np.uint8)
+    noise = cv2.resize(fine, (720, 720), interpolation=cv2.INTER_CUBIC)
+    base = np.full((720, 720), 205, np.uint8)
+    yy, xx = np.ogrid[:720, :720]
+    radius = np.hypot(xx-360, yy-360)
+    annulus = (radius >= 127) & (radius <= 311)
+    base[annulus] = noise[annulus]
+    cv2.circle(base, (360, 360), 44, 35, -1)
+    cv2.circle(base, (360, 360), 40, 175, -1)
+    return cv2.cvtColor(base, cv2.COLOR_GRAY2BGR)
+
+original = disc_print(3)
+turned = cv2.warpAffine(original, cv2.getRotationMatrix2D((360, 360), 3, 1), (720, 720))
+exposed = (turned.astype(np.float32)*.65+15).astype(np.uint8)
+images = {'detected': original, 'exposure': exposed, 'different': disc_print(4)}
+physical = C.Scan('detected', 128, 128, disc=120)
+alternate = C.Scan('exposure', 128, 128)
+different = C.Scan('different', 128, 128)
+with patch.object(scan_slots, 'thumb', side_effect=lambda path, work: (images[path], 1)), \
+        patch('scan_dpi.read', return_value=25.4*5.6):
+    C.identify_repeat_exposures([physical, alternate, different], {'disc_count': 2}, '')
+    assert alternate.duplicate_of is None and different.duplicate_of is None
+    C.identify_repeat_exposures([physical, alternate, different], {'disc_count': 1}, '')
+    assert alternate.duplicate_of == physical.path and different.duplicate_of is None
+
+# Light backing with a disconnected scanner strip must still show all the paper.
+light_sheet = np.full((680, 1450, 3), 246, np.uint8)
+cv2.fillPoly(light_sheet, [edge], (42, 49, 56))
+light_sheet[:, :12] = 15
+light_folded = foldout_outline(light_sheet, ppm)
+assert light_folded is not None
+assert front_on_foldout(photo_corners, light_folded, ppm)
+assert foldout_outline(light_sheet[:, 100:], ppm) is None
+
+# Edge-connected white artwork on both long sides. Its subtle paper-shadow
+# is present across the image. Genuine recessed flap corners expose the glass.
+for triangle in ([(540, 38), (635, 38), (590, 135)],
+                 [(770, 638), (875, 638), (800, 550)]):
+    cv2.fillPoly(light_sheet, [np.int32(triangle)], (235, 235, 235))
+light_folded = foldout_outline(light_sheet, ppm)
+assert light_folded is not None
+contour = light_folded[1]
+for point in ((590., 41.), (800., 633.), (70., 54.)):
+    assert cv2.pointPolygonTest(contour, point, False) >= 0, point
+for point in ((70., 40.), (1400., 40.), (590., 33.)):
+    assert cv2.pointPolygonTest(contour, point, False) < 0, point
+
+from PIL import Image
+from scan_maxi_final import foldout_missing_paper
+alpha = np.zeros(light_sheet.shape[:2], np.uint8)
+cv2.fillPoly(alpha, [edge], 255)
+raw = Image.fromarray(cv2.cvtColor(light_sheet, cv2.COLOR_BGR2RGB))
+assert foldout_missing_paper(raw, np.eye(3), alpha, ppm) == []
+alpha[38:125, 566:614] = 0
+assert [f['side'] for f in foldout_missing_paper(raw, np.eye(3), alpha, ppm)] == ['top']

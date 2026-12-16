@@ -69,7 +69,8 @@ SHAPES['cd-maxi'] = dict(SHAPES['cd'], insert=_INSERT)
 SHAPES['cd-maxi']['front'] = ('rect', (150, 172), (115, 126), False)      # front card with flap (maxi single)
 # the inside of that front card is the same card: same size as the front (Hail, Everything: 157 x 121)
 SHAPES['cd-maxi-inside'] = dict(SHAPES['cd-maxi'], insert=SHAPES['cd-maxi']['front'])
-SHAPES['cd-foldout'] = dict(SHAPES['cd'], inside=('rect', (258, 313), (112, 132), False))
+_FOLDOUT = ('rect', (258, 313), (112, 132), False)
+SHAPES['cd-foldout'] = dict(SHAPES['cd'], inside=_FOLDOUT, outside=_FOLDOUT)
 SHAPES['cd-frontfree'] = dict(SHAPES['cd'], front=('rect', (117, 128), (115, 128), False))   # free rectangle: the paper edge itself; only if the normal insert measures about 128 x 121 (scan_cd_route)
 SHAPES['cd-digisleeve'] = dict(SHAPES['cd-digipak'])          # cardboard without tray: same sizes as a digipak
 for _fmt in [k for k in SHAPES if k.startswith('cd')]:
@@ -2247,6 +2248,25 @@ def main():
                     l_, t_, r_, b_ = bounds
                     dt, dr, db, dl = trimmed = protected
                     crop = big_rot[t_+dt:b_-db, l_+dl:r_-dr]
+            if (fmt in ('cd-digipak', 'cd-digisleeve') and a.part in ('outside', 'inside')
+                    and not any((t0, r0, b0, l0))
+                    and acrop.all() and result.get('outer_paper_edge') and not a.pixels):
+                from scan_cd_paper_edge import recover_spread_print
+
+                bounds = tuple(int(round(v * F)) for v in (L, T, Rr, B))
+                old_trim = trimmed
+                spread_source = big_rot if F > 1 else full
+                trimmed, spread_repairs = recover_spread_print(spread_source, bounds, trimmed, px_mm * F)
+                if spread_repairs:
+                    l_, t_, r_, b_ = bounds
+                    dt, dr, db, dl = trimmed
+                    crop = spread_source[t_+dt:b_-db, l_+dl:r_-dr]
+                    sides = ('top', 'right', 'bottom', 'left')
+                    result['spread_edge_recovery'] = {
+                        sides[side]: [round(float(old_trim[side] - line.max()), 1),
+                                      round(float(old_trim[side] - line.min()), 1)]
+                        for side, line in spread_repairs.items()
+                    }
             ac_ = acrop[t0:acrop.shape[0] - b0, l0:acrop.shape[1] - r0]
             MISSING['full'] = ~ac_[trimmed[0]:ac_.shape[0] - trimmed[2], trimmed[3]:ac_.shape[1] - trimmed[1]]   # not scanned, on the cut
             trimmed = tuple(x + y for x, y in zip(trimmed, (t0, r0, b0, l0)))
@@ -2426,10 +2446,31 @@ def main():
                     notch_ = measured
                     result['measured_maxi_notches'] = True
                     print('both maxi notches cut along the measured paper shoulders')
+            notch_matte = None
+            if fmt == 'cd-maxi' and a.part in ('front', 'insert') and not NOTCH_MM and notch_.any():
+                from scan_cd_flap_edge import fractional_notch_matte, restore_paper_bites
+                rectified = big_rot if F > 1.0 else full
+                dt, dr, db, dl = trimmed
+                bounds = (round(L * F) + dl, round(T * F) + dt,
+                          round(Rr * F) - dr, round(B * F) - db)
+                uncertain_bites = []
+                repaired = restore_paper_bites(notch_, rectified, bounds, px_mm * F, uncertain=uncertain_bites)
+                if uncertain_bites:
+                    result.setdefault('why', []).append('paper edge: the source could not confirm a small recess in the maxi cut')
+                gap = MISSING.get('full')
+                notch_ = (repaired | (notch_ & gap)) if gap is not None and gap.shape == notch_.shape else repaired
+                notch_matte = fractional_notch_matte(notch_, rectified, bounds, px_mm * F)
+                if notch_matte is not None and gap is not None and gap.shape == notch_.shape:
+                    notch_matte[gap] = 0
             if notch_.any():
                 crop = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA) if crop.shape[2] == 3 else crop
-                crop[notch_, 3] = 0
-                crop[notch_, :3] = 255
+                if notch_matte is None:
+                    crop[notch_, 3] = 0
+                    crop[notch_, :3] = 255
+                else:
+                    alpha = notch_matte.astype(crop.dtype) * (np.iinfo(crop.dtype).max // 255)
+                    crop[:, :, 3] = np.minimum(crop[:, :, 3], alpha)
+                    crop[notch_ & (notch_matte == 0), :3] = 255
                 result['corner_notches_mm2'] = round(float(notch_.sum()) / (px_mm * F) ** 2, 1)
                 print('corner notches made transparent:', result['corner_notches_mm2'], 'mm2')
                 gap_ = MISSING.get('gap'); full_gap = MISSING.get('full')
@@ -2441,6 +2482,10 @@ def main():
                         if not result['why'] and MISSING.get('verdict') in ('GOOD', 'DOUBT'):
                             result['verdict'] = MISSING['verdict']; result.pop('message', None)
                         print('unscanned piece lies in a corner notch (lid), not card:', result['gap_in_notch_mm2'], 'mm2')
+        if result.get('spread_edge_recovery'):
+            from scan_cd_paper_edge import mask_spread_edges
+
+            crop = mask_spread_edges(crop, trimmed, spread_repairs)
         cut_ = locals().get('flap_cut_')
         if cut_ and fmt == 'cd-maxi-inside' and not a.pixels:
             # Fact (owner, 3 Dec): the inside of a maxi card is the square main panel. The narrower flap is, on this

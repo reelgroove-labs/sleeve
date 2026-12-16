@@ -2247,6 +2247,40 @@ def rotate_keep_all(img, deg):
     return cv2.warpAffine(src, M, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0))
 
 
+def level_cardsleeve_back(image):
+    """Square a small print tilt only when the inset stays in unprinted paper."""
+    from scan_disc_baseline import fast_vision_rows
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if gray.dtype == np.uint16:
+        gray = (gray >> 8).astype(np.uint8)
+    rows = fast_vision_rows(gray) or ()
+    slopes = []
+    for row in rows:
+        fields = row.split('\t')
+        if len(fields) != 3 or len(fields[1]) < 12:
+            continue
+        points = np.array([tuple(map(float, value.split(','))) for value in fields[2].split(';')])
+        x0, y0 = points.min(axis=0)
+        x1, y1 = points.max(axis=0)
+        if .18 <= x1 - x0 <= .8 and .006 <= y1 - y0 <= .045 and .08 < y0 < y1 < .92:
+            slopes.append(line_slope(gray, (x0 * width, (1 - y1) * height, x1 * width, (1 - y0) * height)))
+    tilt = remaining_tilt(slopes, limit=.12, spread=.10)
+    if len(slopes) < 5 or not .12 <= abs(tilt) <= .40:
+        return image, 0.0
+    radians = abs(math.radians(tilt))
+    inset_x = math.ceil(height * math.sin(radians) / 2) + 2
+    inset_y = math.ceil(width * math.sin(radians) / 2) + 2
+    # Inspect the complete band a rotated rectangle can lose, including corners.
+    band_x, band_y = 2 * inset_x, 2 * inset_y
+    borders = (gray[:band_y], gray[-band_y:], gray[:, :band_x], gray[:, -band_x:])
+    if any(np.quantile(border, .005) < 170 for border in borders):
+        return image, 0.0
+    transform = cv2.getRotationMatrix2D((width / 2, height / 2), -tilt, 1)
+    corrected = cv2.warpAffine(image, transform, (width, height), flags=cv2.INTER_CUBIC)
+    return corrected[inset_y:-inset_y, inset_x:-inset_x].copy(), tilt
+
+
 def level_card(img, rows, min_agree=5):
     """Owner, 2 Dec: the straight text lines on a card are horizontal. If at least min_agree long lines agree about a
     small skew (0.15-3 degrees), straighten non-rectangular artwork on them. A fully covered rectangular
@@ -2324,6 +2358,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--window-detail', help='complete detail scan of a framed cover opening, at the same dpi')
     p.add_argument('scans', nargs='+'); p.add_argument('--part', required=True)
+    p.add_argument('--local-photo', default='')
     p.add_argument('--discogs', default=''); p.add_argument('--out', required=True); p.add_argument('--work', required=True)
     p.add_argument('--decision', default=''); p.add_argument('--variant', default=''); p.add_argument('--format', default=''); p.add_argument('--release-dpi', type=float, default=0.0); p.add_argument('--year', default='')
     p.add_argument('--own-names', action='store_true')       # "Name files from Discogs" is off: the name of the scan, with the part behind it
@@ -2351,7 +2386,8 @@ def main():
         except Exception as e:                             # Discogs cannot be reached: the slot determines the format, with a message
             fmt_note = f'the format (cd or vinyl) could not be read from Discogs ({e}); taken from the slot'
     fmt = fmt or ('cd' if a.part.startswith('cd') else 'vinyl')
-    if fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and shape_part(a.part) == 'inside' and len(a.scans) == 2:
+    if fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and (
+            (shape_part(a.part) == 'inside' and len(a.scans) == 2) or (a.part == 'outside' and len(a.scans) == 1)):
         fmt = 'cd-foldout'
     fact_part = shape_part(a.part) if shape_part(a.part) in SF.SHAPES[fmt] else ('insert' if a.part.startswith('insert') else 'front')
     result_fmt = fmt
@@ -2375,7 +2411,7 @@ def main():
     if already and not already[1].get('transparent'):
         opaque_fallback, already = already, None
     opencv_kind = None
-    maxi_geometry = {} if os.environ.get('SLEEVE_MAXI_EDGE_AUDIT') == '1' else None
+    maxi_geometry = {}
     if not already and len(a.scans) == 1 and fmt.startswith('cd'):
         import scan_cd_opencv
         dpi0 = scan_resolution(a.scans[0], a.release_dpi)
@@ -2387,19 +2423,25 @@ def main():
         if opencv is None and a.part in ('front', 'insert') and fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and a.discogs:
             from scan_cd_sheet import crop_open_maxi
             try:
-                opened = crop_open_maxi(a.scans[0], release_photos(a.discogs), dpi0, a.part, geometry=maxi_geometry)
+                edge_notes = []
+                opened = crop_open_maxi(a.scans[0], release_photos(a.discogs), dpi0, a.part,
+                                        geometry=maxi_geometry, edge_notes=edge_notes)
                 if opened is not None:
-                    opencv = opened, f'maxi {a.part} (open fold)'
+                    opencv = opened, f'maxi {a.part} (open fold)', edge_notes
             except (ValueError, cv2.error, np.linalg.LinAlgError) as error:
                 print(f'Open maxi {a.part} not confirmed: {error}', file=sys.stderr)
         if opencv is not None:
             image, opencv_kind, *crop_notes = opencv
             if crop_notes:
                 result['why'].extend(crop_notes[0])
+            if opencv_kind == 'disc' and len(crop_notes) > 1:
+                result['cd_spindle_check'] = crop_notes[1]
             already = (image, {'mm': [round(p*25.4/dpi0,1) for p in image.shape[1::-1]],
                                'dpi': dpi0, 'dpi_from_size': False})
             opaque_fallback = None
-            if opencv_kind.startswith('maxi '):
+            if opencv_kind == 'maxi insert (dark scanner background)':
+                fmt = 'cd-maxi-inside'
+            elif opencv_kind.startswith('maxi '):
                 fmt = 'cd-maxi'
             result['crop_backend'] = opencv_kind
         elif fmt == 'cd-maxi' and a.part == 'front':
@@ -2633,7 +2675,7 @@ def main():
         result['applied'] = (result.get('applied', '') + f' light correction per scanner column ({len(a.scans) - len(skipped)} of {len(a.scans)} scans'
                              + (f'; not on {", ".join(x.split()[1] for x in skipped)}: other glass' if skipped else '') + ')'
                              + ' exposure of the partial scans kept as scanned (transparent vinyl)').strip()
-    if fmt == 'cd-foldout' and not already:
+    if fmt == 'cd-foldout' and fact_part == 'inside' and not already:
         import scan_cd_opencv
         from scan_cd_sheet import crop_reverse_spread
 
@@ -2785,6 +2827,30 @@ def main():
         result['applied'] = (f'the scanner cut this scan to the sheet itself ({note["mm"][0]} x {note["mm"][1]} mm, no edge found inside); not cropped again'
                              if fmt == 'vinyl' and fact_part == 'insert' else
                              f'already cut ({note["mm"][0]} x {note["mm"][1]} mm matches the facts, no edge found inside); not cropped again')
+    if (fmt == 'cd-slimjewel' and len(a.scans) == 1 and not already
+            and facts and facts.get('weak_sides') and facts.get('verdict') == 'DOUBT'
+            and decision.get('crop') not in ('keep', 'square')):
+        from scan_maxi_final import print_crossings
+
+        dpi0 = facts.get('dpi') or 300.
+        proposed = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        crossings = []
+        if proposed is not None and proposed.ndim == 3:
+            try:
+                crossings = print_crossings(proposed, a.scans[0], dpi0)
+            except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+                print(f'Could not verify the square crop against the scan: {error}', file=sys.stderr)
+        if crossings:
+            source = cv2.imread(a.scans[0], cv2.IMREAD_UNCHANGED)
+            if source is not None:
+                if not cv2.imwrite(crop, source):
+                    raise OSError('Could not save the preserved scan')
+                note = 'source print continues over the proposed ' + ' and '.join(crossings) + ' cut'
+                facts = dict(verdict='DOUBT', why=[note], dpi=dpi0, already_cut={'kept_source': True})
+                with open(crop + '.facts.json', 'w') as stream:
+                    json.dump(facts, stream)
+                result['applied'] = 'kept the full source for review because the square crop would remove print'
+                result['paper_source_print_crossings'] = crossings
     if facts is None:
         result.update(verdict='FAILED', why=[fe.stderr.strip().splitlines()[-1] if fe.stderr.strip() else 'cropping failed'])
         print(json.dumps(result)); return
@@ -2807,6 +2873,8 @@ def main():
         result.update(verdict='FAILED', why=facts.get('why', ['not found']))
         print(json.dumps(result)); return
     dpi = facts.get('dpi') or 300.0
+    if facts.get('spread_edge_recovery'):
+        result['spread_edge_recovery'] = facts['spread_edge_recovery']
     why = result['why'] + list(facts.get('why', []))
     if facts.get('maxi_flap_cut_mm'):
         # fact (owner, 3 Dec, opened scans): when closed, the flap of the front sticks out behind this panel; where
@@ -2869,6 +2937,10 @@ def main():
             # (a separate sheet of its own size, measured in scan_facts, need not have the standard size)
             why.append(f'measured {wm:.1f} x {hm:.1f} mm, but this packaging is {wl}-{wh} x {hl}-{hh} mm: check the packaging choice')
     # upright
+    local_photo = cv2.imread(a.local_photo, cv2.IMREAD_COLOR) if a.local_photo else None
+    if a.local_photo and local_photo is None:
+        why.append('the local reference photo could not be read')
+    photo_source = 'local reference photo' if local_photo is not None else 'Discogs photo'
     check_shape = img.shape
     check_rotation = 0
     words_note = None
@@ -2890,7 +2962,12 @@ def main():
         native = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
         if native is not None:
             recovered = faint_track_turn(native, words)
-    confirmed_faint_tracks = recovered is not None
+    local_disc_match = None
+    if disc and local_photo is not None and not fixed_opencv_turn:
+        native = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        if native is not None:
+            local_disc_match = orient_by_photos(native, [local_photo], disc=True)
+    confirmed_faint_tracks = recovered is not None and local_disc_match is None
     if fixed_opencv_turn:
         turn = decision.get('rotate') or 0
         img = cv2.rotate(img, ROTATE[turn]) if turn else img
@@ -2938,24 +3015,24 @@ def main():
                         upright = dict(upright, verdict='DOUBT')
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         turned = cv2.imread(up, cv2.IMREAD_UNCHANGED) if os.path.exists(up) else None
-        if upright.get('verdict') == 'GOOD':
+        if upright.get('verdict') == 'GOOD' and local_disc_match is None:
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
-            outside_spread = fact_part == 'outside' and fmt in ('cd-digipak', 'cd-digisleeve')
-            if a.discogs and fmt.startswith('cd') and (fact_part == 'front' or outside_spread):
+            outside_spread = fact_part == 'outside' and fmt in ('cd-digipak', 'cd-digisleeve', 'cd-foldout')
+            if (a.discogs or local_photo is not None) and fmt.startswith('cd') and (fact_part == 'front' or outside_spread):
                 # Flap and spine text can be perpendicular to the cover.
                 # On an outside spread register against the front artwork.
                 base_ = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
-                photos = release_photos(a.discogs) if base_ is not None else []
+                photos = ([local_photo] if local_photo is not None else release_photos(a.discogs)) if base_ is not None else []
                 got = orient_by_photos(base_, photos[:1] if outside_spread else photos) if photos else None
                 if got and int(got[0]) % 360 != int(upright.get('rotate_clockwise') or 0) % 360:
                     q_ = int(got[0]) % 360
                     img = cv2.rotate(base_, ROTATE[q_]) if q_ else base_
                     check_rotation = q_
                     result['upright'] = {'rotate_clockwise': q_, 'verdict': 'GOOD',
-                                         'read_upright': [f'Discogs photo of this front ({got[1]} matching points)']}
-                    result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo of the front').strip()
+                                         'read_upright': [f'{photo_source} of this front ({got[1]} matching points)']}
+                    result['applied'] = (result.get('applied', '') + f' upright from the {photo_source} of the front').strip()
         else:
             # No clear orientation: Sleeve does not guess. The image stays as it was cut, except a label straightened
             # on its title (that was measured, only not certain): you see it straightened. Your rotation applies to
@@ -2971,17 +3048,21 @@ def main():
                 img = cv2.rotate(shown, ROTATE[decision['rotate']]) if decision['rotate'] else shown
                 check_rotation = (check_rotation or 0) + decision['rotate']
                 result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
-            elif title_only and title_lines(upright.get('read_upright')) >= 2 and disc:
+            elif not local_disc_match and title_only and title_lines(upright.get('read_upright')) >= 2 and disc:
                 # owner, 2 Dec (Together Alone EMI album): if artist and title (two or more lines) read in the same
                 # direction, that is the orientation of the CD; no tracklist needed
                 result['applied'] = (result.get('applied', '') + ' set upright on the artist and title').strip()
                 result['upright']['verdict'] = 'GOOD'
-            elif title_only and not (disc and _R.TESSERACT_CD):
+            elif not local_disc_match and title_only and not (disc and _R.TESSERACT_CD):
                 why.append('which way is up: the label was set straight on the title only (no tracklist read); a title can be printed at an angle')
             else:
                 # Cross-check a lone CD heading, or replace a missing orientation, with a matching photo.
                 orientation_source = cv2.imread(crop, cv2.IMREAD_UNCHANGED) if render_crop != crop else base
-                got = discogs_orientation(orientation_source, a.discogs, disc) if a.discogs else None
+                if local_photo is not None:
+                    match = local_disc_match or orient_by_photos(orientation_source, [local_photo], disc)
+                    got = (*match, 'chosen photo') if match else None
+                else:
+                    got = discogs_orientation(orientation_source, a.discogs, disc) if a.discogs else None
                 if got:
                     ang_d, nk, src_ = got
                     check_rotation = ang_d
@@ -2994,8 +3075,8 @@ def main():
                             legacy_photo_rotation = (base, ang_d)
                     else:
                         img = cv2.rotate(base, ROTATE[int(ang_d)]) if int(ang_d) else base
-                    result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOOD', 'read_upright': [f'Discogs photo ({nk} matching points, {src_})']}
-                    result['applied'] = (result.get('applied', '') + ' upright from the Discogs photo').strip()
+                    result['upright'] = {'rotate_clockwise': round(ang_d, 1), 'verdict': 'GOOD', 'read_upright': [f'{photo_source} ({nk} matching points, {src_})']}
+                    result['applied'] = (result.get('applied', '') + f' upright from the {photo_source}').strip()
                 elif upright.get('verdict') == 'READABLE':
                     # fact: other text on this part clearly reads in one orientation
                     if turned is not None:
@@ -3036,13 +3117,27 @@ def main():
     # cd), the edges of a frame. Also if the orientation of the text was read but could not be levelled.
     up_ = result.get('upright') or {}
     level_failed = any(k in w_ for w_ in why for k in LEVEL_ONLY_DOUBTS)
-    if (not confirmed_faint_tracks and not fixed_opencv_turn and disc and fmt.startswith('cd')
+    print_rule_tilt = None
+    if (opencv_kind == 'disc' and not fixed_opencv_turn and decision.get('rotate') is None
+            and up_.get('verdict') == 'GOOD'
+            and any((line.startswith('Discogs photo (') and line.endswith('this release)'))
+                    or line.startswith('local reference photo (')
+                    for line in up_.get('read_upright') or [])):
+        from scan_disc_baseline import separated_print_rules
+        photo_turn = up_['rotate_clockwise']
+        native = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        print_rule_tilt = separated_print_rules(scan_cd_opencv.rotate_disc(native, photo_turn))
+        del native
+        if print_rule_tilt is not None:
+            up_['text_tilt_deg'] = print_rule_tilt
+            result['applied'] += f' label levelled on separated printed rules ({print_rule_tilt:+.2f}°)'
+    if (print_rule_tilt is None and not confirmed_faint_tracks and not fixed_opencv_turn and disc and fmt.startswith('cd')
             and img is not None and decision.get('rotate') is None and levelling_allowed(up_, why)):
         flat_ = img[:, :, :3] if img.ndim == 3 and img.shape[2] == 4 else img
         if img.ndim == 3 and img.shape[2] == 4:
             a_ = img[:, :, 3:4] / 255.0
             flat_ = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
-        from_photo = any(line.startswith('Discogs photo (') for line in up_.get('read_upright') or [])
+        from_photo = any(line.startswith(('Discogs photo (', 'local reference photo (')) for line in up_.get('read_upright') or [])
         max_angle = PHOTO_LEVEL_MAX_DEG if from_photo else 60
         # A matched photo already establishes the turn. Wide corrections from
         # local rows can follow tangents of print around the rim instead.
@@ -3081,7 +3176,7 @@ def main():
                                     for item in (up_.get('read_upright') or []))):
                 why[:] = [w_ for w_ in why if not any(k in w_ for k in LEVEL_ONLY_DOUBTS)]
                 result['upright']['verdict'] = 'GOOD'
-    elif (not confirmed_faint_tracks and not fixed_opencv_turn and disc and fmt.startswith('cd')
+    elif (print_rule_tilt is None and not confirmed_faint_tracks and not fixed_opencv_turn and disc and fmt.startswith('cd')
           and img is not None and decision.get('rotate') is None):
         # Orientation not certain (text not clearly read), but two equal printed dots with parallel edges do give the
         # horizontal axis (GF CDX cd; owner, 2 Dec). Level only (at most 45 degrees, never turn over); the doubt about
@@ -3140,17 +3235,22 @@ def main():
     if (disc and fmt.startswith('cd') and not fixed_opencv_turn and decision.get('rotate') is None
             and (result.get('upright') or {}).get('verdict') == 'DOUBT'
             and any('no track rows could be levelled' in note for note in why)):
-        from scan_upright import dark_disc_text_turn
+        from scan_upright import dark_disc_text_turn, printed_tracklist_turn
         base = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
         recovered = dark_disc_text_turn(base) if base is not None else None
+        evidence = 'parallel text on a shadow-enhanced preview'
+        if recovered is None and base is not None and _R.TESSERACT_CD and a.discogs:
+            tracks = (release_data(a.discogs) or {}).get('tracklist', [])
+            recovered = printed_tracklist_turn(base, tracks)
+            evidence = 'consecutive numbered tracks with playing times on parallel baselines'
         if recovered is not None:
             angle, read = recovered
             if not opencv_kind:
                 recovered_legacy_turn = angle
             result['upright'] = {'verdict': 'GOOD', 'rotate_clockwise': angle,
-                                 'read_upright': read + ['parallel text on a shadow-enhanced preview']}
+                                 'read_upright': read + [evidence]}
             why[:] = [note for note in why if 'no track rows could be levelled' not in note]
-            result['applied'] = (result.get('applied', '') + ' upright from parallel text on the dark label').strip()
+            result['applied'] = (result.get('applied', '') + f' upright from {evidence}').strip()
     if opencv_kind and not fixed_opencv_turn:
         # Keep the crop's native pixels. The orientation pipeline's intermediate
         # renders are used to read text and measure tilt only.
@@ -3167,13 +3267,20 @@ def main():
                     upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
                     img = scan_cd_opencv.rotate_disc(base, (turn + residual) % 360)
                     result['applied'] += f'; confirmed printed baselines ({residual:+.2f}°)'
-        if (disc and upright.get('verdict') == 'GOOD'
-                and any(line.startswith('Discogs photo (') for line in (upright.get('read_upright') or []))):
-            residual = dark_photo_baseline_tilt(img)
+        if (print_rule_tilt is None and disc and upright.get('verdict') == 'GOOD'
+                and any(line.startswith(('Discogs photo (', 'local reference photo (')) for line in (upright.get('read_upright') or []))):
+            from scan_disc_baseline import dark_print_projection_tilt
+            residual = dark_photo_baseline_tilt(img) or dark_print_projection_tilt(img)
             if residual:
                 upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
                 img = scan_cd_opencv.rotate_disc(base, (turn + residual) % 360)
                 result['applied'] += f'; confirmed parallel print edges ({residual:+.2f}°)'
+    if (opencv_kind == 'cardsleeve' and a.part == 'back' and not fixed_opencv_turn
+            and decision.get('rotate') is None and result['upright'].get('verdict') == 'GOOD'):
+        img, tilt = level_cardsleeve_back(img)
+        if tilt:
+            result['upright']['card_tilt_deg'] = tilt
+            result['applied'] = (result.get('applied', '') + f' card levelled on parallel printed text ({tilt:+.2f}°)').strip()
     if not opencv_kind and not disc and fmt.startswith('cd') and img is not None and decision.get('rotate') is None and \
             (result.get('upright') or {}).get('verdict') == 'GOOD':
         flat_ = img
@@ -3321,7 +3428,7 @@ def main():
         except (OSError, ValueError, KeyError, IndexError, TypeError, cv2.error) as error:
             result['final_source_check'] = {'unavailable': str(error)}
     if opencv_kind == 'disc' and img is not None:
-        from cd_uitsnijden import trim_dark_outer_line
+        from cd_uitsnijden import trim_dark_outer_line, trim_light_outer_line
         trimmed = trim_dark_outer_line(img, dpi)
         upright = result['upright']
         if (not fixed_opencv_turn and _R.TESSERACT_CD and upright.get('verdict') == 'GOOD'
@@ -3337,9 +3444,10 @@ def main():
             elif conflict:
                 upright['verdict'] = 'DOUBT'
                 why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
-        if not confirmed_faint_tracks and not fixed_opencv_turn and upright.get('verdict') == 'GOOD' and not why:
+        if (print_rule_tilt is None and not confirmed_faint_tracks and not fixed_opencv_turn
+                and upright.get('verdict') == 'GOOD' and not why):
             from scan_disc_baseline import photo_track_baseline, printed_baseline
-            photo_aligned = any(line.startswith('Discogs photo (') for line in (upright.get('read_upright') or []))
+            photo_aligned = any(line.startswith(('Discogs photo (', 'local reference photo (')) for line in (upright.get('read_upright') or []))
             printed = printed_baseline(img, words, allow_title=photo_aligned)
             if printed is None and photo_aligned:
                 from scan_disc_baseline import faint_track_turn
@@ -3374,7 +3482,12 @@ def main():
                 result['applied'] += f'; {method} ({residual:+.2f}°)'
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
-    if maxi_geometry and opencv_kind in ('maxi front (open fold)', 'maxi insert (open fold)'):
+        light_trim = trim_light_outer_line(img, dpi) if not trimmed else 0
+        if light_trim:
+            result['light_outer_rim_trimmed_px'] = light_trim
+            message = 'trimmed a measured light outer line, with a separate arc of print'
+            result['applied'] = (result.get('applied', '') + ' ' + message).strip()
+    if os.environ.get('SLEEVE_MAXI_EDGE_AUDIT') == '1' and maxi_geometry and opencv_kind in ('maxi front (open fold)', 'maxi insert (open fold)'):
         from scan_cd_maxi_edge import audit_open_leaf
         from scan_final_check import quarter_turn_matrix
         try:
@@ -3476,6 +3589,56 @@ def main():
             result['applied'] = (result.get('applied', '') + f" vinyl tone levelled (up to {lv_['max_L']} L lighter)").strip()
         else:
             result['applied'] = (result.get('applied', '') + ' vinyl tone not levelled: ' + lv_.get('why', '')).strip()
+    maxi_formats = ('cd-maxi', 'cd-maxi-inside', 'cd-foldout')
+    maxi_paper = fmt in maxi_formats or result_fmt in maxi_formats or (opencv_kind or '').startswith('maxi ')
+    if maxi_paper and fact_part in ('front', 'insert', 'inside', 'outside') and decision.get('crop') != 'keep':
+        from scan_maxi_geometry import fit_edge_geometry
+        try:
+            img, geometry_notes = fit_edge_geometry(
+                img, a.scans, dpi, check_fold=opencv_kind == 'maxi insert (open fold)',
+                panel_part=fact_part in ('front', 'insert') and (result_fmt == 'cd-maxi' or fmt == 'cd-maxi'),
+                expected_fold={'maxi front (open fold)': 'right', 'maxi insert (open fold)': 'left'}.get(opencv_kind),
+                worn_fold_trim=maxi_geometry.get('worn_fold_trim_px', 0))
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'Maxi source geometry unavailable: {error}', file=sys.stderr)
+        else:
+            if geometry_notes:
+                result['maxi_source_geometry'] = geometry_notes
+                for note in geometry_notes:
+                    if note.get('kind') != 'panel_fold' or note['status'] not in ('conflict', 'unmeasured'):
+                        continue
+                    if note['status'] == 'unmeasured' and any(
+                            other.get('kind') == 'fold' and other['side'] == note['side'] for other in geometry_notes):
+                        continue
+                    result['why'].append(f"the raw scan does not uniquely confirm the {note['side']} panel fold")
+                    if result['verdict'] == 'GOOD':
+                        result['verdict'] = 'DOUBT'
+                        if 'keep' not in result['choices']:
+                            result['choices'].append('keep')
+    if opencv_kind == 'cardsleeve' and decision.get('crop') != 'keep':
+        from kartonnen_single import remove_white_backing
+        try:
+            img, backing = remove_white_backing(img, a.scans[0], dpi)
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'CD white backing check unavailable: {error}', file=sys.stderr)
+        else:
+            if backing:
+                result['paper_source_backing'] = backing
+                result['applied'] = (result.get('applied', '') + ' removed white backing confirmed at both source corners').strip()
+    straight_cd_paper = result_fmt in ('cd', 'cd-cardsleeve', 'cd-slimjewel', 'cd-digipak')
+    if ((maxi_paper or straight_cd_paper) and fact_part in ('front', 'back', 'insert', 'inside', 'outside')
+            and len(a.scans) == 1 and (opencv_kind or not facts.get('already_cut'))
+            and decision.get('crop') != 'keep'):
+        from scan_maxi_final import trim_confirmed_shadows
+        try:
+            img, shadow_notes = trim_confirmed_shadows(
+                img, a.scans[0], dpi, coloured_backing=opencv_kind == 'cardsleeve' and fact_part == 'front')
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'CD source shadow check unavailable: {error}', file=sys.stderr)
+        else:
+            if shadow_notes:
+                result['paper_source_shadows'] = shadow_notes
+                result['applied'] = (result.get('applied', '') + ' trimmed source-confirmed edge shadow').strip()
     if opencv_kind:
         scan_cd_opencv.write_png(path,img,dpi)
     else:
@@ -3488,14 +3651,15 @@ def main():
                 im.load(); im.save(path, dpi=(dpi, dpi))
         except Exception:
             pass
-    maxi_formats = ('cd-maxi', 'cd-maxi-inside', 'cd-foldout')
-    maxi_paper = fmt in maxi_formats or result_fmt in maxi_formats or (opencv_kind or '').startswith('maxi ')
     if maxi_paper and fact_part in ('front', 'insert', 'inside', 'outside'):
         from scan_maxi_final import audit_final_png, record_audit
+        check_foldout = fact_part == 'outside' and 'cd-foldout' in (fmt, result_fmt)
         try:
-            audit = audit_final_png(path, a.scans, dpi)
+            audit = audit_final_png(path, a.scans, dpi, check_foldout=check_foldout)
         except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
             audit = {'status': 'unmeasured', 'reason': str(error)}
+            if check_foldout:
+                audit['foldout_measured'] = False
         record_audit(result, audit, keep=decision.get('crop') == 'keep')
     result['path'] = path; result['dpi'] = dpi
     if result.get('why_note'):

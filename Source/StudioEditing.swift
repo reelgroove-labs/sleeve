@@ -89,6 +89,7 @@ extension StudioModel {
         }
         // one part on its own does not show that the release is a CD
         if mediaFormat=="auto" && settings.inputs.contains(where:{!$0.reference && $0.part.hasPrefix("cd")}) {mediaFormat="cd"}
+        processCover=settings.processCover;processDisc=settings.processDisc
         launch(action:"scan",rowsOverride:rows,extra:["rerunPart":target.part,"earlier":[target.url,target.source,target.previousVersion].compactMap{$0?.path},"releaseScans":settings.inputs.filter{!$0.reference}.map{$0.url.path},"discogs":settings.discogs,"variant":settings.variant,"useNames":settings.useNames,"useColour":settings.useColour,"seamLevel":seamLevel,"levelVinyl":levelVinyl])
         if !busy && editingSession != nil {finishEditing(success:false);lastEditingWasRetry=false}
     }

@@ -265,3 +265,151 @@ def worn_fold_width(band, ppm):
     if hi-lo < .15*ppm:
         return 0  # A straight printed rule has a consistent starting position.
     return round(hi+.07*ppm)
+
+
+def confirms_worn_fold_trim(band, origin, ppm, trim):
+    """Independently verify that the final cut matches removal of a worn fold.
+
+    The registered band runs outward. Probe at the original crop edge;
+    the same physical rub must end at the final edge after remeasurement.
+    This proof never moves the final cut.
+    """
+    half = round(3 * ppm)
+    center = origin + trim
+    if not 0 < trim <= .95 * ppm or center < half or center + half >= band.shape[1]:
+        return False
+    measured = worn_fold_width(band[:, center-half:center+half+1], ppm)
+    return measured > 0 and abs(measured - trim) <= max(1, round(.10 * ppm))
+
+
+def panel_fold(band, origin, ppm):
+    """Fit a narrow crease between two paper faces, in a rectified raw scan."""
+    height, width = band.shape[:2]
+    reach = round(3 * ppm)
+    flank = max(2, round(.24 * ppm))
+    lip = max(1, round(.09 * ppm))
+    if height < 30 * ppm or origin < reach + 4*flank or width - origin <= reach + 4*flank:
+        return None
+
+    blocks = np.array_split(band, 39, axis=0)[1:-1]
+    profiles = np.stack([np.median(block, axis=0) for block in blocks]).astype(np.float32)
+    light = cv2.cvtColor(np.rint(profiles).astype(np.uint8), cv2.COLOR_RGB2LAB)[:, :, 0]
+    light = cv2.GaussianBlur(light.astype(np.float32), (0, 1), sigmaX=max(.60, .04 * ppm))
+    positions = np.arange(origin - reach, origin + reach + 1)
+    outside = np.minimum(light[:, positions - flank], light[:, positions - 2*flank])
+    inside = np.minimum(light[:, positions + flank], light[:, positions + 2*flank])
+    lip_depth = np.minimum(outside, inside) - light[:, positions]
+    trough = (light[:, positions] <= light[:, positions-lip]) & (light[:, positions] <= light[:, positions+lip])
+    # Paper bent into a crease can darken on one lip and brighten on
+    # the other. The positive lip also rejects plain printed dark rules.
+    shoulder = np.maximum(
+        light[:, positions - flank] - light[:, positions - 3*flank],
+        light[:, positions + flank] - light[:, positions + 3*flank])
+    candidates = trough & ((lip_depth >= 7) | ((lip_depth >= 3) & (shoulder >= 8)))
+    kernel = np.ones((1, 2*lip+1), np.uint8)
+    votes = cv2.dilate(candidates.astype(np.uint8), kernel)
+    y = (np.arange(1, 38) + .5) * (height / 39.)
+    station = np.arange(len(y))
+    slopes = np.linspace(-2.2*ppm, 2.2*ppm, 65)
+    indices = np.rint(np.arange(len(positions))[None, :, None] +
+                      slopes[:, None, None] * (y / height - .5)).astype(int)
+    valid = (indices >= 0) & (indices < len(positions))
+    counts = (votes[station, indices.clip(0, len(positions)-1)] & valid).sum(axis=2)
+    s, p = np.unravel_index(counts.argmax(), counts.shape)
+    if counts[s, p] < .60 * len(y):
+        return None
+    # Similar parallel ridges leave the physical crease ambiguous.
+    if np.any(counts[:, abs(positions - positions[p]) > .50*ppm] >= .92 * counts[s,p]):
+        return None
+
+    neighbors = abs(np.arange(len(positions))[None, :] - indices[s, p, :, None]) <= lip
+    best = np.where(neighbors & candidates, lip_depth, -np.inf).argmax(axis=1)
+    measured = (neighbors & candidates).any(axis=1)
+    line = np.polyfit(y[measured], positions[best[measured]], 1)
+    measured &= abs(positions[best] - np.polyval(line, y)) <= max(1.2, .11*ppm)
+    if min(third.mean() for third in np.array_split(measured, 3)) < .41:
+        return None
+    if np.mean(shoulder[station[measured], best[measured]] >= 3) < .32:
+        return None
+    line = np.polyfit(y[measured], positions[best[measured]], 1)
+
+    # A uniform scanner backing plus a cast shadow can also make a trough.
+    # Require changing paper colour on each face along the candidate.
+    x = np.rint(np.polyval(line, y[measured])).astype(int)
+    for direction in (-1, 1):
+        samples = profiles[station[measured, None], x[:, None] + direction*np.arange(2*flank, 4*flank)]
+        colour = np.median(samples, axis=1)
+        if np.max(np.ptp(np.percentile(colour, (15, 85), axis=0), axis=0)) < 22:
+            return None
+    return np.polyval(line, (0, height-1)) - origin
+
+
+def confirm_inset_panel_fold(band, origin, ppm):
+    """Confirm an existing inset using agreement between colour and print texture."""
+    height, width = band.shape[:2]
+    reach = round(2.6 * ppm)
+    flank = round(.37 * ppm)
+    strip = max(2, round(.18 * ppm))
+    if height < 30*ppm or min(origin, width-1-origin) < reach+flank+strip:
+        return None
+
+    colour = cv2.GaussianBlur(band.astype(np.float32), (0, 0), .068*ppm)
+    colour_edge = np.linalg.norm(cv2.Sobel(colour, -1, 1, 0) / 8, axis=2)
+    light = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    along = np.abs(cv2.Sobel(light, -1, 0, 1) / 8)
+    texture = cv2.GaussianBlur(along, (0, 0), .097*ppm)
+    texture_edge = np.abs(cv2.Sobel(texture, -1, 1, 0) / 8)
+    positions = np.arange(origin-reach, origin+reach+1)
+    blocks = np.array_split(np.arange(height), 37)
+    y = np.array([block.mean() for block in blocks])
+    stations = np.arange(len(y))
+    observations = []
+    for field in (colour_edge, texture_edge):
+        profiles = np.stack([np.mean(field[block, positions[0]:positions[-1]+1], axis=0)
+                             for block in blocks])
+        maxima = profiles.argmax(axis=1)
+        observations.append((positions[maxima], profiles[stations, maxima]))
+    (colour_x, colour_strength), (texture_x, texture_strength) = observations
+    tolerance = .20*ppm
+    paired = .5*(colour_x+texture_x)
+    supported = ((abs(colour_x-texture_x) <= tolerance) &
+                 (colour_strength >= 2.) & (texture_strength >= .22))
+    if supported.mean() < .72:
+        return None
+    line = np.polyfit(y[supported], paired[supported], 1)
+    fitted = np.polyval(line, y)
+    supported &= (abs(fitted-colour_x) <= tolerance) & (abs(fitted-texture_x) <= tolerance)
+    if min(third.mean() for third in np.array_split(supported, 3)) < .72:
+        return None
+    sites = np.flatnonzero(supported)
+    if sites[0] > 2 or sites[-1] < len(y)-3:
+        return None
+
+    # A printed dark rule can create two peaks but sits on a single print
+    # field. Check for relief at the line and distinct continuing texture
+    # on both faces, well beyond the width of the ridge.
+    smooth = cv2.GaussianBlur(light, (0, 0), .045*ppm, .075*ppm)
+    texture_changes, relief, faces = [], [], ([], [])
+    for i in sites:
+        block = blocks[i]
+        x = round(fitted[i])
+        left = slice(x-flank-strip, x-flank)
+        right = slice(x+flank, x+flank+strip)
+        left_texture, right_texture = (np.median(texture[block, span]) for span in (left, right))
+        texture_changes.append(abs(left_texture-right_texture) / max(1., left_texture+right_texture))
+        low = min(np.median(light[block, span]) for span in (left, right))
+        trough = np.quantile(smooth[block, x-strip:x+strip+1].min(axis=1), .4)
+        relief.append(low-trough)
+        for colours, span in zip(faces, (left, right)):
+            colours.append(np.median(band[block, span], axis=(0, 1)))
+    if np.median(texture_changes) < .24 or np.median(relief) < 3.:
+        return None
+    if any(np.max(np.ptp(np.percentile(face, (10, 90), axis=0), axis=0)) < 18 for face in faces):
+        return None
+    line = np.polyfit(y[supported], paired[supported], 1)
+    ends = np.polyval(line, (0, height-1)) - origin
+    # This second method may keep a plausible existing inset. Only the
+    # primary crease measurement is allowed to change the exported pixels.
+    if np.any((ends < -.70*ppm) | (ends > -.30*ppm)):
+        return None
+    return ends

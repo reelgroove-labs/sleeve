@@ -52,6 +52,40 @@ assert C.cover_fits(s)
 # not on the glass (no measured card) or a photo much smaller than the card: no front
 assert not C.cover_fits(C.Scan('f', 159.1, 121.0, cover=506, cover_mm=(134.9, 118.7)))
 assert not C.cover_fits(C.Scan('f', 159.1, 121.0, cover=506, cover_mm=(99.0, 99.0), on_glass=True))
+# The crop of a compact insert is back-card sized until its two cutouts
+# and physical paper outline are measured. A rectangular tray card stays a back.
+from scan_cd_sheet import compact_maxi_outline
+from scan_cd_opencv import crop_compact_coloured_maxi
+
+def compact_leaf(long_mm, *, notched=True):
+    points = [(1.8, 0), (118.2, 0), (118.2, 18), (120, 21),
+              (120, long_mm), (0, long_mm), (0, 21), (1.8, 18)]
+    if not notched:
+        points = [(0, 0), (120, 0), (120, long_mm), (0, long_mm)]
+    image = np.full((px(long_mm + 6), px(126), 3), (216, 189, 192), np.uint8)
+    contour = np.rint((np.array(points) + 3) * ppm).astype(np.int32)
+    cv2.fillPoly(image, [contour], (245, 245, 245))
+    return image
+
+front_image = compact_leaf(157)
+insert_image = compact_leaf(136)
+tray_image = compact_leaf(141, notched=False)
+assert compact_maxi_outline(front_image, ppm)[0] == 'front'
+assert compact_maxi_outline(insert_image, ppm)[0] == 'insert'
+assert compact_maxi_outline(tray_image, ppm) is None
+assert crop_compact_coloured_maxi(insert_image, 'front', 137) is None
+cut = crop_compact_coloured_maxi(insert_image, 'insert', 137)
+assert cut is not None and cut[0, -20, 3] < 128 and cut[-1, -20, 3] < 128
+assert np.all(cut[cut.shape[0]//3:2*cut.shape[0]//3, :, 3] == 255)
+with TemporaryDirectory() as work, patch.object(C, 'ocr_text', return_value='track from the release'), patch.object(C, 'cd_barcodes', return_value=set()):
+    release = {'packaging': 'maxi', 'cover': None, 'tracks': ['track from the release']}
+    for picture, expected in ((insert_image, 'insert'), (tray_image, 'back')):
+        path = str(Path(work) / f'{expected}.tif')
+        Image.fromarray(cv2.cvtColor(picture, cv2.COLOR_BGR2RGB)).save(path, dpi=(137, 137))
+        scan = C.measure(path, work, release)
+        disc = C.Scan('disc', 120, 120, disc=120)
+        slots = {file: part for part, files, _ in C.classify([s, scan, disc], release) for file in files}
+        assert slots[path] == expected, slots
 print('CD card on coloured paper: the card is measured, not the paper; a maxi front with flap is a front.')
 
 # The proposed cut crosses printed ink. Keep it when no earlier edge is
@@ -69,7 +103,92 @@ angle, offset = printed_flap_edge(flap, 12, (0, 110))
 assert abs(offset - 44) < 3 and abs(angle) < .01
 
 # Short recesses can be measured on an insert if both corners support them.
-from scan_cd_sheet import notch_depths
+from scan_cd_sheet import join_flap_shelf, join_flat_flap_plateau, notch_depths, refit_flap_shoulder
+
+# The scanner shadow continues through the print change. Keep an actual
+# paper ledge, a diagonal shoulder, and an edge without source evidence.
+flap = np.r_[np.full(90, 60), np.full(120, 63), np.maximum(0, 62 - np.arange(90))]
+flap_band = np.full((120, len(flap), 3), 250, np.uint8)
+flap_band[68:75] = np.array([237, 224, 204, 182, 198, 226, 242])[:, None, None]
+flap_band[78:, :90] = 245
+flap_band[78:, 90:] = (142, 169, 208)
+joined = join_flap_shelf(flap, flap_band, 600 / 25.4)
+assert abs(np.diff(joined)[65:118]).max() == 1
+assert np.array_equal(joined[:60], flap[:60]) and np.array_equal(joined[120:], flap[120:])
+real_ledge = flap_band.copy()
+real_ledge[:, 90:] = np.roll(real_ledge[:, 90:], 3, axis=0)
+assert np.array_equal(join_flap_shelf(flap, real_ledge, 600 / 25.4), flap)
+assert np.array_equal(join_flap_shelf(flap, np.full_like(flap_band, 245), 600 / 25.4), flap)
+
+# The physical flap edge is continuous across two detector jumps. Only the
+# bounded shelf may change, and a real edge of the same size must be kept.
+ppm = 600 / 25.4
+profile = np.r_[np.full(85, 41), np.full(62, 46), np.full(90, 43)]
+flat_band = np.full((112, len(profile), 3), (205, 179, 192), np.uint8)
+flat_band[59:] = (22, 21, 20)
+corrected = join_flat_flap_plateau(profile, flat_band, ppm)
+assert corrected.max() == 43 and np.max(np.abs(np.diff(corrected))) == 1
+assert np.array_equal(corrected[:65], profile[:65])
+assert np.array_equal(corrected[168:], profile[168:])
+real_plateau = flat_band.copy()
+real_plateau[59:64, 85:147] = flat_band[0, 0]
+assert np.array_equal(join_flat_flap_plateau(profile, real_plateau, ppm), profile)
+assert np.array_equal(join_flat_flap_plateau(profile, np.full_like(flat_band, 244), ppm), profile)
+
+# A continuous coloured-backed flap can be aligned across changes in print.
+from scan_cd_sheet import refit_coloured_flap_run
+
+ppm = 600 / 25.4
+x=np.arange(1280)
+paper=62-.006*x
+paper=np.minimum(paper,57-.90*(x-850))
+paper=np.maximum(paper,12)
+depth=np.rint(np.maximum(0,paper+ .5*ppm-round(ppm))).astype(int)
+bad=depth.copy()
+bad[202:415] += 5
+bad[573:670] -= 3
+band=np.empty((113,len(x),3),np.uint8)
+band[:]=[211,176,194]
+sheet=np.column_stack([np.choose(x//300%2,[240,22]),
+                       np.choose(x//300%2,[246,21]),
+                       np.choose(x//300%2,[248,19])]).astype(np.uint8)
+inside=np.arange(len(band))[:,None]>=paper[None,:]
+band[inside]=np.broadcast_to(sheet,band.shape)[inside]
+new=refit_coloured_flap_run(bad,band,ppm)
+# Real removed edge in the middle: insufficient agreement in any local
+# window, even if the remaining flap is strongly linear.
+real_paper=paper.copy()
+real_paper[548:610] += 5
+old_given=bad.copy()
+old_given[548:610]=np.rint(real_paper[548:610]+.5*ppm-round(ppm))
+real=band.copy()
+real[:]=[211,176,194]
+still_inside=np.arange(len(real))[:,None]>=real_paper[None,:]
+real[still_inside]=np.broadcast_to(sheet,real.shape)[still_inside]
+assert not np.array_equal(new,bad)
+assert np.max(abs(new[120:760]-depth[120:760]))<=1
+assert np.max(np.abs(np.diff(new[120:760]))) < .02
+assert np.array_equal(new[898:],bad[898:])
+assert np.array_equal(refit_coloured_flap_run(old_given,real,ppm),old_given)
+assert np.array_equal(refit_coloured_flap_run(bad,np.full_like(band,245),ppm),bad)
+
+# Recover a diagonal only when scanner pixels support its full extent.
+columns = np.arange(360)
+paper = np.rint(np.clip(72 - .75 * (columns - 140), 12, 72)).astype(int)
+shoulder_band = np.full((118, len(columns), 3), 250, np.uint8)
+for col, row in enumerate(paper):
+    shoulder_band[row:, col] = (165, 181, 212)
+expected = paper - 12
+stepped = expected.copy()
+stepped[176:194] = 36
+refit = refit_flap_shoulder(stepped, shoulder_band, 600 / 25.4)
+assert np.max(np.abs(refit - expected)) <= 1
+blank = np.full_like(shoulder_band, 250)
+real_shelf = shoulder_band.copy()
+real_shelf[:, 176:194] = 250
+real_shelf[48:, 176:194] = (165, 181, 212)
+for unsupported in (blank, real_shelf):
+    assert np.array_equal(refit_flap_shoulder(stepped, unsupported, 600 / 25.4), stepped)
 
 depth = np.r_[np.full(60, 16.), np.linspace(16., 1., 12), np.zeros(928)]
 measured = notch_depths(depth, 12, min_length=5)
@@ -166,7 +285,7 @@ for front in (True, False):
     keep, same = recover_open_leaf(sample, source_to_crop, size, ppm, front)
     assert np.array_equal(keep, source_to_crop) and same == size
 
-from scan_cd_maxi_edge import paper_ridge, worn_fold_width
+from scan_cd_maxi_edge import confirms_worn_fold_trim, paper_ridge, worn_fold_width
 # Two equally supported raised lines leave the paper boundary ambiguous.
 two_ridges = np.full((1100, 161, 3), 245, np.uint8)
 two_ridges[:, 34:39] = 254
@@ -186,6 +305,10 @@ for irregular in (False, True):
     removed = worn_fold_width(sample, ppm)
     if irregular:
         assert 6 <= removed <= 14, removed
+        padded = cv2.copyMakeBorder(sample, 0, 0, 35, 35, cv2.BORDER_REPLICATE)
+        assert confirms_worn_fold_trim(padded, center+35-removed, ppm, removed)
+        assert not confirms_worn_fold_trim(padded, center+35-removed+12, ppm, removed)
+        assert not confirms_worn_fold_trim(padded, center+35-removed, ppm, 0)
         sample[:, center+12:] = 23
         assert worn_fold_width(sample, ppm) == 0
     else:
@@ -331,3 +454,26 @@ with TemporaryDirectory() as work:
         near_join = slice(seam - 12, seam + 12)
         depth = (alpha > 0).argmax(0)
         assert np.max(abs(depth[near_join] - top[near_join] - .5 * ppm)) <= 1
+
+# A rounded die-cut on coloured backing passes through a sloping transition.
+# The measured contour should remove a spurious ledge and retain the rounded shape.
+from scan_cd_sheet import measure_flap_transition
+
+ppm = 600 / 25.4
+x = np.arange(1200)
+progress = np.clip((x - 831) / 72, 0, 1)
+paper = 61 - 49 * progress**2 * (3 - 2 * progress)
+coverage = np.clip(np.arange(120)[:, None] - paper + .5, 0, 1)
+band = np.rint(np.array([211, 176, 194]) + coverage[..., None] *
+               np.array([-180, -145, -163])).astype(np.uint8)
+depth = np.rint(np.maximum(0, paper + .5 * ppm - round(ppm))).astype(int)
+stepped = depth.copy()
+stepped[861:880] += 3
+stepped[865:873] = stepped[865]
+repaired = measure_flap_transition(stepped, band, ppm)
+assert np.max(np.abs(repaired[855:881] - depth[855:881])) < 1
+assert np.any(repaired != np.rint(repaired))
+assert np.array_equal(repaired[:805], depth[:805])
+assert np.array_equal(repaired[940:], depth[940:])
+assert np.array_equal(measure_flap_transition(depth, band, ppm), depth)
+assert np.array_equal(measure_flap_transition(stepped, np.full_like(band, 245), ppm), stepped)
