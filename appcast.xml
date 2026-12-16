@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.95</title>
+      <description>&lt;ul&gt;&lt;li&gt;Clear unused slots once automatic arrangement has assigned every scan to a part.&lt;/li&gt;&lt;li&gt;Show a separate elapsed time for each part while processing, including parts that run in parallel.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.95</link>
+      <pubDate>Wed, 16 Dec 2026 12:01:30 +0000</pubDate>
+      <sparkle:version>104</sparkle:version>
+      <sparkle:shortVersionString>0.5.95</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.95/Sleeve-0.5.95-update.zip" type="application/octet-stream" length="5486131" sparkle:edSignature="gCFVUEE8x1bDHjjRzN0eTlT/q1x2ZPy5sttezdjDk8pnjPRuJOyDV0bvdcxFx5Pto7p8mO9dIkr2b6aSAnPUBQ==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.94</title>
       <description>&lt;ul&gt;&lt;li&gt;Identify complete maxi inserts from the measured paper outline and both notches, even when the scan has already been cropped to a narrow border.&lt;/li&gt;&lt;li&gt;Remove confirmed coloured backing from the front and insert while preserving the original notches and printing.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.94</link>
