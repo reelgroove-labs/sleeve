@@ -2983,6 +2983,8 @@ def main():
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
             args += ['--disc', '--dpi', str(dpi)] + (['--lanczos'] if fmt == 'vinyl' else [])   # sharper rotation (vinyl)
+        if opencv_kind == 'cardsleeve' and fact_part == 'back':
+            args += ['--card-back']
         if render_crop != crop:
             args += ['--pixels', render_crop]
         engine = 'Tesseract' if _R.TESSERACT_CD else 'macOS text recognition'
@@ -3251,6 +3253,24 @@ def main():
                                  'read_upright': read + [evidence]}
             why[:] = [note for note in why if 'no track rows could be levelled' not in note]
             result['applied'] = (result.get('applied', '') + f' upright from {evidence}').strip()
+    current_upright = result['upright']
+    weak_text_turn = (current_upright.get('verdict') != 'GOOD'
+                      or 'level: none' in (current_upright.get('read_upright') or []))
+    photo_turn = any(line.startswith('Discogs photo (') and line.endswith('this release)')
+                     for line in current_upright.get('read_upright') or [])
+    if (opencv_kind == 'disc' and not fixed_opencv_turn and fmt.startswith('cd')
+            and (weak_text_turn or photo_turn)):
+        native = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
+        recovered = _R.oblique_disc_text_turn(native) if native is not None else None
+        if recovered is not None:
+            angle, read = recovered
+            previous = ((current_upright.get('rotate_clockwise') or 0)
+                        + (current_upright.get('text_tilt_deg') or 0))
+            if weak_text_turn or abs((angle - previous + 180) % 360 - 180) <= 3:
+                result['upright'] = {'verdict': 'GOOD', 'rotate_clockwise': angle,
+                                     'read_upright': read}
+                why[:] = [note for note in why if not note.startswith('which way is up:')]
+                result['applied'] = 'OpenCV cut: disc upright from verified parallel printed text'
     if opencv_kind and not fixed_opencv_turn:
         # Keep the crop's native pixels. The orientation pipeline's intermediate
         # renders are used to read text and measure tilt only.
@@ -3480,6 +3500,20 @@ def main():
                 if printed is not None:
                     method = 'levelled the confirmed printed text'
                 result['applied'] += f'; {method} ({residual:+.2f}°)'
+        if (fmt == 'cd-cardsleeve' and not fixed_opencv_turn and upright.get('verdict') == 'GOOD'
+                and any(line.startswith(('Discogs photo (', 'local reference photo ('))
+                        for line in upright.get('read_upright') or [])):
+            residual = _R.disc_print_level(img)
+            if residual is not None and 4.1 <= abs(residual) <= 9.5:
+                total = (upright.get('rotate_clockwise') or 0) + (upright.get('text_tilt_deg') or 0) + residual
+                original = cv2.imread(crop, cv2.IMREAD_UNCHANGED) if img is base and trimmed else base
+                candidate = scan_cd_opencv.rotate_disc(original, total % 360)
+                check = _R.disc_print_level(candidate)
+                if check is not None and abs(check) <= .35:
+                    img = candidate
+                    upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
+                    trimmed = trim_dark_outer_line(img, dpi)
+                    result['applied'] += f'; confirmed level using parallel lines of print ({residual:+.2f}°)'
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
         light_trim = trim_light_outer_line(img, dpi) if not trimmed else 0
@@ -3487,6 +3521,29 @@ def main():
             result['light_outer_rim_trimmed_px'] = light_trim
             message = 'trimmed a measured light outer line, with a separate arc of print'
             result['applied'] = (result.get('applied', '') + ' ' + message).strip()
+    if (disc and fmt == 'cd-cardsleeve' and a.discogs and not fixed_opencv_turn
+            and decision.get('rotate') is None
+            and any(line.startswith('level: largest text:') or line == 'level: none'
+                    for line in result['upright'].get('read_upright') or [])):
+        try:
+            labels = (release_data(a.discogs) or {}).get('labels', [])
+            label_number = _R.label_number_half_turn(img, [label.get('catno') or '' for label in labels])
+        except (OSError, ValueError, cv2.error) as error:
+            print(f'CD catalogue number direction check unavailable: {error}', file=sys.stderr)
+        else:
+            if label_number:
+                img = cv2.rotate(img, cv2.ROTATE_180)
+                orientation = result['upright']
+                orientation['rotate_clockwise'] = ((orientation.get('rotate_clockwise') or 0) + 180) % 360
+                orientation['read_upright'] = [f'printed catalogue number {label_number}']
+                orientation['verdict'] = 'GOOD'
+                why[:] = [note for note in why if not note.startswith('which way is up:')]
+                result['applied'] = (result.get('applied', '') + '; confirmed direction from the printed catalogue number').strip()
+                residual = _R.label_frame_level(img, rect_tilt(img[:, :, :3], dpi/25.4)) if dpi else 0.
+                if residual:
+                    img = scan_cd_opencv.rotate_disc(img, residual)
+                    orientation['text_tilt_deg'] = round((orientation.get('text_tilt_deg') or 0) + residual, 2)
+                    result['applied'] += f'; levelled on parallel lines of print ({residual:+.2f}°)'
     if os.environ.get('SLEEVE_MAXI_EDGE_AUDIT') == '1' and maxi_geometry and opencv_kind in ('maxi front (open fold)', 'maxi insert (open fold)'):
         from scan_cd_maxi_edge import audit_open_leaf
         from scan_final_check import quarter_turn_matrix
@@ -3625,6 +3682,16 @@ def main():
             if backing:
                 result['paper_source_backing'] = backing
                 result['applied'] = (result.get('applied', '') + ' removed white backing confirmed at both source corners').strip()
+    if opencv_kind == 'cardsleeve' and decision.get('crop') != 'keep':
+        from kartonnen_single import remove_coloured_backing
+        try:
+            img, backing = remove_coloured_backing(img, a.scans[0], dpi)
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'CD coloured backing check unavailable: {error}', file=sys.stderr)
+        else:
+            if backing:
+                result['paper_source_coloured_backing'] = backing
+                result['applied'] = (result.get('applied', '') + ' removed coloured backing confirmed in the raw scan').strip()
     straight_cd_paper = result_fmt in ('cd', 'cd-cardsleeve', 'cd-slimjewel', 'cd-digipak')
     if ((maxi_paper or straight_cd_paper) and fact_part in ('front', 'back', 'insert', 'inside', 'outside')
             and len(a.scans) == 1 and (opencv_kind or not facts.get('already_cut'))
@@ -3639,6 +3706,26 @@ def main():
             if shadow_notes:
                 result['paper_source_shadows'] = shadow_notes
                 result['applied'] = (result.get('applied', '') + ' trimmed source-confirmed edge shadow').strip()
+    if opencv_kind == 'cardsleeve' and decision.get('crop') != 'keep':
+        from kartonnen_single import remove_shaded_scan_backing
+        try:
+            img, backing = remove_shaded_scan_backing(img, a.scans[0], dpi)
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'CD shaded backing check unavailable: {error}', file=sys.stderr)
+        else:
+            if backing:
+                result['paper_source_shaded_backing'] = backing
+                result['applied'] = (result.get('applied', '') + ' removed shaded backing confirmed at the printed edge').strip()
+    if opencv_kind == 'cardsleeve' and fact_part == 'back' and decision.get('crop') != 'keep':
+        from kartonnen_single import remove_card_back_edge
+        try:
+            img, edge = remove_card_back_edge(img, a.scans[0], dpi)
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'CD cardboard edge check unavailable: {error}', file=sys.stderr)
+        else:
+            if edge:
+                result['paper_source_card_edge'] = edge
+                result['applied'] += ' trimmed the exposed stock or folded edge measured in the raw scan'
     if opencv_kind:
         scan_cd_opencv.write_png(path,img,dpi)
     else:

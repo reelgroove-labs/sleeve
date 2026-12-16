@@ -1,3 +1,9 @@
+# 0.5.96 — Cardboard sleeves and CD edges
+
+- Identify square cardboard sleeves against coloured backing and check for scanner shadows, exposed paper stock and folded edges against the original scan.
+- Keep small lettering near CD rims, refine the spindle opening, and remove measured reflections where they can be separated from the print.
+- Confirm disc alignment across several printed lines at two reading resolutions when needed, and use the body text to orient cardboard backs when the barcode leaves the direction uncertain.
+
 # 0.5.95 — Arrangement and processing times
 
 - Clear unused slots once automatic arrangement has assigned every scan to a part.

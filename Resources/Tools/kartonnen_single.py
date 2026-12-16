@@ -28,6 +28,36 @@ def square_corners(outline):
     return corners
 
 
+def card_on_coloured_backing(preview, ppm):
+    """Measure a square card separated from a continuous coloured backing."""
+    lab = cv.cvtColor(preview, cv.COLOR_BGR2LAB).astype(np.float32)
+    size = max(3, round(ppm))
+    corners = [lab[:size, :size], lab[:size, -size:], lab[-size:, :size], lab[-size:, -size:]]
+    samples = np.stack([np.median(tile, axis=(0, 1)) for tile in corners])
+    backing = np.median(samples, axis=0)
+    if np.linalg.norm(backing[1:]-128) < 8 or np.linalg.norm(samples-backing, axis=1).max() > 9:
+        return None
+    difference = np.linalg.norm((lab-backing)*(.30, 1, 1), axis=2)
+    mask = np.uint8(difference > 13)
+    # Close breaks in the boundary caused by artwork of a similar colour.
+    gap = max(3, round(.7*ppm) | 1)
+    mask = cv.morphologyEx(mask, cv.MORPH_CLOSE, np.ones((gap, gap), np.uint8))
+    contours, _ = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    outline = max(contours, key=cv.contourArea)
+    try:
+        points = square_corners(outline)
+    except ValueError:
+        return None
+    sides = np.linalg.norm(np.roll(points, -1, axis=0)-points, axis=1)/ppm
+    if np.any((sides < 121) | (sides > 132)) or np.ptp(sides) > 4:
+        return None
+    if np.any(points < 2) or np.any(points >= np.array(preview.shape[1::-1])-2):
+        return None
+    return points
+
+
 def trim_card_stock(image, dpi):
     """Remove a narrow exposed light paper core along a straight cut edge."""
     maximum = np.iinfo(image.dtype).max
@@ -449,7 +479,10 @@ def crop_card(scan, dpi, margin, *, notes=None):
         if original is not None and not has_broad_card_shadow(original[0], ppm):
             return original
         try:
-            coarse = glass_card_corners(scan, ppm)
+            try:
+                coarse = glass_card_corners(scan, ppm)
+            except ValueError:
+                return crop_card_from_outline(scan, dpi, margin, coloured_backing=True)
             lettering_sides = []
 
             def measure_side(band, scale):
@@ -504,14 +537,18 @@ def crop_card(scan, dpi, margin, *, notes=None):
     return cut, check, (top, right, bottom, left), tuple(kept_lettering)
 
 
-def crop_card_from_outline(scan, dpi, margin):
+def crop_card_from_outline(scan, dpi, margin, *, coloured_backing=False):
     height, width = scan.shape[:2]
     maximum = np.iinfo(scan.dtype).max
     scale = min(1, 1600/max(height,width))
     preview = cv.resize(scan, (round(width*scale),round(height*scale)), interpolation=cv.INTER_AREA)
     preview = np.rint(preview.astype(np.float32)*(255/maximum)).astype(np.uint8)
-    outline = detect_outline(preview)
-    corners = square_corners(outline)
+    if coloured_backing:
+        corners = card_on_coloured_backing(preview, dpi*scale/25.4)
+        if corners is None:
+            raise ValueError("Geen betrouwbare hoesrand op gekleurde scanachtergrond gevonden")
+    else:
+        corners = square_corners(detect_outline(preview))
     points = corners * np.float32((width/preview.shape[1], height/preview.shape[0]))
     side = round(np.linalg.norm(np.roll(points,-1,axis=0)-points,axis=1).mean())
     pixels = round(margin*dpi/25.4)
@@ -636,6 +673,274 @@ def remove_white_backing(image, path, dpi):
     cut = cv.warpPerspective(np.rot90(image, turn), transform, (width, new_height), flags=cv.INTER_CUBIC)
     return np.rot90(cut, -turn), {'side': ('top', 'right', 'bottom', 'left')[turn],
                                   'inset_mm': [round(float(x/ppm), 2) for x in (first,last)]}
+
+
+def remove_coloured_backing(image, path, dpi):
+    """Rectify one missed edge confirmed by a uniform scan background in the source."""
+    from PIL import Image
+    from scan_final_check import quarter_turn_matrix
+    from scan_maxi_final import registered_plane, source_patch
+    from scan_review_tiles import features
+
+    ppm = dpi / 25.4
+    if image.ndim != 3 or image.shape[2] != 3 or not 8 <= ppm <= 75:
+        return image, None
+    scale = 255 / np.iinfo(image.dtype).max
+    preview = cv.cvtColor(cv.convertScaleAbs(image, alpha=scale), cv.COLOR_BGR2RGB)
+    with Image.open(path) as raw:
+        small = np.asarray(raw.convert('RGB').resize((160, 160)))
+        corners = np.array([np.median(tile, axis=(0, 1)) for tile in
+                            (small[:6, :6], small[:6, -6:], small[-6:, :6], small[-6:, -6:])])
+        colour = np.median(corners, axis=0)
+        if np.ptp(colour) < 14 or np.sum(np.linalg.norm(corners-colour, axis=1) < 15) < 3:
+            return image, None
+        candidates = []
+        for turn in range(4):
+            edge = np.rot90(preview, turn)[:round(.58*ppm)]
+            if np.mean(np.linalg.norm(edge - colour, axis=2) < 27) >= .92:
+                candidates.append(turn)
+        if len(candidates) != 1:
+            return image, None
+        turn = candidates[0]
+        height, width = np.rot90(preview, turn).shape[:2]
+        detector = cv.SIFT_create(nfeatures=4500)
+        plane = registered_plane(features(Image.fromarray(preview), detector), features(raw, detector))
+        if plane is None:
+            return image, None
+        frame = quarter_turn_matrix((height, width), 90*turn)
+        side = round(.04*width)
+        span = width-2*side
+        offset = np.float64([[1, 0, side], [0, 1, 0], [0, 0, 1]])
+        band = source_patch(raw, plane @ frame @ offset, span, round(9*ppm))
+    if band is None:
+        return image, None
+    profiles = np.stack([np.median(tile, axis=1) for tile in np.array_split(band, 25, axis=1)], axis=1)
+    backing = np.median(profiles[:round(.35*ppm)], axis=0)
+    distance = np.linalg.norm(profiles - backing, axis=2)
+    sustain = round(.35*ppm)
+    crossed = np.lib.stride_tricks.sliding_window_view(distance > 22, sustain, axis=0).all(axis=2)
+    depth = crossed.argmax(axis=0)
+    valid = (crossed.any(axis=0) & (depth >= .58*ppm) & (depth <= 7.5*ppm)
+             & (np.linalg.norm(backing-colour, axis=1) < 27))
+    positions = side + (np.arange(25) + .5)*span/25
+    if valid.sum() < 22 or np.ptp(positions[valid]) < .79*width:
+        return image, None
+    line = np.polyfit(positions[valid], depth[valid], 1)
+    inliers = valid & (np.abs(depth-np.polyval(line, positions)) < .33*ppm)
+    if inliers.sum() < 22 or np.ptp(positions[inliers]) < .79*width:
+        # Shadows may delay the transition in some tiles. Use the dominant
+        # edge only if the backing was confirmed across the whole side.
+        if not valid.all():
+            return image, None
+        points = np.column_stack((positions, depth)).astype(np.float32)
+        dx, dy, x, y = cv.fitLine(points, cv.DIST_HUBER, 0, .01, .01).ravel()
+        inliers = np.abs(depth-(y+(positions-x)*dy/dx)) < .33*ppm
+        if inliers.sum() < 20 or np.ptp(positions[inliers]) < .79*width:
+            return image, None
+    fit = np.polyfit(positions[inliers], depth[inliers], 1)
+    # A cast shadow changes brightness well before the physical edge.
+    # Measure where the backing's colour disappears as a separate signal.
+    chroma = profiles - profiles.mean(axis=2, keepdims=True)
+    reference = backing - backing.mean(axis=1, keepdims=True)
+    changed = np.linalg.norm(chroma-reference, axis=2) > 12
+    stable = np.lib.stride_tricks.sliding_window_view(changed, sustain, axis=0).all(axis=2)
+    face = stable.argmax(axis=0)
+    extra = face-np.polyval(fit, positions)
+    confirmed = stable.any(axis=0) & (extra >= .65*ppm) & (extra <= 3.6*ppm)
+    if confirmed.sum() >= 22 and np.ptp(positions[confirmed]) >= .79*width:
+        face_fit = np.polyfit(positions[confirmed], face[confirmed], 1)
+        aligned = confirmed & (np.abs(face-np.polyval(face_fit, positions)) < .28*ppm)
+        if aligned.sum() >= 22 and np.ptp(positions[aligned]) >= .79*width:
+            fit = np.polyfit(positions[aligned], face[aligned], 1)
+    first, last = np.polyval(fit, (0, width-1)) + .5*ppm
+    new_height = round(height - (first+last)/2)
+    if min(first, last) <= 0 or new_height < 113*ppm or abs(first-last) > 2.5*ppm:
+        return image, None
+    old = np.float32([[0, first], [width-1, last], [width-1, height-1], [0, height-1]])
+    new = np.float32([[0, 0], [width-1, 0], [width-1, new_height-1], [0, new_height-1]])
+    cut = cv.warpPerspective(np.rot90(image, turn), cv.getPerspectiveTransform(old, new),
+                             (width, new_height), flags=cv.INTER_CUBIC)
+    return np.rot90(cut, -turn), {'side': ('top', 'right', 'bottom', 'left')[turn],
+                                  'inset_mm': [round(float(x/ppm), 2) for x in (first,last)]}
+
+
+def card_back_edge_inset(rgb, ppm):
+    """Measure exposed light stock or a shaded fold beside the printed face."""
+    depth = round(2.4*ppm)
+    blocks = np.array_split(rgb[:depth], 25, axis=1)
+    profiles = np.stack([np.median(block, axis=1) for block in blocks], axis=1)
+    gray = cv.cvtColor(profiles.astype(np.float32), cv.COLOR_RGB2GRAY)
+    first = gray[:max(2, round(.10*ppm))].mean(axis=0)
+    if np.mean(first > 221) >= .76:
+        # Bright stock ahead of a sharp, broadly supported step into ink.
+        contrast = first - gray
+        limit = round(.44*ppm)
+        crosses = contrast[:limit+1] >= 22
+        found = crosses.any(axis=0) & (first > 221)
+        if found.sum() >= 13:
+            edge = np.argmax(crosses, axis=0)[found]
+            if np.diff(np.quantile(edge, (.1,.9)))[0] <= .25*ppm and np.median(edge) >= .08*ppm:
+                return round(np.quantile(edge, .90)+.07*ppm)
+    # A folded lip is followed by a consistently pale face. Require a
+    # significant lift across most of the edge and a stable inner field.
+    face = np.median(gray[round(1.45*ppm):], axis=0)
+    if np.quantile(face,.1) < 225 or np.ptp(face) > 24 or np.mean(face-first >= 35) < .78:
+        return 0
+    close = gray >= face-13
+    stable = np.lib.stride_tricks.sliding_window_view(close, max(3,round(.27*ppm)),axis=0).all(axis=2)
+    depths = np.argmax(stable,axis=0)
+    valid = stable.any(axis=0) & (depths >= .18*ppm) & (depths <= 1.15*ppm)
+    if valid.sum() < 22:
+        return 0
+    return round(np.quantile(depths[valid], .98)+.10*ppm)
+
+
+def remove_card_back_edge(image, path, dpi):
+    """Trim a measured lip after matching the cut to the original scan."""
+    from PIL import Image
+    from scan_final_check import quarter_turn_matrix
+    from scan_maxi_final import registered_plane, source_patch
+    from scan_review_tiles import features
+
+    if image.ndim != 3 or image.shape[2] != 3 or not 300 <= dpi <= 1200:
+        return image, None
+    ppm = dpi/25.4
+    rgb = cv.cvtColor(cv.convertScaleAbs(image, alpha=255/np.iinfo(image.dtype).max), cv.COLOR_BGR2RGB)
+    candidates = [(turn, card_back_edge_inset(np.rot90(rgb,turn),ppm)) for turn in range(4)]
+    candidates = [(turn,inset) for turn,inset in candidates if inset]
+    if len(candidates) != 1:
+        return image, None
+    turn, inset = candidates[0]
+    height,width = np.rot90(rgb,turn).shape[:2]
+    frame = quarter_turn_matrix((height,width),90*turn)
+    det = cv.SIFT_create(nfeatures=4700)
+    with Image.open(path) as raw:
+        plane = registered_plane(features(Image.fromarray(rgb),det),features(raw,det))
+        if plane is None:
+            return image, None
+        band = source_patch(raw,plane@frame,width,round(2.4*ppm))
+    if band is None:
+        return image, None
+    measured = card_back_edge_inset(band,ppm)
+    if not measured or abs(measured-inset) > max(2,.13*ppm):
+        return image, None
+    cut = np.rot90(np.rot90(image,turn)[max(inset,measured):],-turn).copy()
+    return cut, {'side': ('top','right','bottom','left')[turn], 'inset_mm': round(max(inset,measured)/ppm,2)}
+
+
+def printed_edge_after_shadow(strip, cut=43):
+    """Locate a shared straight edge in a source strip sampled at 600 dpi."""
+    rgb = np.float32(strip)
+    red, green, blue = np.median(rgb[:13, 100:-100], axis=(0, 1))
+    if not (red > green + 6 and green > blue + 28 and red >= 175):
+        return None
+    gray = cv.cvtColor(rgb, cv.COLOR_RGB2GRAY)
+    texture = np.abs(gray - cv.GaussianBlur(gray, (0, 0), 1.2))
+    texture_profiles = np.stack([block.mean(axis=1) for block in np.array_split(texture[:, 100:-100], 21, axis=1)], axis=1)
+    colour_profiles = np.stack([np.median(block, axis=1) for block in np.array_split(rgb[:, 100:-100], 21, axis=1)], axis=1)
+    colour_profiles = cv.blur(colour_profiles, (1, 5))
+    texture_profiles = cv.blur(texture_profiles, (1, 5))
+    outer = np.median(texture_profiles[4:16], axis=0)
+    inner = np.quantile(texture_profiles[cut+25:cut+68], .58, axis=0)
+    threshold = outer + np.maximum(1., .36*(inner-outer))
+    sustained = np.lib.stride_tricks.sliding_window_view(texture_profiles > threshold, 7, axis=0).sum(axis=2) >= 6
+    window = sustained[15:cut+35]
+    texture_start = window.argmax(axis=0) + 15 - cut
+    visible_print = window.any(axis=0) & (inner - outer > 1.3)
+
+    # A thin exposed paper core can precede the sharp change into print.
+    search = np.arange(cut-2, cut+28)
+    steps = np.linalg.norm(colour_profiles[search+2] - colour_profiles[search-2], axis=2)
+    colour_start = search[steps.argmax(axis=0)] - cut
+    strong_transition = (steps.max(axis=0) >= 20) & visible_print & (abs(colour_start-texture_start) <= 10)
+    r, g, b = colour_profiles[cut].T
+    shaded_backing = (r - g > 7) & (g - b > 22) & (texture_profiles[cut] <= outer + 1.55)
+    positions = np.arange(len(texture_start))
+    fits = []
+    for depth, visible in ((texture_start, visible_print), (colour_start, strong_transition)):
+        for start in positions:
+            for end in range(start+9, len(positions)):
+                if not (visible[start] and visible[end]):
+                    continue
+                slope = (depth[end] - depth[start]) / (end - start)
+                line = depth[start] + (positions-start)*slope
+                near = visible & (abs(depth-line) <= 3.4)
+                covered = near & shaded_backing & (line >= 2.)
+                if (covered.sum() >= 14 and np.ptp(positions[covered]) >= 14 and near.sum() >= 17
+                        and line.min() >= -2 and line.max() <= 28):
+                    fits.append((covered.sum(), near.sum(), np.polyfit(positions[near], depth[near], 1)))
+    if not fits:
+        return None
+    _, _, best = max(fits, key=lambda fit: fit[:2])
+    return np.polyval(best, [-.8, 20.8])
+
+
+def remove_shaded_scan_backing(image, path, dpi):
+    """Refine a straight card edge when the raw scan shows a shaded backing strip."""
+    from PIL import Image
+    from scan_final_check import quarter_turn_matrix
+    from scan_maxi_final import registered_plane, source_patch
+    from scan_review_tiles import features
+
+    if image.ndim != 3 or image.shape[2] != 3 or not 300 <= dpi <= 1500:
+        return image, None
+    ppm = dpi/25.4
+    reference_ppm = 600/25.4
+    factor = reference_ppm/ppm
+    rgb = cv.cvtColor(cv.convertScaleAbs(image, alpha=255/np.iinfo(image.dtype).max), cv.COLOR_BGR2RGB)
+    with Image.open(path) as raw:
+        thumb = np.asarray(raw.convert('RGB').resize((160,160)), dtype=float)
+        corners = np.concatenate([thumb[:6,:6].reshape(-1,3), thumb[:6,-6:].reshape(-1,3),
+                                  thumb[-6:,:6].reshape(-1,3), thumb[-6:,-6:].reshape(-1,3)])
+        red, green, blue = np.median(corners, axis=0)
+        if not (red > 175 and red-green > 6 and green-blue > 28):
+            return image, None
+        candidates = []
+        for turn in range(4):
+            edge = np.rot90(rgb, turn)[0].astype(np.int16)
+            r, g, b = edge.T
+            if np.mean((r-g > 7) & (g-b > 22)) > .60:
+                candidates.append(turn)
+        if not candidates:
+            return image, None
+        detector = cv.SIFT_create(nfeatures=4700)
+        plane = registered_plane(features(Image.fromarray(rgb), detector), features(raw, detector))
+        if plane is None:
+            return image, None
+        cuts = []
+        for turn in candidates:
+            height, width = np.rot90(rgb, turn).shape[:2]
+            frame = quarter_turn_matrix((height, width), 90*turn)
+            outside = round(43/factor)
+            depth = round(177/factor)
+            stride = round(20*ppm)
+            strips = []
+            for x in range(0, width, stride):
+                shift = np.float64([[1, 0, x], [0, 1, -outside], [0, 0, 1]])
+                patch = source_patch(raw, plane @ frame @ shift, min(stride, width-x), depth)
+                if patch is None:
+                    break
+                strips.append(patch)
+            else:
+                strip = cv.resize(np.concatenate(strips, axis=1),
+                                  (round(width*factor), 177), interpolation=cv.INTER_AREA if factor < 1 else cv.INTER_LINEAR)
+                reach = printed_edge_after_shadow(strip, round(outside*factor))
+                if reach is not None:
+                    cuts.append((turn, (reach+4)/factor))
+    if len(cuts) != 1:
+        return image, None
+    turn, (first, last) = cuts[0]
+    view = np.rot90(image, turn)
+    height, width = view.shape[:2]
+    new_height = round(height - (first+last)/2)
+    if new_height < 113*ppm or min(first,last) < 0:
+        return image, None
+    old = np.float32([[0, first], [width-1, last], [width-1, height-1], [0, height-1]])
+    new = np.float32([[0, 0], [width-1, 0], [width-1, new_height-1], [0, new_height-1]])
+    adjusted = cv.warpPerspective(view, cv.getPerspectiveTransform(old, new),
+                                   (width, new_height), flags=cv.INTER_CUBIC)
+    return np.rot90(adjusted, -turn), {'side': ('top', 'right', 'bottom', 'left')[turn],
+                                       'inset_mm': [round(float(x/ppm), 2) for x in (first,last)]}
 
 
 def main():

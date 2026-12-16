@@ -135,6 +135,34 @@ def readable_text_score(lines):
 WORD = re.compile(r'^[(\'"]?(?:[A-Z]?[a-z]{2,}|[A-Z]{3,})[.,;:!?)\'"]?$')
 
 
+def card_back_text_orientation(image, words):
+    """Use body text to resolve a cardboard back read from numbers alone."""
+    from scan_disc_baseline import fast_vision_rows
+
+    height, width = image.shape[:2]
+    tile = image[round(.05*height):round(.95*height), round(.06*width):round(.94*width)]
+    scale = min(1., 2150/max(tile.shape[:2]))
+    view = cv2.resize(tile, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    gray = cv2.convertScaleAbs(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY),
+                              alpha=255/np.iinfo(view.dtype).max)
+    gray = cv2.createCLAHE(2, (12, 12)).apply(gray)
+    rows = {}
+    for turn, mode in ROTATE.items():
+        turned = cv2.rotate(gray, mode) if mode is not None else gray
+        lines = fast_vision_rows(turned) or []
+        rows[turn] = [row.split('\t')[1] for row in lines if row.count('\t') == 2]
+    scores, readable = readable_text_score(rows)
+    best, second, *_ = sorted(scores, key=scores.get, reverse=True)
+    alphabetic = [word for word in words if sum(c.isalpha() for c in word) >= 3]
+    _, known = known_text_score(rows, alphabetic)
+    if scores[best] < 60 or scores[best] < CLEAR*max(1, scores[second]) or len(readable[best]) < 3:
+        return None
+    if not known[best] and scores[best] < 140:
+        return None
+    return {'rotate_clockwise': best, 'verdict': 'GOOD',
+            'read_upright': readable[best][:8] + ['direction from printed body text']}
+
+
 def centre_tile_text(path, side=1400):
     """Sleeve 0.5.53, fact: Vision does not read small text on a large sheet from the whole sheet (reduced to 2200 px
     it is about 10 px high), but does from a piece at full resolution. For Bitter Or Worse 2021 gold, text side of
@@ -351,20 +379,25 @@ def read_boxes(path, *, fast_only=False):
     return out
 
 
-def ocr_lines(view, precise_record=False):
-    """Lines that were read, with their box in pixels (x0, y0, x1, y1), through sleeve_ocr --boxes."""
-    with tempfile.TemporaryDirectory() as tmp:
-        p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, view)
-        if precise_record:
-            try:
-                command = [sys.executable, os.path.join(HERE, 'cd_ocr', 'recognize.py'), p, '--boxes']
-                out = subprocess.run(command, capture_output=True, text=True, timeout=16, check=True).stdout
-            except (OSError, subprocess.SubprocessError):
-                out = ''
-        else:
-            out = read_boxes(p)
+def ocr_lines(view, precise_record=False, *, vision=False):
+    """Read label text with its bounding boxes in pixels."""
+    if vision:
+        from scan_disc_baseline import fast_vision_rows
+        raw = fast_vision_rows(view) or []
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, view)
+            if precise_record:
+                try:
+                    command = [sys.executable, os.path.join(HERE, 'cd_ocr', 'recognize.py'), p, '--boxes']
+                    out = subprocess.run(command, capture_output=True, text=True, timeout=16, check=True).stdout
+                except (OSError, subprocess.SubprocessError):
+                    out = ''
+            else:
+                out = read_boxes(p)
+        raw = out.splitlines()
     h, w = view.shape[:2]; lines = []
-    for row in out.splitlines():
+    for row in raw:
         try:
             conf, text, quad = row.split('\t')
             pts = np.array([[float(v) for v in q.split(',')] for q in quad.split(';')])
@@ -377,6 +410,108 @@ def ocr_lines(view, precise_record=False):
         lines.append({'text': text, 'box': (xs.min(), ys.min(), xs.max(), ys.max()), 'height': height,
                       'width': (np.linalg.norm(P[0] - P[1]) + np.linalg.norm(P[3] - P[2])) / 2, 'direction': direction})
     return lines
+
+
+def oblique_disc_text_turn(image):
+    """Recover a large turn from several distinct, readable printed rows."""
+    if image.ndim != 3 or image.shape[2] != 4 or ocr_unavailable():
+        return None
+    size = 1200
+    thumb = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+    maximum = np.iinfo(thumb.dtype).max
+    gray = cv2.cvtColor(thumb[:, :, :3], cv2.COLOR_BGR2GRAY)
+    gray = np.uint8(np.rint(gray.astype(np.float32) * (255 / maximum)))
+    gray[thumb[:, :, 3] < .94 * maximum] = 255
+    edges = cv2.Canny(gray, 60, 150)
+    y, x = np.ogrid[:size, :size]
+    edges[np.hypot(x - size / 2, y - size / 2) > .44 * size] = 0
+    segments = cv2.HoughLinesP(edges, 1, np.pi / 1800, 35, minLineLength=45, maxLineGap=7)
+    if segments is None:
+        return None
+    segments = segments.reshape(-1, 4)
+    vectors = segments[:, 2:] - segments[:, :2]
+    angles = np.degrees(np.arctan2(vectors[:, 1], vectors[:, 0])) % 180
+    lengths = np.linalg.norm(vectors, axis=1)
+    votes = [lengths[np.abs((angles - angle + 90) % 180 - 90) < 2].sum() for angle in angles]
+    axis = float(angles[np.argmax(votes)])
+    if min(axis, 180 - axis) < 12:
+        return None
+
+    text, measurements = {}, {}
+    for angle in (axis, axis + 180):
+        matrix = cv2.getRotationMatrix2D((size / 2, size / 2), angle, 1)
+        turned = cv2.cvtColor(cv2.warpAffine(gray, matrix, (size, size), borderValue=255), cv2.COLOR_GRAY2BGR)
+        rows = [row for row in ocr_lines(turned, vision=True) if abs(row['direction']) < 3]
+        text[angle] = [row['text'] for row in rows]
+        measurements[angle] = parallel_label_text(turned, rows)
+    scores, hits = readable_text_score(text)
+    best = max(scores, key=scores.get)
+    measured = measurements[best]
+    if (measured is None or measured[1] < 4 or scores[best] < READABLE_MIN
+            or scores[best] < CLEAR * scores[(axis + 180) if best == axis else axis]):
+        return None
+    return round((-best - measured[0]) % 360, 2), hits[best]
+
+
+def label_number_half_turn(image, catalogue_numbers):
+    """Check a weak label direction against a printed release number."""
+    numbers = {re.sub(r'[^0-9]', '', value) for value in catalogue_numbers}
+    numbers = {value for value in numbers if len(value) >= 6}
+    if not numbers or image is None:
+        return None
+    matches, text = {}, {}
+    for size in (1550, 1800):
+        thumb = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+        maximum = np.iinfo(thumb.dtype).max
+        grey = cv2.cvtColor(thumb[:, :, :3], cv2.COLOR_BGR2GRAY)
+        grey = cv2.createCLAHE(3, (12, 12)).apply(np.uint8(np.rint(grey.astype(np.float32)*255/maximum)))
+        if thumb.shape[2] == 4:
+            grey[thumb[:, :, 3] < .94*maximum] = 255
+        for turn, view in ((0, grey), (180, cv2.rotate(grey, cv2.ROTATE_180))):
+            rows = []
+            for row in ocr_lines(view, vision=True):
+                x0, y0, x1, y1 = row['box']
+                if (abs(row['direction']) < 3 and row['width'] >= 2.2*row['height']
+                        and math.hypot((x0+x1-size)/2, (y0+y1-size)/2) < .44*size):
+                    rows.append(row['text'])
+            text[turn] = rows
+            codes = {re.sub(r'[^0-9]', '', m) for row in rows
+                     for m in re.findall(r'(?<![A-Za-z0-9])[0-9][0-9 .-]{4,}[0-9](?![A-Za-z0-9])', row)}
+            matches[size, turn] = codes & numbers
+        if matches[size, 0]:
+            return None
+    common = matches[1550, 180] | matches[1800, 180]
+    scores, _ = readable_text_score(text)
+    if common and scores[180] >= max(24, 2*scores[0]):
+        return min(common)
+    return None
+
+
+def label_frame_level(image, initial):
+    """Refine a printed frame angle only if spatially separate text agrees."""
+    if initial is None or not 1 <= abs(initial) <= 12:
+        return 0.
+    size = 1550
+    thumb = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+    maximum = np.iinfo(thumb.dtype).max
+    view = np.uint8(np.rint(thumb[:, :, :3].astype(np.float32)*255/maximum))
+    if thumb.shape[2] == 4:
+        view[thumb[:, :, 3] < .94*maximum] = 255
+    gray = cv2.createCLAHE(3, (12, 12)).apply(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY))
+    evidence = []
+    for row in ocr_lines(gray, vision=True):
+        x0, y0, x1, y1 = row['box']
+        center = np.array([(x0+x1)/2, (y0+y1)/2])
+        if (row['width'] < .055*size or row['width'] < 2.4*row['height']
+                or len(norm(row['text'])) < 4 or np.linalg.norm(center-size/2) > .44*size):
+            continue
+        angle = -line_angle(view, row['box'], -initial)
+        if abs(angle-initial) <= .65:
+            evidence.append((center, angle))
+    if len(evidence) < 3 or not any(np.linalg.norm(a-b) > .22*size for a, _ in evidence for b, _ in evidence):
+        return 0.
+    angles = np.array([angle for _, angle in evidence])
+    return round(float(np.median(angles)), 2) if np.ptp(angles) <= .5 else 0.
 
 
 def printed_tracklist_turn(image, tracks):
@@ -498,12 +633,12 @@ def dark_disc_text_turn(image):
     return round(angle, 2), sorted({vote[2] for vote in support})
 
 
-def line_angle(view, box, around):
+def line_angle(view, box, around, *, search=4.):
     """Angle of one text line: turn a wide piece around the line in steps of 0.1 degree and then take exactly the line
     from it (so no empty corners fall in the measurement); straight is where the tops and bottoms of the letters
     coincide sharpest per row."""
     x0, y0, x1, y1 = box; hgt = y1 - y0; wid = x1 - x0
-    pad = int(.08 * wid + hgt)                                 # wide enough for 4 degrees over half the line
+    pad = int(max(.08, math.tan(math.radians(search))/2) * wid + hgt)                                 # wide enough for 4 degrees over half the line
     X0, X1 = int(max(0, x0 - pad)), int(min(view.shape[1], x1 + pad))
     Y0, Y1 = int(max(0, y0 - pad)), int(min(view.shape[0], y1 + pad))
     g = cv2.cvtColor(view[Y0:Y1, X0:X1], cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -511,7 +646,7 @@ def line_angle(view, box, around):
     c = ((x0 + x1) / 2 - X0, (y0 + y1) / 2 - Y0)
     bx0, bx1 = int(x0 - X0), int(x1 - X0); by0, by1 = int(y0 - X0 * 0 - Y0 - .4 * hgt), int(y1 - Y0 + .4 * hgt)
     best = None
-    for a in np.arange(around - 4, around + 4.01, 0.1):
+    for a in np.arange(around - search, around + search + .01, 0.1):
         R = cv2.getRotationMatrix2D(c, a, 1.0)
         band = cv2.warpAffine(gy, R, (g.shape[1], g.shape[0]))[max(0, by0):by1, max(0, bx0):bx1]
         sc = float(np.var(band.sum(1)))
@@ -535,7 +670,7 @@ def label_lines(view, words):
     return more if (track_count(more), len(more)) > (track_count(lines), len(lines)) else lines
 
 
-def parallel_label_text(view, lines):
+def parallel_label_text(view, lines, *, search=4.):
     """Measure a consensus of separate central text rows, never a lone title.
 
     Each baseline's angular interval allows one pixel over the measured row
@@ -556,7 +691,7 @@ def parallel_label_text(view, lines):
         rows.append(line)
     if len(rows) < 3:
         return None
-    offsets = np.asarray([line_angle(view, line['box'], 0.0) for line in rows])
+    offsets = np.asarray([line_angle(view, line['box'], 0.0, search=search) for line in rows])
     uncertainty = np.degrees(np.arctan(1/np.asarray([line['width'] for line in rows]))) + .05
     low, high = offsets-uncertainty, offsets+uncertainty
     endpoints = np.sort(np.r_[low, high])
@@ -583,6 +718,20 @@ def parallel_label_text(view, lines):
         return None
     group = list(best[0])
     return float((low[group].max()+high[group].min())/2), count
+
+
+def disc_print_level(image):
+    """Measure several independent printed lines after photo alignment."""
+    for size in (1550, 1750):
+        thumb = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+        maximum = np.iinfo(thumb.dtype).max
+        view = cv2.convertScaleAbs(thumb[:, :, :3], alpha=255/maximum)
+        gray = cv2.createCLAHE(3, (12, 12)).apply(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY))
+        gray[thumb[:, :, 3] < .95*maximum] = 255
+        consensus = parallel_label_text(view, ocr_lines(gray, vision=True), search=10.)
+        if consensus is not None and consensus[1] >= 5:
+            return -consensus[0]
+    return None
 
 
 def level_label(label, coarse, words):
@@ -843,6 +992,7 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('image'); p.add_argument('--out')
+    p.add_argument('--card-back', action='store_true', help='require body text to confirm a numeric-only reading')
     p.add_argument('--pixels', help='source pixels to rotate after measuring the label on image')
     p.add_argument('--words', required=True, help='JSON list with the known text of the release (Discogs)')
     p.add_argument('--disc', action='store_true', help='record side: read the label, any angle')
@@ -905,6 +1055,16 @@ def main():
                 if sparse:
                     result = sparse
                     best = sparse['rotate_clockwise']
+    evidence = result.get('read_upright') or []
+    numeric_only = any(any(ch.isdigit() for ch in line) for line in evidence) and not any(
+        re.search(r'[A-Za-z]{3}', line) for line in evidence if line != 'direction from Vision')
+    if a.card_back and (numeric_only or result['verdict'] == 'DOUBT'):
+        confirmed = card_back_text_orientation(im0, words)
+        if confirmed is not None:
+            result = confirmed
+            best = confirmed['rotate_clockwise']
+        elif numeric_only:
+            result['verdict'] = 'DOUBT'
     print(json.dumps(result, ensure_ascii=False))
     if a.out:
         im = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)

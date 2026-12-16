@@ -180,6 +180,41 @@ def offset_printed_circle(profiles, depths, coarse, ppm, rows, paper, trough, fa
     return fitted
 
 
+def rim_lettering_radius(scan, circle, dpi):
+    """Check for repeated dark strokes straddling a cut on a light label."""
+    ppm = dpi/25.4
+    offsets = np.arange(-.85, 1.51, .05)
+    angles = np.arange(5760)*(2*np.pi/5760)
+    directions = np.column_stack((np.cos(angles), np.sin(angles)))
+    points = circle[:2] + (circle[2]+offsets[:, None, None]*ppm)*directions
+    if np.any(points < 0) or np.any(points >= np.array(scan.shape[1::-1])-1):
+        return None
+    samples = cv.remap(scan, points[..., 0].astype(np.float32), points[..., 1].astype(np.float32),
+                       cv.INTER_LINEAR)
+    tones = cv.cvtColor(samples, cv.COLOR_BGR2GRAY).astype(np.float32)*(255/np.iinfo(scan.dtype).max)
+    local = cv.GaussianBlur(tones, (101, 1), 0, borderType=cv.BORDER_REFLECT)
+    ink = (local-tones > 25) & (local > 100)
+    sectors = ink.reshape(len(offsets), 8, -1).mean(axis=2)
+    around_cut = np.abs(offsets) < .07
+    if np.count_nonzero(np.median(sectors[around_cut], axis=0) >= .09) < 6:
+        return None
+    strong = (ink.mean(axis=1) >= .035) & (np.count_nonzero(sectors >= .025, axis=1) >= 4)
+    outside = np.flatnonzero((offsets > .15) & strong)
+    if not len(outside):
+        return None
+    last = outside[-1]
+    # Require the strokes to end before the scan backing begins. A continuous
+    # ring, reflection or uncertain outer boundary gives no basis to enlarge.
+    if offsets[last] > .95 or strong[last+1:].any():
+        return None
+    # Leave room for weaker antialiased letter tips that fall below the ink threshold.
+    margin = offsets[last]+.42
+    safe = (offsets > offsets[last]) & (offsets <= margin+.05)
+    if np.any(np.mean(tones[safe] > 232, axis=1) > .08):
+        return None
+    return circle[2] + margin*ppm
+
+
 def printed_rim_circle(scan, coarse, dpi):
     """Measure the edge of a light printed field followed by a reflective rim."""
     ppm = dpi / 25.4
@@ -361,6 +396,41 @@ def fit_center_hole(gray, seed, label_radius, dpi_at_preview, directions):
     return circle
 
 
+def refine_bright_spindle_wall(gray, circle, ppm):
+    """Fit the inner wall at native resolution when the opening is bright."""
+    x, y = np.rint(circle[:2]).astype(int)
+    patch = gray[y-round(ppm):y+round(ppm), x-round(ppm):x+round(ppm)]
+    if not patch.size or np.median(patch) < 225:
+        return circle
+    directions = np.column_stack((np.cos(np.arange(360)*np.pi/180),
+                                  np.sin(np.arange(360)*np.pi/180)))
+    offsets = np.arange(-.50*ppm, .51*ppm + .5, .5)
+    points = circle[:2] + (circle[2]+offsets[:, None, None])*directions
+    smooth = cv.GaussianBlur(gray, (0, 0), max(.65, .04*ppm))
+    profiles = cv.remap(smooth, points[..., 0].astype(np.float32), points[..., 1].astype(np.float32),
+                        cv.INTER_LINEAR).astype(np.float32)
+    fall = -np.gradient(profiles, axis=0)
+    peaks = np.argmax(fall[2:-2], axis=0)+2
+    rays = np.arange(len(directions))
+    sharp = fall[peaks, rays] >= 2.2
+    if min(sector.mean() for sector in np.array_split(sharp, 8)) < .55:
+        return circle
+    edge = points[peaks, rays]
+    try:
+        fitted = fit_label_circle(edge[sharp], circle[:2], circle[2])
+        error = np.abs(np.linalg.norm(edge-fitted[:2], axis=1)-fitted[2])
+        reliable = sharp & (error < max(1.25, .085*ppm))
+        if min(sector.mean() for sector in np.array_split(reliable, 8)) < .55:
+            return circle
+        fitted = fit_label_circle(edge[reliable], fitted[:2], fitted[2])
+    except ValueError:
+        return circle
+    shift = np.linalg.norm(fitted[:2]-circle[:2])/ppm
+    if not 7.2 <= fitted[2]/ppm <= 7.75 or not .10 <= shift <= .32:
+        return circle
+    return fitted
+
+
 def native_hole_wall(scan, hole, dpi):
     """Measure a strongly supported spindle wall near the supplied centre."""
     ppm = dpi / 25.4
@@ -378,9 +448,10 @@ def native_hole_wall(scan, hole, dpi):
         minRadius=round(7.2 * ppm), maxRadius=round(7.75 * ppm),
     )
     if circles is not None:
-        candidate = circles[0, 0] + (x-extent, y-extent, 0)
-        if np.linalg.norm(candidate[:2] - hole[:2]) <= .9 * ppm:
-            return candidate
+        candidate = circles[0, 0]
+        offset = np.array((x-extent, y-extent, 0))
+        if np.linalg.norm((candidate+offset)[:2] - hole[:2]) <= .9 * ppm:
+            return refine_bright_spindle_wall(gray, candidate, ppm)+offset
     return None
 
 
@@ -594,10 +665,142 @@ def trim_light_outer_line(image, dpi):
     sampled = cv.remap(image, (cx + r * np.cos(angles)).astype(np.float32),
                        (cy - r * np.sin(angles)).astype(np.float32), cv.INTER_LINEAR)
     colour = sampled[:, :, :3].astype(np.float32) * (255 / np.iinfo(image.dtype).max)
-    trim = light_rim_on_black_inset(colour, ppm)
-    if trim:
+    trim = (light_rim_on_black_inset(colour, ppm)
+            or neutral_label_rim_inset(colour, ppm)
+            or narrow_specular_arc_inset(colour, ppm))
+    profile = None
+    if not trim:
+        trim, profile = residual_reflective_arc_inset(colour, ppm)
+    if profile is not None:
+        yy, xx = np.ogrid[:image.shape[0], :image.shape[1]]
+        distance = np.hypot(xx-cx, yy-cy)
+        ys,xs = np.nonzero(np.abs(distance-radius) < trim+2)
+        theta = np.arctan2(cy-ys, xs-cx) % (2*np.pi)
+        inset = np.interp(theta*len(profile)/(2*np.pi)-.5,
+                          np.arange(len(profile)), profile, period=len(profile))
+        selected = inset > .01
+        ys, xs, inset = ys[selected], xs[selected], inset[selected]
+        alpha = image[:,:,3]
+        maximum = np.iinfo(alpha.dtype).max
+        coverage = np.rint(np.clip(radius-inset+.5-distance[ys,xs],0,1)*maximum).astype(alpha.dtype)
+        alpha[ys,xs] = np.minimum(alpha[ys,xs],coverage)
+    elif trim:
         apply_outer_inset(image[:, :, 3], circle, trim)
     return trim
+
+
+def narrow_specular_arc_inset(samples, ppm):
+    """Measure a shallow continuous reflection against a darker label."""
+    px = lambda mm: max(1, round(mm*ppm))
+    sectors = 72
+    columns = samples.shape[1]//sectors*sectors
+    gray = cv.cvtColor(samples[:, :columns], cv.COLOR_BGR2GRAY)
+    profile = np.median(gray.reshape(len(gray), sectors, -1), axis=2)
+    field = np.median(profile[px(.50):px(.93)], axis=0)
+    bright = ((profile > 170) & (profile-field >= 33) & (field >= 50) & (field <= 150))
+    depths = np.arange(len(profile))[:, None]
+    first = np.min(np.where(bright, depths, len(profile)), axis=0)
+    last = np.max(np.where(bright, depths, -1), axis=0)
+    hits = (first <= px(.30)) & (last >= px(.13)) & (last <= px(.60))
+    sustained = np.logical_and.reduce([np.roll(hits, shift) for shift in range(8)])
+    if not sustained.any():
+        return 0
+    arc = np.logical_or.reduce([np.roll(sustained, -shift) for shift in range(8)])
+    inset = last[arc].max()+px(.09)
+    # A circular inset also touches sectors without glare. Check there for
+    # repeated dark strokes close to the proposed cut before moving the mask.
+    length = max(31, gray.shape[1]//64 | 1)
+    local = cv.GaussianBlur(gray, (length, 1), 0)
+    ink = np.float32((local-gray > 22) | ((local < 50) & (gray-local > 13)))
+    run = cv.blur(ink, (max(12, gray.shape[1]//144), px(.18)))
+    limit = min(len(run), inset+px(.16))
+    unlit = np.repeat(~arc, gray.shape[1]//len(arc))
+    if np.any(run[px(.11):limit, unlit] > .53):
+        return 0
+    return int(inset)
+
+
+def residual_reflective_arc_inset(samples, ppm):
+    """Measure coloured glare on black ink or a dark groove on a grey label."""
+    px = lambda mm: max(1, round(mm*ppm))
+    sectors = 72
+    samples = samples[:, :samples.shape[1]//sectors*sectors]
+    gray = cv.cvtColor(samples, cv.COLOR_BGR2GRAY)
+    profiles = np.median(gray.reshape(len(gray),sectors,-1),axis=2)
+    warm = np.median((samples[:,:,2]-samples[:,:,0]).reshape(len(gray),sectors,-1),axis=2)
+    field = np.median(profiles[px(.76):px(1.05)],axis=0)
+    warm_field = np.median(warm[px(.50):px(.90)],axis=0)
+    depth = np.arange(len(gray))[:,None]
+    black = np.quantile(field,.85) < 52
+    if black:
+        ring = (profiles < 70) & (warm-warm_field > 8)
+        maximum = px(.46)
+        begins = px(.15)
+    elif 145 <= np.median(field) <= 194 and np.ptp(np.quantile(field,(.1,.9))) < 14:
+        # The grey field has uniform tone. The irregular groove may have a
+        # pale highlight on its inside, so track both sides of the contrast.
+        ring = abs(profiles-field) >= 7
+        maximum = px(.80)
+        begins = px(.30)
+    else:
+        return 0, None
+    first = np.min(np.where(ring,depth,len(gray)),axis=0)
+    last = np.max(np.where(ring,depth,-1),axis=0)
+    hits = (first <= begins) & (last >= px(.15)) & (last <= maximum)
+    sustained = np.logical_and.reduce([np.roll(hits,j) for j in range(8)])
+    if not sustained.any():
+        return 0, None
+    arc = np.logical_or.reduce([np.roll(sustained,-j) for j in range(8)])
+    inset = int(last[arc].max())+px(.08)
+    if not black and np.count_nonzero(arc & (last >= px(.55))) < 8:
+        return 0, None
+    # Reject nearby letter-shaped detail outside the glare arc.
+    local = cv.GaussianBlur(gray,(max(31,gray.shape[1]//65 | 1),1),0)
+    ink = np.float32((local-gray > 24) | ((local < 50) & (gray-local > 15)))
+    strokes = cv.blur(ink,(max(12,gray.shape[1]//150),px(.16)))
+    protected = strokes[px(.12):inset+px(.12)] > .52
+    arc_columns = np.repeat(arc, gray.shape[1]//sectors)
+    if np.any(protected[:, arc_columns]):
+        return 0, None
+    if np.any(protected[:, ~arc_columns]):
+        if not black:
+            return 0, None
+        # The opposite edge has print close to the cut. Follow only the
+        # confirmed arc, with a smooth transition into the existing circle.
+        inset_by_sector = np.where(arc, inset, 0).astype(np.float32)
+        padded = np.pad(inset_by_sector, 3, mode='wrap')
+        return inset, cv.GaussianBlur(padded[None,:],(7,1),1.25)[0,3:-3]
+    return inset, None
+
+
+def neutral_label_rim_inset(samples, ppm):
+    """Separate an optical rim from a continuous mid-grey printed field."""
+    px = lambda mm: max(1, round(mm*ppm))
+    gray = cv.cvtColor(samples, cv.COLOR_BGR2GRAY)
+    field = np.median(samples[px(1.05):px(1.50)], axis=0)
+    center = np.median(field, axis=0)
+    if (not 75 <= center.mean() <= 185 or np.ptp(center) > 11 or
+            np.quantile(np.linalg.norm(field-center, axis=1), .9) > 9):
+        return 0
+    delta = np.linalg.norm(samples-field, axis=2)
+    positions = np.arange(len(delta))
+    windows = np.lib.stride_tricks.sliding_window_view(delta <= 10, px(.24), axis=0)
+    enters = (windows.mean(axis=2) >= .9)
+    depths = np.argmax(enters, axis=0)
+    support = enters.any(axis=0) & (depths >= px(.17)) & (depths <= px(1.02))
+    if min(sector.mean() for sector in np.array_split(support, 8)) < .55:
+        return 0
+    inset = int(np.ceil(np.quantile(depths[support], .97))) + px(.08)
+    if inset > px(1.08):
+        return 0
+    # Ink introduces tangential detail rather than a smooth radial stripe.
+    # An interrupted or patterned band cannot move the cut inwards.
+    softened = cv.GaussianBlur(gray, (0, 0), max(.65, .025*ppm))
+    tangent = np.abs(cv.Sobel(softened, cv.CV_32F, 1, 0, scale=.125))
+    angular = cv.blur(np.float32(tangent > 6), (max(12, samples.shape[1]//120), 1))
+    if np.quantile(angular[(positions >= px(.13)) & (positions <= inset+px(.2))], .98) > .4:
+        return 0
+    return inset
 
 
 def trim_dark_outer_line(image, dpi):
@@ -813,6 +1016,9 @@ def crop_disc(scan, dpi, *, hole_audit=None):
     inset = trim_reflective_ring(scan, label, scale) if white_background else 0
     legacy_cut = np.array([label_x, label_y, label_radius-.15-inset])
     printed = printed_rim_circle(scan, legacy_cut / scale, dpi) if white_background else None
+    lettering_radius = rim_lettering_radius(scan, legacy_cut/scale, dpi) if white_background and printed is None else None
+    if lettering_radius is not None:
+        legacy_cut[2] = lettering_radius*scale
     if printed is None:
         outline = (legacy_cut[:2] + directions * legacy_cut[2]) / scale
     else:
@@ -840,7 +1046,7 @@ def crop_disc(scan, dpi, *, hole_audit=None):
     # Remove residual purple color spill from mixed pixels at the outer edge.
     # Preserve their luminance and leave the center and printed label alone.
     if white_background:
-        if printed is None:
+        if printed is None and lettering_radius is None:
             center = legacy_cut[:2] / scale - (x,y)
             clean_thin_rim(result,alpha,center,legacy_cut[2] / scale,dpi)
     else:

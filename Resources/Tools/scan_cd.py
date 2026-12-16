@@ -735,6 +735,36 @@ def tray_print_spans_frame(preview, ppm):
     return Scan('', *spans).shape == 'back_card'
 
 
+def compact_cd_with_spindle(path):
+    """Corroborate a missed circle using the native CD crop and a measured centre opening."""
+    from cd_uitsnijden import crop_disc
+    import cv2, numpy as np
+    import scan_dpi
+
+    dpi = scan_dpi.read(path)
+    if not dpi:
+        return False
+    source = cv2.imread(path, cv2.IMREAD_COLOR)
+    if source is None or any(not 119 <= side*25.4/dpi <= 151 for side in source.shape[:2]):
+        return False
+    try:
+        cut, _ = crop_disc(source, dpi)
+    except (ValueError, cv2.error):
+        return False
+    if any(not 115 <= side*25.4/dpi <= 121 for side in cut.shape[:2]):
+        return False
+    mask = np.uint8(cut[:, :, 3] < 128)
+    h, w = mask.shape
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
+    hole = labels[h//2, w//2]
+    if not hole:
+        return False
+    x, y, width, height, area = stats[hole]
+    return bool(np.linalg.norm(centers[hole] - (w/2, h/2)) <= .7*dpi/25.4
+            and all(13 <= side*25.4/dpi <= 16 for side in (width, height))
+            and x > 0 and y > 0 and .73 <= area/(width*height) <= .84)
+
+
 def measure(path, work, release):
     import scan_dpi, scan_slots as V, scan_discogs as D, cv2
     from PIL import Image
@@ -755,6 +785,8 @@ def measure(path, work, release):
             disc = 120.0
             if not dpi:
                 w, h = 120.0, 120.0
+    if disc is None and release.get('packaging') == 'cardsleeve' and compact_cd_with_spindle(path):
+        disc = 120.0
     if disc:
         # The measured disc gets its own slot. Any text on it is read later when setting it upright.
         return Scan(path, round(w, 1), round(h, 1), disc=disc)
@@ -793,6 +825,12 @@ def measure(path, work, release):
             card = compact_maxi[1]
         else:
             card = card_on_glass(th, ppm)
+            if card is None and release.get('packaging') == 'cardsleeve':
+                from kartonnen_single import card_on_coloured_backing
+                corners = card_on_coloured_backing(th, ppm)
+                if corners is not None:
+                    sides = cv2.norm(corners[0]-corners[1])/ppm, cv2.norm(corners[1]-corners[2])/ppm
+                    card = tuple(sorted(sides, reverse=True))
         if card:
             w, h = card; on_glass = True; open_panel = open_card is not None
     cover, cover_mm = 0, None
