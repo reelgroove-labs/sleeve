@@ -84,7 +84,39 @@ import SwiftUI
         precondition(arrange.inputs[2].reference && arrange.inputs[2].group==nil,
                      "An identical disc scan remains in the project as an unprocessed reference")
         precondition(arrange.slots.count==1 && arrange.slots.first?.part=="cd","No second disc slot for a duplicate")
+        let inlay=arrange.addSlot(part:"inlay")
+        arrange.applySuggestion([SuggestedGroup(files:["/tmp/arrange/Scan 1.jpeg"],part:"front")])
+        precondition(arrange.emptySlots.contains(where:{$0.id==inlay}),"Keep empty slots for scans still to assign")
+        arrange.applySuggestion([SuggestedGroup(files:["/tmp/arrange/Scan 4.jpeg"],part:"unknown"),
+                                 SuggestedGroup(files:["/tmp/arrange/Scan 5.jpeg","/tmp/arrange/Scan 6.jpeg"],part:"insert")])
+        precondition(arrange.unassignedInputs.isEmpty && arrange.emptySlots.count==1,
+                     "Keep empty slots when a scan still needs a part")
+        let unknown=arrange.slots.first(where:{$0.part=="unknown"})!
+        arrange.removeSlot(unknown.id)
+        arrange.applySuggestion([SuggestedGroup(files:["/tmp/arrange/Scan 4.jpeg"],part:"back")])
+        precondition(arrange.emptySlots.isEmpty && arrange.arrangedCount==5 && arrange.inputs[2].reference,
+                     "A complete automatic arrangement removes only unused slots")
+        arrange.addSlot(part:"inlay")
+        precondition(arrange.emptySlots.count==1,"Manually added slots remain available")
         print("Arrangement: slots, drag, suggestion without overwriting, clear.")
+
+        func progressEvent(_ json:String) throws -> BridgeEvent {
+            try JSONDecoder().decode(BridgeEvent.self,from:Data(json.utf8))
+        }
+        let totalStart=Date(timeIntervalSince1970:10)
+        model.startedAt=totalStart
+        model.receive(try progressEvent(#"{"event":"partStarted","partID":"one","part":"front"}"#))
+        let frontStart=model.partTimers[0].started
+        model.receive(try progressEvent(#"{"event":"partStarted","partID":"two","part":"cd"}"#))
+        let discStart=model.partTimers[1].started
+        model.receive(try progressEvent(#"{"event":"partFinished","partID":"one"}"#))
+        model.receive(try progressEvent(#"{"event":"partStarted","partID":"three","part":"back"}"#))
+        precondition(model.partTimers.map(\.part)==["cd","back"] && model.partTimers[0].started==discStart
+                     && model.partTimers[1].started>=frontStart && model.startedAt==totalStart,
+                     "Each processing part has its own clock and total time is unaffected")
+        model.receive(try progressEvent(#"{"event":"partFinished","partID":"two"}"#))
+        model.receive(try progressEvent(#"{"event":"partFinished","partID":"three"}"#))
+        precondition(model.partTimers.isEmpty,"No part clock remains after the workers finish")
         // Another link is another release: nothing of the old one may end up in names or sizes
         func release(_ link:String)->StudioModel {
             let m=StudioModel(libraryDirectory:FileManager.default.temporaryDirectory.appendingPathComponent("StudioReleaseChecks-"+UUID().uuidString))

@@ -398,7 +398,9 @@ struct StudioView: View {
                 TimelineView(.periodic(from:.now,by:1)) {context in
                     VStack(alignment:.leading,spacing:7) {
                         HStack {
-                            if model.activePartCount>1 {Text("\(model.activePartCount) parts in progress").fontWeight(.semibold)}
+                            let active=model.partTimers.count
+                            if active>0 {Text(active==1 ? partLabel(model.partTimers[0].part) : "\(active) parts in progress").fontWeight(.semibold)}
+                            else if model.activePartCount>1 {Text("\(model.activePartCount) parts in progress").fontWeight(.semibold)}
                             else if let index=model.currentPart,let total=model.totalParts {Text(model.progressPhase=="Final Check" ? "File \(index) of \(total) checking" : "Part \(index) of \(total)").fontWeight(.semibold)}
                             else {Text(model.completedParts>0 ? "Finishing" : "Preparing").fontWeight(.semibold)}
                             if model.mode == .scans,let total=model.totalParts {Text("· \(model.completedParts) of \(total) parts processed").foregroundStyle(.secondary)}
@@ -409,8 +411,15 @@ struct StudioView: View {
                             if model.activePartCount>1,let index=model.currentPart {Text("Part \(index) ·").foregroundStyle(.secondary)}
                             Text(model.progressPhase.isEmpty ? "Preparing" : model.progressPhase)
                             Spacer()
-                            if let start=model.phaseStartedAt {Text("This step "+durationText(context.date.timeIntervalSince(start))).monospacedDigit().foregroundStyle(.secondary)}
+                            if model.partTimers.isEmpty,model.progressPhase != "Processing parts",let start=model.phaseStartedAt {Text("This step "+durationText(context.date.timeIntervalSince(start))).monospacedDigit().foregroundStyle(.secondary)}
                         }.font(.system(size:12))
+                        ForEach(model.partTimers) { timer in
+                            HStack {
+                                Text(partLabel(timer.part))
+                                Spacer()
+                                Text(durationText(context.date.timeIntervalSince(timer.started))).monospacedDigit()
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }
                         if let progress=model.measuredProgress {
                             ProgressView(value:progress,total:1).progressViewStyle(.linear).tint(studioAccent).scaleEffect(x:1,y:2).frame(height:10).accessibilityLabel("Measured progress of the current step")
                             HStack {Text("\(Int((progress*100).rounded()))% of this step");if let done=model.progressUnitsDone,let total=model.progressUnitsTotal {Text("· \(done) / \(total)")}}.font(.caption).monospacedDigit().foregroundStyle(.secondary)

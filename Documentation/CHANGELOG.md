@@ -1,3 +1,8 @@
+# 0.5.95 — Arrangement and processing times
+
+- Clear unused slots once automatic arrangement has assigned every scan to a part.
+- Show a separate elapsed time for each part while processing, including parts that run in parallel.
+
 # 0.5.94 — Maxi inserts and coloured scan backing
 
 - Identify complete maxi inserts from the measured paper outline and both notches, even when the scan has already been cropped to a narrow border.

@@ -52,6 +52,13 @@ def emit(event,**kwargs):
  with EMIT_LOCK:
   EVENT_STREAM.write(line);EVENT_STREAM.flush()
 
+def timed_facts_part(req,part,files,output,work,*args,**kwargs):
+ emit('partStarted',part=part,partID=work.name)
+ try:
+  return facts_part(req,part,files,output,work,*args,**kwargs)
+ finally:
+  emit('partFinished',partID=work.name)
+
 def cancel(signum,frame):
  signal.signal(signal.SIGTERM,signal.SIG_IGN)
  # Fact (4 Dec 2026): SystemExit waits for all parts in the queue; without this they simply started after 'Stop'.
@@ -616,7 +623,7 @@ def facts_scan(req,rows,layout,work):
   # numbering
   occ={};seen={}
   for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
-  futures={pool.submit(facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):i
+  futures={pool.submit(timed_facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):i
            for i,(part,files) in enumerate(jobs) if i not in reused}
   for future in CF.as_completed(futures):
    index=futures[future];part,files=jobs[index]
@@ -640,7 +647,7 @@ def facts_scan(req,rows,layout,work):
    if not files_:continue
    emit('status',message=f'{part_}: processing again on its own (not enough memory while processing two parts at once)')
    same_=[f for p,f in jobs if p==part_];k_=next((n for n,f in enumerate(same_,1) if f==(r_.get('scans') or files_)),1)
-   again=facts_part(req,part_,r_.get('scans') or files_,output,work/f'again-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,k_)
+   again=timed_facts_part(req,part_,r_.get('scans') or files_,output,work/f'again-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,k_)
    results[results.index(r_)]=again
    saved_index=next((i for i,(p,f) in enumerate(jobs) if p==part_ and f==again.get('scans')),None)
    if saved_index is not None:
@@ -710,7 +717,7 @@ def facts_scan(req,rows,layout,work):
     except Exception as e:emit('log',message=f'{label}: choosing the sharpest label failed: {e}')
    if label in existing or len(explicit)!=1:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()}')
-   result=facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
+   result=timed_facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
    result['assignmentEvidence']=f'Exported from a separate label scan in the side {part[-1].upper()} slot.'
    results.append(result)
    existing.add(label)
@@ -726,7 +733,7 @@ def facts_scan(req,rows,layout,work):
    if any(r.get('part')==label and r.get('path') for r in results) or not side_r:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()} from the merged side (no scan shows the whole label)')
    grown=label_grown(side_r)
-   result=facts_part(req,label,[side_r['path']],output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,label_enlarged_mm=grown)
+   result=timed_facts_part(req,label,[side_r['path']],output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,label_enlarged_mm=grown)
    if not result.get('path'):
     emit('log',message=f'{label}: no separate label from the merged side ({"; ".join(result.get("why") or [])})');continue
    result['applied']=(result.get('applied','')+' cut from the merged side (no scan shows the whole label)').strip()

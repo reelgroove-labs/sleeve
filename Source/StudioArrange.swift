@@ -114,6 +114,10 @@ extension StudioModel {
             if let why=group.why,!why.isEmpty {slotNotes[slot]=why}
             else if part != "unknown" {slotNotes[slot]="Grouped by Sleeve’s automatic arrangement."}
         }
+        let scans=inputs.filter{!$0.reference}
+        if !scans.isEmpty && scans.allSatisfy({!($0.group ?? "").isEmpty && $0.part != "unknown"}) {
+            emptySlots=[]
+        }
     }
 
     func suggestWhenFormatIsKnown() {

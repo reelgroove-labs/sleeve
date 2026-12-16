@@ -86,11 +86,19 @@ struct BridgeEvent: Decodable {
     var unitsTotal:Int?
     var completedParts:Int?
     var activeParts:Int?
+    var part:String?
+    var partID:String?
     var detail:String?
     var advice: ReleaseAdvice?
     var info: ReleaseInfo?
     var audits: [ImageAudit]?
     var groups: [SuggestedGroup]?
+}
+
+struct PartTimer: Identifiable {
+    let id:String
+    let part:String
+    let started:Date
 }
 
 final class PipeReader: @unchecked Sendable {
@@ -225,6 +233,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
     @Published var lastProgressAt:Date?
     @Published var progressUnitsDone:Int?
     @Published var progressUnitsTotal:Int?
+    @Published var partTimers:[PartTimer]=[]
     @Published var activePartCount=1
     var componentPhaseClocks:[Int:(phase:String,date:Date)]=[:]
     var componentDetails:[Int:String]=[:]
@@ -513,7 +522,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
             }
             activeScanRecipe=action=="scan" ? StudioScanRecipe(inputs:rows,discogs:req["discogs"] as? String ?? "",variant:req["variant"] as? String ?? "",useNames:req["useNames"] as? Bool ?? true,useColour:req["useColour"] as? Bool ?? false,labelExpandMM:enlargeLabel ? 1 : 0) : nil
             let request=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:req,options:.prettyPrinted).write(to:request)
-            componentPhaseClocks=[:];componentDetails=[:];activePartCount=1
+            componentPhaseClocks=[:];componentDetails=[:];activePartCount=1;partTimers=[]
             busy=true;measuredProgress=nil;currentPart=nil;totalParts=nil;progressPhase="Preparing";phaseStartedAt=Date();lastProgressAt=Date();progressUnitsDone=nil;progressUnitsTotal=nil;completedParts=0;progressDetail="";cancelled=false;reportedError=false;receivedComplete=false;activeAction=action;activeLogFolder=cache;startedAt=Date();logText="";warnings=[];errorMessage=nil;stateText=action=="references" ? "Fetching Discogs photos…" : "Preparing…"
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
             else if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(action) {outputs=[];showResults=false}
@@ -549,6 +558,13 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
                     previous.audit=audit;reviews[audit.path]=previous
                 } else {reviews[audit.path]=ReviewRecord(signature:audit.signature,audit:audit)}
             }
+        case "partStarted":
+            if let id=event.partID,let part=event.part {
+                partTimers.removeAll{$0.id==id}
+                partTimers.append(PartTimer(id:id,part:part,started:Date()))
+            }
+        case "partFinished":
+            if let id=event.partID {partTimers.removeAll{$0.id==id}}
         case "progress":
             let nextIndex=event.scope=="preparation" || event.scope=="finishing" ? nil : (event.index ?? currentPart)
             if let oldIndex=currentPart,let start=phaseStartedAt {componentPhaseClocks[oldIndex]=(progressPhase,start)}
@@ -610,7 +626,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         }
     }
     func didFinish(_ status:Int32) {
-        busy=false;activePartCount=1;process=nil
+        busy=false;activePartCount=1;partTimers=[];process=nil
         if let folder=activeLogFolder{try? logText.write(to:folder.appendingPathComponent("app-log.txt"),atomically:true,encoding:.utf8)}
         if cancelled {stateText="Stopped by you"}
         else if status != 0 || !receivedComplete {
