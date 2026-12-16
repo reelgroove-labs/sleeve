@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.94</title>
+      <description>&lt;ul&gt;&lt;li&gt;Identify complete maxi inserts from the measured paper outline and both notches, even when the scan has already been cropped to a narrow border.&lt;/li&gt;&lt;li&gt;Remove confirmed coloured backing from the front and insert while preserving the original notches and printing.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.94</link>
+      <pubDate>Wed, 16 Dec 2026 11:29:55 +0000</pubDate>
+      <sparkle:version>103</sparkle:version>
+      <sparkle:shortVersionString>0.5.94</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.94/Sleeve-0.5.94-update.zip" type="application/octet-stream" length="5479366" sparkle:edSignature="/CiIMuAwcOgOMG07iHJhAMg29sNIaw05+6uj6MkRMjLOFOjYaHuxgpqCROqRpodFjaqBsvYLgbOo/vfo82tEAg==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.92</title>
       <description>&lt;ul&gt;&lt;li&gt;Check the final maxi crop against the original scans to catch unsupported steps at notches and folds.&lt;/li&gt;&lt;li&gt;Protect cardsleeve text near scanner shadows and improve alignment on straight CD label lines.&lt;/li&gt;&lt;li&gt;Improve memory handling and resume interrupted large scan jobs with their source evidence intact.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.92</link>
