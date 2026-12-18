@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.97</title>
+      <description>&lt;ul&gt;&lt;li&gt;Fits the paper edges and the fold on separate maxi-single scans and checks the exported outline against the source.&lt;/li&gt;&lt;li&gt;Improves assignment and cropping of scanned digipak panels.&lt;/li&gt;&lt;li&gt;Checks CD orientation against parallel printed rows when the initial reading is uncertain.&lt;/li&gt;&lt;li&gt;Retains a measured CD angle when the search reaches its time limit and reserves time to verify the result.&lt;/li&gt;&lt;li&gt;Verifies small photo-derived CD tilt corrections against two matching printed track rows.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.97</link>
+      <pubDate>Fri, 18 Dec 2026 17:29:00 +0000</pubDate>
+      <sparkle:version>106</sparkle:version>
+      <sparkle:shortVersionString>0.5.97</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.97/Sleeve-0.5.97-update.zip" type="application/octet-stream" length="5561356" sparkle:edSignature="dggnRDWs65dIV4P5Y05rcWp09BMhIUSy3nBi4g4/Exajv/kG4h0hrQjl2dEyNgMJPue6IwbH7cRvfxvAl+xfBg==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.96</title>
       <description>&lt;ul&gt;&lt;li&gt;Identify square cardboard sleeves against coloured backing and check for scanner shadows, exposed paper stock and folded edges against the original scan.&lt;/li&gt;&lt;li&gt;Keep small lettering near CD rims, refine the spindle opening, and remove measured reflections where they can be separated from the print.&lt;/li&gt;&lt;li&gt;Confirm disc alignment across several printed lines at two reading resolutions when needed, and use the body text to orient cardboard backs when the barcode leaves the direction uncertain.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.96</link>
