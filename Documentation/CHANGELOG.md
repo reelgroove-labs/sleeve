@@ -1,3 +1,9 @@
+# 0.5.98 — Cardboard backs and final CD alignment
+
+- Retain lettering near the bottom edge of cardboard sleeves when the original scan confirms it.
+- Straighten cardboard backs using several printed rows while keeping the full edge.
+- Verify small CD angle corrections against distinct printed lines in the rendered image.
+
 # 0.5.97 — Maxi singles, digipaks and CD orientation
 
 - Fits the paper edges and the fold on separate maxi-single scans and checks the exported outline against the source.

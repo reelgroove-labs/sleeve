@@ -795,6 +795,55 @@ def card_back_edge_inset(rgb, ppm):
     return round(np.quantile(depths[valid], .98)+.10*ppm)
 
 
+def recover_bottom_card_print(image, path, dpi):
+    """Recover a clipped line from the scan when multiple glyphs cross the cut."""
+    from PIL import Image
+    from scan_maxi_final import registered_plane, source_patch
+    from scan_review_tiles import features
+
+    ppm = dpi / 25.4
+    depth = round(.75 * ppm)
+    h, w = image.shape[:2]
+    rgb = cv.cvtColor(cv.convertScaleAbs(image, alpha=255/np.iinfo(image.dtype).max), cv.COLOR_BGR2RGB)
+    # A nearby long line is necessary before matching the source.
+    gray = cv.cvtColor(rgb[-2*depth:], cv.COLOR_RGB2GRAY)
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (2*round(.24*ppm)+1,)*2)
+    if np.count_nonzero(cv.morphologyEx(gray, cv.MORPH_BLACKHAT, kernel)[-3:] > 38) < .024*w:
+        return image, 0
+    det = cv.SIFT_create(nfeatures=4700)
+    with Image.open(path) as raw:
+        plane = registered_plane(features(Image.fromarray(rgb), det), features(raw, det))
+        if plane is None:
+            return image, 0
+        mapping = plane @ np.float64([[1,0,0],[0,1,h-depth],[0,0,1]])
+        band = source_patch(raw, mapping, w, 2*depth)
+    if band is None:
+        return image, 0
+    gray = cv.cvtColor(band, cv.COLOR_RGB2GRAY)
+    ink = cv.morphologyEx(cv.GaussianBlur(gray,(3,3),0), cv.MORPH_BLACKHAT, kernel) > 30
+    _, _, stats, _ = cv.connectedComponentsWithStats(ink.astype(np.uint8))
+    x, y, widths, heights, areas = stats[1:].T
+    end = y+heights
+    crosses = ((y < depth-1) & (end > depth+1) & (widths >= .10*ppm)
+               & (widths < 1.5*ppm) & (heights <= 1.2*ppm) & (areas > .025*ppm**2))
+    if crosses.sum() < 10 or np.ptp(x[crosses]) < .35*w:
+        return image, 0
+    extra = int(end[crosses].max()-depth+1)
+    if not 0 < extra <= .55*ppm:
+        return image, 0
+    # Require the added strip to remain on the same paper across its width.
+    inner = np.median(band[depth-4:depth],axis=(0,1))
+    outer = np.median(band[depth+extra-2:depth+extra],axis=(0,1))
+    if np.max(abs(inner-outer)) > 52 or np.ptp(inner-outer) > 24:
+        return image, 0
+    scan = cv.imread(str(path), cv.IMREAD_UNCHANGED | cv.IMREAD_IGNORE_ORIENTATION)
+    if scan is None or scan.dtype != image.dtype or scan.shape[2:] != image.shape[2:]:
+        return image, 0
+    offset = plane @ np.float64([[1,0,0],[0,1,h],[0,0,1]])
+    strip = cv.warpPerspective(scan,offset,(w,extra),flags=cv.WARP_INVERSE_MAP | cv.INTER_CUBIC)
+    return np.concatenate((image,strip),axis=0), extra
+
+
 def remove_card_back_edge(image, path, dpi):
     """Trim a measured lip after matching the cut to the original scan."""
     from PIL import Image

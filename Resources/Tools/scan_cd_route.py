@@ -1716,6 +1716,85 @@ def text_slopes(img, min_width=.18, max_width=.8):
     return out
 
 
+def rendered_cd_print_rows(gray):
+    """Find separate printed baselines on a nearly upright label, away from the rim."""
+    from scan_disc_baseline import fast_vision_rows
+
+    height, width = gray.shape
+    # Label art can hide smaller catalogue rows from OCR at full-disc scale.
+    # Preserve the full-disc rows when reading a smaller section for more evidence.
+    rows = []
+    windows = ((0., 1., 0.), (.57, .96, .07), (.06, .44, .07))
+    for top, bottom, margin in windows:
+        inset = round(margin * width)
+        first_y, last_y = round(top * height), round(bottom * height)
+        preview = gray[first_y:last_y, inset:width - inset]
+        scale = min(1.7, 1600 / max(preview.shape))
+        preview = cv2.resize(preview, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        for line in fast_vision_rows(preview, timeout=4) or ():
+            fields = line.split('\t')
+            if len(fields) != 3 or len(re.findall(r'[A-Za-z0-9]', fields[1])) < 6:
+                continue
+            try:
+                xs, ys = zip(*(tuple(map(float, point.split(','))) for point in fields[2].split(';')))
+            except ValueError:
+                continue
+            span = width - 2 * inset
+            depth = last_y - first_y
+            box = (round(inset + min(xs) * span), round(first_y + (1 - max(ys)) * depth),
+                   round(inset + max(xs) * span), round(first_y + (1 - min(ys)) * depth))
+            x0, y0, x1, y1 = box
+            center_y = (y0 + y1) / (2 * height)
+            breadth = (x1 - x0) / width
+            if (not .072 <= breadth <= .83 or not .004 * height <= y1 - y0 <= .06 * height
+                    or x1 - x0 < 3 * (y1 - y0)
+                    or any(math.hypot(x / width - .5, center_y - .5) > .47 for x in (x0, x1))
+                    or any(abs(center_y - row[0]) < .011 for row in rows)):
+                continue
+            slope = line_slope(gray, box)
+            if abs(slope) < 1.17:
+                rows.append((center_y, slope, breadth, box))
+        yield rows
+
+
+def refine_rendered_cd_print(image, render):
+    """Apply a small turn only when independent rows agree and improve in the new render."""
+    def luminance(disc):
+        gray = cv2.cvtColor(disc[:, :, :3], cv2.COLOR_BGR2GRAY)
+        if gray.dtype == np.uint16:
+            gray = (gray >> 8).astype(np.uint8)
+        return cv2.GaussianBlur(gray, (0, 0), 1.25)
+
+    gray = luminance(image)
+    for rows in rendered_cd_print_rows(gray):
+        if len(rows) < 2:
+            continue
+        cluster = max(([row for row in rows if abs(row[1] - pivot[1]) <= .18]
+                       for pivot in rows), key=lambda group: (len(group), sum(row[2] for row in group)))
+        positions, angles, widths, boxes = zip(*cluster)
+        wide = int(np.argmax(widths))
+        wide_and_separated = len(cluster) >= 2 and max(widths) >= .25 and np.ptp(positions) >= .12
+        compact_block = len(cluster) >= 5 and np.ptp(positions) >= .055
+        if not (wide_and_separated or compact_block) or len(cluster) < .6 * len(rows):
+            continue
+        tilt = round(float(angles[wide] if wide_and_separated else np.median(angles)), 2)
+        if not .25 <= abs(tilt) <= 1.05:
+            continue
+        candidate = render(tilt)
+        if candidate is None:
+            continue
+        updated = luminance(candidate)
+        dy, dx = ((new - old) / 2 for old, new in zip(gray.shape, updated.shape))
+        residuals = [line_slope(updated, (round(x0 + dx), round(y0 + dy),
+                                         round(x1 + dx), round(y1 + dy)))
+                     for x0, y0, x1, y1 in boxes]
+        residual = float(np.median(np.abs(residuals)))
+        if (residual <= .16 and residual <= .45 * abs(tilt) and max(map(abs, residuals)) <= .28
+                and (not wide_and_separated or abs(residuals[wide]) <= .12)):
+            return candidate, tilt, residual, len(boxes)
+    return None
+
+
 def finish_legacy_disc_crop(image, facts, dpi, is_cd):
     margin = int(facts.get('turn_margin_px') or 0)
     if margin:
@@ -2314,7 +2393,7 @@ def rotate_keep_all(img, deg):
     return cv2.warpAffine(src, M, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255, 0))
 
 
-def level_cardsleeve_back(image):
+def level_cardsleeve_back(image, *, preserve_edges=False):
     """Square a small print tilt only when the inset stays in unprinted paper."""
     from scan_disc_baseline import fast_vision_rows
     height, width = image.shape[:2]
@@ -2341,6 +2420,8 @@ def level_cardsleeve_back(image):
     # Inspect the complete band a rotated rectangle can lose, including corners.
     band_x, band_y = 2 * inset_x, 2 * inset_y
     borders = (gray[:band_y], gray[-band_y:], gray[:, :band_x], gray[:, -band_x:])
+    if preserve_edges:
+        return rotate_keep_all(image, -tilt), tilt
     if any(np.quantile(border, .005) < 170 for border in borders):
         return image, 0.0
     transform = cv2.getRotationMatrix2D((width / 2, height / 2), -tilt, 1)
@@ -3668,6 +3749,23 @@ def main():
             if corrected is not None:
                 img = corrected
                 trimmed = trim_dark_outer_line(img, dpi)
+        if ('cd-cardsleeve' in (fmt, result_fmt) and not fixed_opencv_turn
+                and upright.get('verdict') == 'GOOD' and not why
+                and decision.get('rotate') is None and decision.get('crop') != 'keep'):
+            turn = (upright.get('rotate_clockwise') or 0) + (upright.get('text_tilt_deg') or 0)
+
+            def render_levelled_disc(delta):
+                original = cv2.imread(crop, cv2.IMREAD_UNCHANGED) if img is base and trimmed else base
+                return scan_cd_opencv.rotate_disc(original, (turn + delta) % 360) if original is not None else None
+
+            refined = refine_rendered_cd_print(img, render_levelled_disc)
+            if refined is not None:
+                img, correction, residual, rows = refined
+                upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + correction, 2)
+                result['verified_print_angle'] = {'basis': 'parallel printed rows', 'rows': rows,
+                                                  'correction_deg': correction, 'residual_deg': round(residual, 3)}
+                result['applied'] += f'; final print baseline verified ({correction:+.2f}°)'
+                trimmed = trim_dark_outer_line(img, dpi)
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
         light_trim = trim_light_outer_line(img, dpi) if not trimmed else 0
@@ -3980,12 +4078,32 @@ def main():
             if edge:
                 result['paper_source_card_edge'] = edge
                 result['applied'] += ' trimmed the exposed stock or folded edge measured in the raw scan'
+    cardboard_back_adjusted = False
+    if ((opencv_kind == 'cardsleeve' or 'cd-cardsleeve' in (fmt, result_fmt)) and fact_part == 'back' and decision.get('crop') != 'keep'
+            and len(a.scans) == 1 and img.ndim == 3 and img.shape[2] == 3):
+        from kartonnen_single import recover_bottom_card_print
+        try:
+            img, recovered = recover_bottom_card_print(img, a.scans[0], dpi)
+        except (OSError, ValueError, cv2.error, np.linalg.LinAlgError) as error:
+            print(f'CD cardboard print check unavailable: {error}', file=sys.stderr)
+        else:
+            if recovered:
+                cardboard_back_adjusted = True
+                result['applied'] = (result.get('applied', '') + ' restored bottom lettering confirmed in the raw scan').strip()
+        if (decision.get('rotate') is None and result['upright'].get('verdict') == 'GOOD'
+                and not result['upright'].get('card_tilt_deg')):
+            img, tilt = level_cardsleeve_back(img, preserve_edges=True)
+            if tilt:
+                result['upright']['card_tilt_deg'] = tilt
+                cardboard_back_adjusted = True
+                result['applied'] = (result.get('applied', '') +
+                    f' card levelled on parallel printed text with the full edge preserved ({tilt:+.2f}°)').strip()
     if separate_maxi:
         from PIL import Image
         with Image.open(a.scans[0]) as source:
             icc = source.info.get('icc_profile')
         Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA)).save(path, dpi=(dpi, dpi), icc_profile=icc)
-    elif opencv_kind:
+    elif opencv_kind or cardboard_back_adjusted:
         scan_cd_opencv.write_png(path,img,dpi)
     else:
         if disc and img.ndim == 3 and img.shape[2] == 4:
