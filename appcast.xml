@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.98</title>
+      <description>&lt;ul&gt;&lt;li&gt;Retain lettering near the bottom edge of cardboard sleeves when the original scan confirms it.&lt;/li&gt;&lt;li&gt;Straighten cardboard backs using several printed rows while keeping the full edge.&lt;/li&gt;&lt;li&gt;Verify small CD angle corrections against distinct printed lines in the rendered image.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.98</link>
+      <pubDate>Fri, 18 Dec 2026 22:26:01 +0000</pubDate>
+      <sparkle:version>107</sparkle:version>
+      <sparkle:shortVersionString>0.5.98</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.98/Sleeve-0.5.98-update.zip" type="application/octet-stream" length="5563438" sparkle:edSignature="EqtlFQ6uG3rzXFgKrAQPS0V9e9e45vzCU5vdq/B1T6bN/uIUA+cf488Fw8qwNtLMDnSB2OAC3FKk/Kn8Be7rCg==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.97</title>
       <description>&lt;ul&gt;&lt;li&gt;Fits the paper edges and the fold on separate maxi-single scans and checks the exported outline against the source.&lt;/li&gt;&lt;li&gt;Improves assignment and cropping of scanned digipak panels.&lt;/li&gt;&lt;li&gt;Checks CD orientation against parallel printed rows when the initial reading is uncertain.&lt;/li&gt;&lt;li&gt;Retains a measured CD angle when the search reaches its time limit and reserves time to verify the result.&lt;/li&gt;&lt;li&gt;Verifies small photo-derived CD tilt corrections against two matching printed track rows.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.97</link>
