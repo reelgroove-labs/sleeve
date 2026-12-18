@@ -445,3 +445,55 @@ assert np.any((rendered[..., 0] > 200) & (rendered[..., 3] == 255))
 ambiguous = compact.copy()
 cv2.ellipse(ambiguous, center, (round(58.35*ppm),)*2, 0, 0, 90, (135,)*3, -1)
 assert dark_print_on_light_backing(ambiguous, 300) is None
+
+# A pale reflection can be local to a coloured CD. Leave the opposite arc,
+# the printed field and the centre opening pixel-identical.
+from cd_uitsnijden import trim_pale_arc_on_colour
+
+yy, xx = np.ogrid[:1450,:1450]
+distance = np.hypot(xx-725, yy-725)
+circle = np.clip(690.5-distance, 0, 1)
+circle[distance < 89] = 0
+arc_disc = np.full((1450,1450,4), (175, 131, 48, 255), np.uint8)
+arc_disc[:,:,3] = np.rint(circle*255).astype(np.uint8)
+shine = (distance >= 687) & (yy >= 725+590)
+arc_disc[shine,:3] = (214, 219, 225)
+original = arc_disc.copy()
+assert trim_pale_arc_on_colour(arc_disc,300) > 0
+assert np.array_equal(arc_disc[:725],original[:725])
+assert np.array_equal(arc_disc[distance<680],original[distance<680])
+assert np.array_equal(arc_disc[:,:,:3],original[:,:,:3])
+assert arc_disc[1414,725,3] == 0 and original[1414,725,3] == 255
+
+# A hairline on the current cut can still be connected to the plastic in
+# the source. A separate printed line and a nearby label stroke must survive.
+from cd_uitsnijden import refine_visible_plastic_arc
+
+ppm = 12
+centre = 350
+radius = 290
+yy, xx = np.ogrid[:700, :700]
+distance = np.hypot(xx-centre, yy-centre)
+alpha = np.rint(255*np.clip(radius+.5-distance, 0, 1)).astype(np.uint8)
+before = alpha.copy()
+sectors = 24
+angles = np.linspace(0, 2*np.pi, sectors*30, endpoint=False)
+depths = np.arange(-34, 18)
+radial = radius-depths[:, None]
+points = np.float32(np.dstack((centre+radial*np.cos(angles), centre-radial*np.sin(angles))))
+degrees = np.rad2deg(angles)
+shine = (degrees > 190) & (degrees < 245)
+printed_line = (degrees > 25) & (degrees < 75)
+near_letters = (degrees > 100) & (degrees < 155)
+tones = np.full((len(depths), len(angles)), 17, np.float32)
+tones[depths < -25] = 235
+tones[np.ix_((depths >= -24) & (depths <= 2), shine | near_letters)] = 115
+tones[np.ix_((depths >= 0) & (depths <= 2), printed_line)] = 115
+tones[np.ix_(depths == 5, near_letters)] = 235
+assert refine_visible_plastic_arc(alpha, distance, (centre, centre, radius), points,
+                                 tones, tones, 34, ppm, sectors) > 0
+direction = np.rad2deg(np.arctan2(centre-yy, xx-centre)) % 360
+changed = alpha != before
+assert changed.any() and np.all(alpha <= before)
+assert np.all((direction[changed] > 180) & (direction[changed] < 255))
+assert np.array_equal(alpha[distance < radius-4], before[distance < radius-4])

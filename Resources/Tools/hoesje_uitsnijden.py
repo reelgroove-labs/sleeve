@@ -155,7 +155,7 @@ def maxi_front_rotation(mask):
     return 270 if first < last else 90
 
 
-def trim_maxi_edges(image, side, *, return_transform=False):
+def trim_maxi_edges(image, side, *, return_transform=False, ignore_edge_gaps=False):
     """Square the photographed card and preserve only its two die-cut notches."""
     if side not in ("links", "rechts"):
         raise ValueError("Kies links of rechts voor de maxi-inkepingen")
@@ -163,7 +163,7 @@ def trim_maxi_edges(image, side, *, return_transform=False):
     maximum = np.iinfo(image.dtype).max
     opaque = image[:, :, 3] >= maximum // 2
 
-    def inside_line(mask, flip=False):
+    def inside_line(mask, flip=False, parallel=None):
         if flip:
             mask = mask[::-1]
         rows = np.argmax(mask, axis=0)
@@ -177,13 +177,29 @@ def trim_maxi_edges(image, side, *, return_transform=False):
         # Bias the cut very slightly into the stock, beyond small variations
         # along the straight edge and the interpolation at the alpha boundary.
         residual = points[:, 1] - (points[:, 0] * slope + intercept)
+        if ignore_edge_gaps:
+            # A local gap in dark print can push the whole edge inward.
+            # Only use the dominant continuous line to set the inset.
+            limit = max(3, .003 * mask.shape[0])
+            keep = abs(residual - np.median(residual)) <= limit
+            if keep.mean() < .60 and parallel is not None:
+                # Missing mask pixels move an edge inward. Use the opposite
+                # edge's slope to find the outer supported run on this side.
+                levels = points[:, 1] + parallel * points[:, 0]
+                keep = abs(levels - np.quantile(levels, .30)) <= limit
+            if keep.mean() < .45 or np.ptp(points[keep, 0]) < .55*np.ptp(points[:, 0]):
+                raise ValueError("Rechte papierrand onvoldoende bevestigd")
+            vx, vy, px, py = cv.fitLine(points[keep], cv.DIST_HUBER, 0, .01, .01).ravel()
+            slope = vy / vx
+            intercept = py - slope * px
+            residual = points[keep, 1] - (points[keep, 0] * slope + intercept)
         intercept += np.quantile(residual, .98) + 2.5
         return (-slope, mask.shape[0] - 1 - intercept) if flip else (slope, intercept)
 
     top = inside_line(opaque)
-    bottom = inside_line(opaque, True)
+    bottom = inside_line(opaque, True, top[0])
     left = inside_line(opaque.T)
-    right = inside_line(opaque.T, True)
+    right = inside_line(opaque.T, True, left[0])
 
     def intersection(horizontal, vertical):
         a, b = horizontal
@@ -320,7 +336,7 @@ def trim_scan_fringe(image, dpi):
     return image[top:h-bottom, left:w-right].copy(), (top, right, bottom, left)
 
 
-def crop_cover(scan, dpi, margin=.5, maxi_front=False, guide=None):
+def crop_cover(scan, dpi, margin=.5, maxi_front=False, guide=None, *, source_geometry=False):
     """Return the original pixel-depth cut and its inspection image."""
     guide = dict({"maxi_inkepingen": "links"} if maxi_front else {}, **(guide or {}))
     fringe = (0,0,0,0)
@@ -358,17 +374,32 @@ def crop_cover(scan, dpi, margin=.5, maxi_front=False, guide=None):
     if rotation not in (0, 90, 180, 270):
         raise ValueError("Rotatie moet 0, 90, 180 of 270 graden zijn")
     cut = np.ascontiguousarray(np.rot90(cut, -(rotation // 90)))
+    if source_geometry:
+        from scan_final_check import quarter_turn_matrix
+
+        to_source = (np.float64([[1, 0, x], [0, 1, y], [0, 0, 1]])
+                     @ quarter_turn_matrix(cut.shape, -rotation))
     if "maxi_inkepingen" in guide:
-        cut = trim_maxi_edges(cut, guide["maxi_inkepingen"])
+        if source_geometry:
+            cut, pose = trim_maxi_edges(cut, guide["maxi_inkepingen"], return_transform=True,
+                                       ignore_edge_gaps=guide.get('measured_print_gaps', False))
+            to_source = to_source @ np.linalg.inv(pose)
+        else:
+            cut = trim_maxi_edges(cut, guide["maxi_inkepingen"])
     if margin:
         pixels = round(margin * dpi / 25.4)
         if pixels >= min(cut.shape[:2]) / 2:
             raise ValueError("Snijmarge is te groot voor deze scan")
-        cut = inset_edges(cut, pixels)
+        cut, (left, top) = inset_edges(cut, pixels, return_origin=True)
         if guide.get("maxi_inkepingen") == "links":
             cut, fringe = trim_scan_fringe(cut, dpi)
+        if source_geometry:
+            to_source = to_source @ np.float64([[1, 0, left + fringe[3]],
+                                                 [0, 1, top + fringe[0]], [0, 0, 1]])
     marked = preview.copy()
     cv.polylines(marked, [outline.astype(np.int32)], True, (65,220,35), 2, cv.LINE_AA)
+    if source_geometry:
+        return cut, marked, fringe, to_source
     return cut, marked, fringe
 
 

@@ -1413,7 +1413,7 @@ def dark_foldout_outline(small, ppm):
     return (long, short), contour, center, angle
 
 
-def recover_light_paper_edge(gray, paper, ppm):
+def recover_light_paper_edge(gray, paper, ppm, *, weak=False):
     """Bridge pale print only across a measured, continuous paper-to-glass line."""
     cols = np.flatnonzero(paper.any(axis=0))
     if len(cols) < 40 * ppm:
@@ -1442,10 +1442,18 @@ def recover_light_paper_edge(gray, paper, ppm):
         if np.max(depth[a:b] - line[a:b]) < .5 * ppm:
             continue
         anchors = np.r_[a-support_width:a, b:b+support_width]
-        fitted = np.polyval(np.polyfit(cols[anchors], depth[anchors], 1), cols[a:b])
-        if np.max(abs(fitted - line[a:b])) > .4 * ppm:
-            continue
         x = cols[a:b]
+        fitted = np.polyval(np.polyfit(cols[anchors], depth[anchors], 1), x)
+        if weak:
+            # Pale print can leave a deep opening in the threshold mask.
+            # Look for the paper wall near the line supported by the rest
+            # of the long edge, even when the close anchors have drifted.
+            near = measure_light_foldout_line(gray, x, dy/dx, y0-x0*dy/dx, ppm, reach=1.0)
+            if near is None:
+                continue
+            fitted = near + x * dy/dx
+        elif np.max(abs(fitted - line[a:b])) > .4 * ppm:
+            continue
         y = np.rint(fitted).astype(int)
         # White print still casts a thin edge shadow on a pale scanner
         # backing. An actual cut-out has exposed backing at this position.
@@ -1457,28 +1465,43 @@ def recover_light_paper_edge(gray, paper, ppm):
         wall = np.min(gray[y[:, None]+edge, x[:, None]], axis=1)
         evidence = (backing >= 215) & (backing-wall >= 5)
         blocks = np.array_split(evidence, max(1, len(x)//max(2, round(ppm))))
-        if min(np.mean(block) for block in blocks) < .65:
+        if not weak and min(np.mean(block) for block in blocks) < .65:
             continue
         for column, start, stop in zip(x, y, depth[a:b]):
             paper[start:stop, column] = 1
 
 
-def foldout_outline(small, ppm):
-    """Measure a complete folded outside on either dark or light backing."""
-    dark = dark_foldout_outline(small, ppm)
-    if dark is not None:
-        return dark
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    frame = sorted(np.array(gray.shape) / ppm)
-    if not (112 <= frame[0] <= 150 and 258 <= frame[1] <= 330):
+def measure_light_foldout_line(gray, columns, slope, estimate, ppm, *, reach):
+    """Local source gradients along a continuous edge on pale backing."""
+    columns = columns[::max(1, round(.18*ppm))]
+    if len(columns) < 9:
         return None
-    border = [np.median(edge) for edge in (gray[0], gray[-1], gray[:, 0], gray[:, -1])]
-    light = [value for value in border if value >= 220]
-    if len(light) < 3 or np.ptp(light) > 25:
+    radius = max(1, round(.18*ppm))
+    step = max(.5, .04*ppm)
+    offsets = np.arange(estimate-reach*ppm, estimate+reach*ppm+step, step)
+    rows = np.rint(offsets[:, None] + slope*columns).astype(int)
+    valid = (rows >= radius) & (rows+radius < gray.shape[0])
+    rows = np.clip(rows, radius, gray.shape[0]-radius-1)
+    exterior = gray[rows-radius, columns].astype(np.float32)
+    interior = gray[rows+radius, columns].astype(np.float32)
+    drop = np.where(valid & (exterior >= 205), np.clip(exterior-interior, 0, 25), 0)
+    thirds = np.array_split(drop, 3, axis=1)
+    support = np.min([np.mean(block >= 4, axis=1) for block in thirds], axis=0)
+    strength = np.mean(drop, axis=1)
+    best = int(np.argmax(np.where(support >= .55, strength, 0)))
+    if support[best] < .55 or strength[best] < 5:
         return None
+    return offsets[best]
+
+
+def foldout_on_light(gray, ppm, backing, contrast, rail=False):
     width = max(3, round(.7 * ppm) | 1)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (width, width))
-    mask = np.uint8(gray < np.median(light) - 42)
+    mask = np.uint8(gray < backing - contrast)
+    # Temporarily omit a dark rail while finding the main sheet. Restore the
+    # side only if a straight paper edge is measurable in the original pixels.
+    reach = round(3 * ppm) if rail else 0
+    mask[:, :reach] = 0
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     if not contours:
@@ -1493,13 +1516,108 @@ def foldout_outline(small, ppm):
         return None
     paper = np.zeros_like(gray)
     cv2.drawContours(paper, [contour], -1, 1, cv2.FILLED)
+    if rail and not restore_foldout_rail_edge(gray, paper, reach, ppm):
+        return None
     for field, face in ((gray, paper), (gray[::-1], paper[::-1]),
                         (gray.T, paper.T), (gray.T[::-1], paper.T[::-1])):
-        recover_light_paper_edge(field, face, ppm)
+        recover_light_paper_edge(field, face, ppm, weak=contrast < 42)
     contour = max(cv2.findContours(paper, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0],
                   key=cv2.contourArea)
     angle = (angle + (90 if w < h else 0) + 90) % 180 - 90
     return (long, short), contour, center, angle
+
+
+def restore_foldout_rail_edge(gray, paper, reach, ppm):
+    """Measure the edge beside the rail using the direction of the long edges."""
+    h, w = gray.shape
+    columns = np.arange(round(.24*w), round(.76*w), max(1, round(ppm)))
+    body = paper[:, columns]
+    if not body.any(axis=0).all():
+        return False
+    top = body.argmax(axis=0)
+    bottom = h-1-body[::-1].argmax(axis=0)
+    angle = np.mean([np.polyfit(columns, edge, 1)[0] for edge in (top, bottom)])
+    if abs(angle) > .09:
+        return False
+    # Both ends of the narrow strip continue from measured edges next to it.
+    # Use the long-edge slope to avoid tilting a tiny crop towards individual
+    # dark spots along the edge of a pale barcode flap.
+    ends = np.arange(reach+round(.6*ppm), round(17*ppm))
+    top_y = measure_light_foldout_line(gray, ends, angle, np.median(top-angle*columns), ppm, reach=3.5)
+    lower = measure_light_foldout_line(gray[::-1], ends, -angle,
+                                      h-1-np.median(bottom-angle*columns), ppm, reach=3.5)
+    if top_y is None or lower is None:
+        return False
+    bottom_y = h-1-lower
+    rows = np.arange(round(top_y+5*ppm), round(bottom_y-5*ppm), max(1, round(.7*ppm)))
+    if len(rows) < 20:
+        return False
+    center_y = (top_y+bottom_y)/2
+    gray_strip = cv2.GaussianBlur(gray[:, :round(6*ppm)].astype(np.float32), (0, 0), max(.5, .10*ppm))
+    radius = max(1, round(.14*ppm))
+    gradient = abs(gray_strip[:, 2*radius:] - gray_strip[:, :-2*radius])
+    center_x = np.arange(.3*ppm, reach+ppm, .5)
+    line = center_x[:, None] - angle * (rows-center_y)
+    x = np.rint(line-radius).astype(int)
+    valid = (x >= 0) & (x < gradient.shape[1])
+    measured = gradient[rows, np.clip(x, 0, gradient.shape[1]-1)] * valid
+    thirds = np.array_split(measured, 3, axis=1)
+    support = np.min([np.mean(block >= 10, axis=1) for block in thirds], axis=0)
+    strength = np.min([np.mean(np.minimum(block, 42), axis=1) for block in thirds], axis=0)
+    best = int(np.argmax(np.where(support >= .72, strength, 0)))
+    if support[best] < .72 or strength[best] < 15:
+        return False
+    # If two distinct source lines fit equally well, the paper boundary is
+    # ambiguous and the crop must stay unavailable.
+    alternatives = abs(center_x-center_x[best]) > .45*ppm
+    if np.any(alternatives & (support >= .72) & (strength >= .94*strength[best])):
+        return False
+    y, x = np.ogrid[:h, :ends[-1]+1]
+    side = center_x[best] - angle*(y-center_y)
+    top_at_x, bottom_at_x = top_y + angle*x, bottom_y + angle*x
+    if side[round(top_y):round(bottom_y)+1].min() < .20*ppm:
+        return False
+    extension = (x >= side) & (y >= top_at_x) & (y <= bottom_at_x)
+    paper[:, :extension.shape[1]] |= extension
+    return True
+
+
+def foldout_outline(small, ppm):
+    """Measure a complete folded outside on either dark or light backing."""
+    dark = dark_foldout_outline(small, ppm)
+    if dark is not None:
+        return dark
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    frame = sorted(np.array(gray.shape) / ppm)
+    if not (112 <= frame[0] <= 150 and 258 <= frame[1] <= 330):
+        return None
+    border = [np.median(edge) for edge in (gray[:, 0], gray[0], gray[:, -1], gray[-1])]
+    light = [value for value in border if value >= 220]
+    if len(light) < 3 or np.ptp(light) > 25:
+        return None
+    backing = np.median(light)
+    outline = foldout_on_light(gray, ppm, backing, 42)
+    if outline is None:
+        outline = foldout_on_light(gray, ppm, backing, 20)
+    if outline is not None:
+        return outline
+    dark_sides = [side for side, value in enumerate(border) if value < 35]
+    if len(dark_sides) == 1:
+        turns = dark_sides[0]
+        rotated = np.rot90(gray, turns)
+        if np.median(rotated[:, round(3*ppm)]) >= 70:
+            found = foldout_on_light(rotated, ppm, backing, 20, rail=True)
+            if found is not None:
+                # Put the contour back in the unchanged source frame.
+                mask = np.zeros_like(rotated)
+                cv2.drawContours(mask, [found[1]], -1, 1, cv2.FILLED)
+                contour = max(cv2.findContours(np.rot90(mask, -turns).copy(), cv2.RETR_EXTERNAL,
+                                              cv2.CHAIN_APPROX_SIMPLE)[0], key=cv2.contourArea)
+                center, (w, h), angle = cv2.minAreaRect(contour)
+                long, short = sorted((w / ppm, h / ppm), reverse=True)
+                angle = (angle + (90 if w < h else 0) + 90) % 180 - 90
+                return (long, short), contour, center, angle
+    return None
 
 
 def front_on_foldout(corners, outline, ppm):
@@ -1541,8 +1659,16 @@ def matching_dark_maxi_profiles(first, second):
     return False
 
 
-def compact_maxi_outline(small, ppm):
+def compact_maxi_outline(small, ppm, *, frame_inset=0, preserve_dark_print=False, joined_print=False):
     """Recognize the two notches of a complete maxi leaf on coloured backing."""
+    if frame_inset:
+        interior = small[frame_inset:-frame_inset, frame_inset:-frame_inset]
+        result = compact_maxi_outline(interior, ppm, preserve_dark_print=preserve_dark_print,
+                                      joined_print=joined_print)
+        if result is None:
+            return None
+        kind, dimensions, contour = result
+        return kind, dimensions, contour + frame_inset
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
     height, width = lab.shape[:2]
     band = max(3, round(1.0 * ppm))
@@ -1553,10 +1679,23 @@ def compact_maxi_outline(small, ppm):
     colour = np.median(samples, axis=0)
     if np.linalg.norm(colour[1:] - 128) < 12 or np.max(np.linalg.norm(samples[:, 1:] - colour[1:], axis=1)) > 5:
         return None
-    background = (np.linalg.norm(lab[:, :, 1:] - colour[1:], axis=2) < 9).astype(np.uint8)
+    background = np.linalg.norm(lab[:, :, 1:] - colour[1:], axis=2) < 9
+    if preserve_dark_print:
+        # A saturated illustration can share the backing's hue while being
+        # substantially darker. Keep that ink in the paper silhouette.
+        background &= lab[:, :, 0] > colour[0] - 24
+    if joined_print:
+        background &= abs(lab[:, :, 0] - colour[0]) < 22
+    background = background.astype(np.uint8)
     gap = max(1, round(.34 * ppm))
     background = cv2.morphologyEx(background, cv2.MORPH_CLOSE, np.ones((2 * gap + 1, 2 * gap + 1), np.uint8))
-    _, labels = cv2.connectedComponents(1 - background)
+    foreground = 1 - background
+    if joined_print:
+        # Bridge gaps in dense print at the paper's edge while testing the
+        # measured dimensions and both notches below.
+        n = 2 * round(2.6 * ppm) + 1
+        foreground = cv2.morphologyEx(foreground, cv2.MORPH_CLOSE, np.ones((n, n), np.uint8))
+    _, labels = cv2.connectedComponents(foreground)
     touching = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
     enclosed = (~np.isin(labels, touching)).astype(np.uint8)
     contours, _ = cv2.findContours(enclosed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -1577,12 +1716,14 @@ def compact_maxi_outline(small, ppm):
     profile = dark_maxi_profile(((long, short), outline, center, angle), ppm)
     # A true flap has a narrower, sustained plateau on both long edges,
     # at the same end. Reject rectangular tray cards and stray edge gaps.
-    if np.quantile(np.abs(profile[:, 40:88]), .90) > .65:
+    if np.quantile(np.abs(profile[:, 40:88]), .90) > (.95 if joined_print else .65):
         return None
     for end in (profile, profile[:, ::-1]):
         depth = np.median(end[:, 4:13], axis=1)
+        flat_end = np.abs(end[:, 95:116])
         if (np.all((.75 <= depth) & (depth <= 4.0))
-                and np.max(np.abs(end[:, 95:116])) <= .65
+                and np.quantile(flat_end, .90) <= .65
+                and np.max(flat_end) <= (1.35 if joined_print else .65) + 1 / ppm
                 and abs(depth[0] - depth[1]) <= 1.0):
             return part, (long, short), outline
     return None

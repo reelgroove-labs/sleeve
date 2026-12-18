@@ -1,3 +1,11 @@
+# 0.5.97 — Maxi singles, digipaks and CD orientation
+
+- Fits the paper edges and the fold on separate maxi-single scans and checks the exported outline against the source.
+- Improves assignment and cropping of scanned digipak panels.
+- Checks CD orientation against parallel printed rows when the initial reading is uncertain.
+- Retains a measured CD angle when the search reaches its time limit and reserves time to verify the result.
+- Verifies small photo-derived CD tilt corrections against two matching printed track rows.
+
 # 0.5.96 — Cardboard sleeves and CD edges
 
 - Identify square cardboard sleeves against coloured backing and check for scanner shadows, exposed paper stock and folded edges against the original scan.

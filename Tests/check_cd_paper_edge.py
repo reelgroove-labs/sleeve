@@ -1,7 +1,9 @@
 """Preserve printed CD artwork when the legacy shadow trim runs too deep."""
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
@@ -267,6 +269,20 @@ print('Maxi measured shelves and binary fallback keep source-supported fractiona
 
 # A shoulder is two ledges and one diagonal, sharing the measured intersections.
 from scan_maxi_geometry import candidate_shoulder, connected_profile, fit_edge_geometry
+from scan_loose_maxi_geometry import fit_edge
+
+# A near-square insert can have a notch very close to the paper corner.
+# Its outer ledge is too short for the usual wide-flap measurement.
+corner_ppm = 600 / 25.4
+corner_width = round(121 * corner_ppm)
+corner_x = np.arange(round(.60 * corner_ppm), corner_width - round(.60 * corner_ppm), 4)
+corner_y = 2 * corner_ppm * np.clip((3.3 * corner_ppm - (corner_width - 1 - corner_x)) / (2 * corner_ppm), 0, 1)
+_, corner_details = fit_edge(corner_x, corner_y, corner_width, corner_ppm, allow_notches=True, near_corner=True)
+assert set(corner_details['ends']) == {'end'}
+assert abs(corner_details['ends']['end']['shoulder'][0] / corner_ppm - 2) < .05
+_, straight_details = fit_edge(corner_x, np.zeros_like(corner_y), corner_width, corner_ppm,
+                               allow_notches=True, near_corner=True)
+assert not straight_details['ends']
 
 x = np.arange(600)
 physical = np.maximum(6., np.minimum(60., 60. - .67 * (x-200)))
@@ -404,3 +420,61 @@ new_trim, lines = recover_spread_print(scanned_spread, bounds, old_trim, 600 / 2
 assert new_trim == (11, 0, 0, 0) and set(lines) == {0}, (new_trim, lines.keys())
 assert 10 < lines[0].min() < lines[0].max() < 16
 assert recover_spread_print(blank_spread, bounds, old_trim, 600 / 25.4) == (old_trim, {})
+
+# An almost white area that reaches the scan background must not become
+# a hole in the paper, and the manufactured notches must stay transparent.
+from scan_loose_maxi import scanned_panel
+
+
+def pale_maxi_scan(role):
+    rng = np.random.default_rng(42)
+    front = role == 'front'
+    width, height = (1810 if front else 1495), 1416
+    left, top = 37, 28
+    right, bottom = left+width-1, top+height-1
+    inset, shoulder = 16, 20
+    fold = left+(355 if front else 1255)
+    if front:
+        corners = [(left, top+inset), (fold, top+inset), (fold+shoulder, top), (right, top),
+                   (right, bottom), (fold+shoulder, bottom), (fold, bottom-inset), (left, bottom-inset)]
+    else:
+        corners = [(left, top), (fold, top), (fold+shoulder, top+inset), (right, top+inset),
+                   (right, bottom-inset), (fold+shoulder, bottom-inset), (fold, bottom), (left, bottom)]
+    scan = np.full((bottom+top+3, right+left+1, 3), 247, np.uint8)
+    paper = np.zeros(scan.shape[:2], np.uint8)
+    cv2.fillPoly(paper, [np.int32(corners)], 1)
+    y, x = np.indices(paper.shape)
+    grey = np.uint8(np.clip(100+20*np.sin(x/87)+13*np.cos(y/57)+rng.normal(0,7,paper.shape),0,255))
+    ink = cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR)
+    ink[top+260:top+530, :left+70] = 246
+    ink[:top+70, left+557:left+774] = ink[bottom-69:, left+557:left+774] = 246
+    ink[:, left] = 180
+    ink[top, :] = 190
+    for _ in range(160):
+        x = int(rng.integers(left+170, right-170))
+        y = int(rng.integers(top+140, bottom-140))
+        cv2.circle(ink, (x, y), int(rng.integers(3,27)), (int(rng.integers(80,230)),)*3, -1)
+    scan[paper != 0] = ink[paper != 0]
+    return scan
+
+
+for role in ('front', 'insert'):
+    scan = pale_maxi_scan(role)
+    height, width = scan.shape[:2]
+    pose = cv2.getRotationMatrix2D((width/2, height/2), -.70, 1)
+    tilted = cv2.warpAffine(scan, pose, (width,height), flags=cv2.INTER_CUBIC, borderValue=(247,247,247))
+    for source in (scan, tilted):
+        with patch('scan_loose_maxi.upright_score', side_effect=[2000,0]):
+            found = scanned_panel(source, 300)
+        assert found is not None, role
+        part, cut, evidence = found
+        side, opposite = ('start','end') if role == 'front' else ('end','start')
+        assert part == role and evidence['white_backing'] is True
+        assert set(evidence['edges']['top']['ends']) == {side}
+        assert set(evidence['edges']['bottom']['ends']) == {opposite}
+        assert cut[4, 90 if role == 'front' else -90, 3] == 0
+        assert cut[8, cut.shape[1]//2, 3] == 255
+        assert cut[350, 8, 3] == 255
+    assert scanned_panel(scan[:,39:],300) is None
+
+print('White maxi scans retain pale print and both notches, while frame-clipped paper is refused.')

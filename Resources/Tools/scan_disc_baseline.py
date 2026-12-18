@@ -387,3 +387,82 @@ def faint_track_turn(image, release_words, *, photo_aligned=False):
             turn = -angle if photo_aligned else (90 * quarter - angle) % 360
             votes.append((round(turn, 2), found))
     return votes[0] if len(votes) == 1 else None
+
+
+def numbered_print_turn(image, tracks, *, unknown_direction=False):
+    """Match numbered release tracks and measure their ink at a useful OCR angle."""
+    names = {int(t['position']): normal(t['title'].split('(', 1)[0])
+             for t in tracks if str(t.get('position', '')).isdecimal() and t.get('title')}
+    if len(names) < 3:
+        return None
+    size = image.shape[0]
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    gray = cv2.convertScaleAbs(gray, alpha=255/np.iinfo(gray.dtype).max)
+    border = round(.13*size)
+    extent = size-2*border
+    clahe = cv2.createCLAHE(3, (12, 12))
+
+    def observe(quarter, seed):
+        view = np.rot90(gray, -quarter)
+        affine = cv2.getRotationMatrix2D((size/2, size/2), seed, 1)
+        turned = cv2.warpAffine(view, affine, (size,size)) if seed else np.ascontiguousarray(view)
+        low = cv2.GaussianBlur(turned, (0,0), 12).astype(np.float32)
+        enhanced = np.clip((turned-low)*4+210,0,255).astype(np.uint8)
+        contrasted = clahe.apply(turned)
+        candidates = []
+        for image in (enhanced, contrasted):
+            rows = fast_vision_rows(image[border:-border,border:-border], timeout=4)
+            votes = {}
+            for row in rows or ():
+                fields = row.split('\t')
+                if len(fields) != 3:
+                    continue
+                text = fields[1]
+                match = re.match(r'^\s*([1-9Il])[.)\s]*', text)
+                if not match:
+                    continue
+                number = int(match[1].replace('I','1').replace('l','1'))
+                name = names.get(number, '')
+                body = normal(text[match.end():])
+                if len(name) < 4 or len(body) < len(name):
+                    continue
+                if difflib.SequenceMatcher(None, name, body[:len(name)]).ratio() < .76:
+                    continue
+                try:
+                    xs, ys = zip(*(tuple(map(float,p.split(','))) for p in fields[2].split(';')))
+                except ValueError:
+                    continue
+                box = (round(border+min(xs)*extent), round(border+(1-max(ys))*extent),
+                       round(border+max(xs)*extent), round(border+(1-min(ys))*extent))
+                x0,y0,x1,y1 = box
+                if not (.065*size <= x1-x0 <= .60*size and .007*size <= y1-y0 <= .055*size):
+                    continue
+                if max(math.hypot(x/size-.5,y/size-.5) for x in (x0,x1) for y in (y0,y1)) > .45:
+                    continue
+                angle = straight_ink_angle(image, box, .004, reach_fraction=.017)
+                if angle is not None:
+                    votes[number] = (angle, (y0+y1)/2, text)
+            for angle, _, _ in votes.values():
+                group = [v for _, v in sorted(votes.items()) if abs(v[0]-angle) <= .34]
+                if len(group) >= 2 and all(b[1]-a[1] > .013*size for a,b in zip(group,group[1:])):
+                    candidates.append((len(group), float(np.median([v[0] for v in group])),
+                                       [v[2] for v in group]))
+        if not candidates:
+            return None
+        count, tilt, found = max(candidates, key=lambda a:a[0])
+        if any(other_count >= count and abs(other-tilt) > .6 for other_count,other,_ in candidates):
+            return None
+        return round(90*quarter-seed-tilt,2), found
+
+    if not unknown_direction:
+        # Keep a close photo alignment when corroborating print is already
+        # level. A slanted photo can need a larger correction.
+        direct = observe(0,0)
+        if direct is not None and abs(direct[0]) <= .55:
+            return direct
+    for quarter in ((1,3,2,0) if unknown_direction else (0,)):
+        for seed in (5,-5,0) if unknown_direction else (5,-5):
+            result = observe(quarter,seed)
+            if result is not None:
+                return result
+    return None

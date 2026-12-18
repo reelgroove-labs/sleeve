@@ -33,6 +33,7 @@ SMALL = 100
 SAME_CARD_MM = 8.0
 MAXI_FRONT = ((150, 172), (115, 132))   # maxi single: front card with flap (Together Alone IT: 166 x 128 on the scan)
 MAXI_INSIDE = ((124, 138), (115, 128))  # inside of that card: square + narrow strip (Together Alone IT: 132 x 126)
+MAXI_CANDIDATE_PACKAGING = ('maxi', 'auto', 'unknown', 'jewel', 'slimjewel', None)
 MAXI_FLAP_MAX = 40                # the flap of that front card beyond the sleeve photo (Everything, Hail: about 36 mm)
 COVER_MIN = 40                    # matches with the Discogs sleeve photo (as in scan_slots)
 COVER_SIZE = 0.10                 # the sleeve photo covers the size of the card to within 10%
@@ -62,6 +63,11 @@ class Scan:
     full_outside: bool = False   # complete folded sheet with a registered front on one panel
     repeat_print: bool = False   # same disc printing on a separate exposure
     dark_maxi: object = None   # measured long-edge profiles of a complete dark-backed card
+
+    digipak_panel: bool = False   # four source-confirmed edges of a single panel
+    compact_maxi: str = None     # 'front' or 'insert' by physical outline, independent of printed side
+    maxi_mm: tuple = None        # dimensions of the complete paper measured from its outline
+    print_credits: int = 0       # distinct production or publishing terms on the printed panel
 
     @property
     def long(self):
@@ -128,7 +134,9 @@ def codes_in(text):
     return out
 
 
+J_CARD = re.compile(r'\bj[\s\-‐‑–]*card\b(?:\s+sleeve\b)?', re.IGNORECASE)
 CD_PACKAGING = [  # (key, words Discogs uses for it), specific first; a digisleeve is not a digipak (no tray)
+    ('maxi', ['j-card']),
     ('superjewel', ['super jewel']), ('slimjewel', ['slim jewel', 'slimline']), ('digisleeve', ['digisleeve']),
     ('digipak', ['digipak', 'digipack', 'digifile']),
     ('cardsleeve', ['cardboard sleeve', 'card sleeve', 'paper sleeve', 'cardsleeve', 'card wallet', 'cardboard wallet']),
@@ -139,7 +147,9 @@ def cd_packaging(fmt_names, texts):
     """Packaging from the Discogs text. If the text mentions several, the one after "issued in / comes in / housed in
     / released in / packaged in" counts (Trails of Fails 23252102: "...following the misprinted Digipak release.
     Issued in a regular jewel case.")."""
-    blob = ' '.join(texts).lower()
+    # Normalize J-card before looking for "card sleeve", which is otherwise
+    # also a substring of the folded jewel-case insert's name.
+    blob = J_CARD.sub('j-card', ' '.join(texts).lower())
     found = [k for k, words in CD_PACKAGING if any(w in blob for w in words)]
     if len(found) > 1:
         m = re.search(r'(?:issued|comes|came|housed|released|packaged|presented)\s+in\s+(?:an?\s+|the\s+)?([^.;,]{0,40})', blob)
@@ -269,6 +279,116 @@ def is_exact_panel_crop(spread_path, panel_path):
     return False
 
 
+def measured_maxi_groups(scans):
+    """Assign a measured flap, its facing insert and any confirmed reverse panels."""
+    wide = [s for s in scans if s.compact_maxi == 'front']
+    fronts = [s for s in wide if s.cover >= COVER_MIN and cover_fits_maxi_leaf(s)]
+    if len(fronts) != 1:
+        return []
+    front = fronts[0]
+    _, height = front.maxi_mm or (front.long, front.short)
+    narrow = [s for s in scans if s.compact_maxi == 'insert'
+              and abs((s.maxi_mm or (s.long, s.short))[1] - height) <= 1.5]
+    if not narrow:
+        # A separate, square track sheet can be smaller than the notched
+        # insert, but must have the same height as the measured flap.
+        narrow = [s for s in scans if not s.compact_maxi and s.maxi_mm and s.tracks >= 2
+                  and abs(s.maxi_mm[1] - height) <= 1.5]
+    if len(narrow) == 1:
+        insert = narrow[0]
+        reverse = []
+    elif len(narrow) == 2:
+        credits = [s for s in narrow if s.tracks >= 2 or s.print_credits >= 3]
+        if not credits:
+            credits = [s for s in narrow if s.tracks > 0]
+        wider_reverse = [s for s in wide if s is not front and s.cover < COVER_MIN
+                         and maxi_panels_match(s, front)]
+        if len(credits) != 1 or len(wider_reverse) != 1 or not maxi_panels_match(*narrow):
+            return []
+        insert = credits[0]
+        reverse = [(wider_reverse[0], 'inside_01', 'the matching wide panel is the reverse of the maxi front'),
+                   (next(s for s in narrow if s is not insert), 'inside_02',
+                    'the matching narrow panel is the reverse of the maxi insert')]
+    else:
+        return []
+    insert_reason = ('the measured notched panel of the same height identifies the maxi insert'
+                     if insert.compact_maxi else 'the separate square track sheet matches the height of the maxi front')
+    if reverse:
+        insert_reason = 'the production credits identify the insert among the two matching narrow maxi panels'
+    groups = [(front, 'front', 'the cover photo matches the measured maxi paper and its flap'),
+              (insert, 'insert', insert_reason), *reverse]
+    extras = [s for s in scans if not s.sticker and s.on_glass and not s.compact_maxi
+              and 70 <= s.short <= 106 and 100 <= s.long <= 160 and s.short <= height - 12]
+    groups.extend((scan, 'extra', 'a separate piece of print, smaller than both measured maxi panels') for scan in extras)
+    return groups
+
+
+def maxi_panels_match(a, b):
+    return all(abs(x-y) <= 1.5 for x, y in zip(a.maxi_mm or (a.long, a.short), b.maxi_mm or (b.long, b.short)))
+
+
+def cover_fits_maxi_leaf(scan):
+    if not scan.cover_mm:
+        return cover_fits(scan)
+    width, height = scan.maxi_mm or (scan.long, scan.short)
+    photo_width, photo_height = scan.cover_mm
+    return abs(photo_height-height) <= COVER_SIZE*height and -1 <= width-photo_width <= MAXI_FLAP_MAX
+
+
+def same_back_print(first, second):
+    """Register the print across the panel, beyond the shared barcode."""
+    import tempfile
+    import numpy as np
+    import scan_dpi
+    import scan_discogs as D
+    import scan_slots as V
+
+    with tempfile.TemporaryDirectory() as work:
+        a, a_scale = V.thumb(first.path, work)
+        b, b_scale = V.thumb(second.path, work)
+    if a is None or b is None:
+        return False
+    a_ppm = scan_dpi.read(first.path)*a_scale
+    b_ppm = scan_dpi.read(second.path)*b_scale
+    if not a_ppm or not b_ppm:
+        return False
+    for matches, _, transform, coverage in D.matches(a, [b], with_coverage=True):
+        scale = np.hypot(transform[0, 0], transform[1, 0])*a_ppm/b_ppm
+        if matches >= 80 and coverage >= .28 and .97 <= scale <= 1.03:
+            return True
+    return False
+
+
+def separate_digipak_panels(scans, release):
+    """Identify loose outer and inner panels from physical and printed evidence."""
+    panels = [s for s in scans if s.digipak_panel]
+    backs = [s for s in panels if has_barcode(s, release)]
+    fronts = [s for s in panels if s not in backs and s.cover >= COVER_MIN and s.cover_mm
+              and -4 <= s.long - s.cover_mm[0] <= 38
+              and abs(s.short-s.cover_mm[1]) <= s.short*COVER_SIZE]
+    if len(fronts) != 1 or not backs:
+        return []
+    front = fronts[0]
+    back = max(backs, key=lambda s: s.long)
+    other_backs = [s for s in backs if s is not back]
+    if abs(front.short-back.short) > 2.5 or any(
+            abs(s.short-back.short) > 2 or not same_back_print(s, back) for s in other_backs):
+        return []
+    insides = [s for s in panels if s not in backs and s is not front and s.cover < COVER_MIN
+               and abs(s.short-back.short) <= 2.5]
+    back_reason = 'a measured digipak panel carries the release barcode'
+    if other_backs:
+        back_reason += '; the widest exposure of the registered back print retains the spine strips'
+    return [
+        (front, 'front', 'the registered cover photo fills the measured panel up to the spine'),
+        (back, 'back', back_reason),
+        *((scan, 'reference', 'the same back print is registered on the wider exposure')
+          for scan in other_backs),
+        *((scan, f'inside_{n:02d}', 'a separate measured panel matches the outer panels in height')
+          for n, scan in enumerate(insides, 1)),
+    ]
+
+
 def classify(scans, release):
     """[part, [paths], reason] per slot, in scan order."""
     part, why = {}, {}
@@ -306,13 +426,37 @@ def classify(scans, release):
             other = next(s for s in spreads if s is not outside[0])
             put(other, 'inside', 'the other full-width spread of the opened package')
 
+        if discs and len(free()) > 2:
+            separated = separate_digipak_panels(free(), release)
+            if separated:
+                for scan, role, evidence in separated:
+                    put(scan, role, evidence)
+                return [[part.get(s.path, 'unknown'), [s.path], why.get(s.path, NO_FACT)] for s in scans]
+
+    if packaging in ('digipak', 'digisleeve') and len(discs) == 1 and len(free()) == 2:
+        from scan_digipak import panel_size
+
+        panels = [s for s in free() if s.digipak_panel]
+        backs = [s for s in panels if panel_size(s.long, s.short, 'back') and has_barcode(s, release)]
+        if len(panels) == 2 and len(backs) == 1:
+            back = backs[0]
+            front_panel = next(s for s in panels if s is not back)
+            if abs(front_panel.short - back.short) <= 2 and back.long - 2 <= front_panel.long <= back.long + 16:
+                put(back, 'back', 'a measured digipak panel carries the release barcode')
+                put(front_panel, 'front', 'the other measured digipak panel matches the back height')
+
     if len(discs) == 1 and len(free()) == 1 and free()[0].full_outside:
         put(free()[0], 'outside', 'the complete folded outside is on one sheet: the registered front, spine and adjoining panel')
 
     # An opening can put an extra panel on the glass. Use the paired scans
     # only when they show opposite complete leaves of the same fold.
     front = None
-    if packaging in ('maxi', 'slimjewel', 'jewel', 'unknown', None):
+    if len(discs) == 1 and packaging in MAXI_CANDIDATE_PACKAGING:
+        for scan, role, evidence in measured_maxi_groups(free()):
+            put(scan, role, evidence)
+            if role == 'front':
+                front = scan
+    if not front and packaging in ('maxi', 'slimjewel', 'jewel', 'unknown', None):
         fronts = [s for s in free() if s.opened == 'front']
         measured_front = None
         if len(fronts) == 1:
@@ -359,6 +503,13 @@ def classify(scans, release):
         elif first.dark_maxi is not None and second.dark_maxi is not None and same_card(first, second, tol=1.5):
             for scan in (first, second):
                 put(scan, 'unknown', 'two maxi-sized scans, but opposite sides are not confirmed')
+
+    if not front and packaging in ('maxi', 'auto', 'unknown', None) and len(discs) == 1 and len(free()) == 2:
+        measured_pair = separate_maxi_pair(free(), release)
+        if measured_pair is not None:
+            front, insert = measured_pair
+            put(front, 'front', 'both long edges confirm the wider maxi front and its flap')
+            put(insert, 'insert', 'both long edges confirm the narrower folded insert paired with the maxi front')
 
     # 2. front
     cover = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
@@ -429,10 +580,10 @@ def classify(scans, release):
     # 3b. maxi single: one card; outside the front with flap, inside the credits with a narrow strip (owner, 29 Nov)
     if front and not any(p == 'insert' for p in part.values()) and \
             MAXI_FRONT[0][0] <= front.long <= MAXI_FRONT[0][1] and MAXI_FRONT[1][0] <= front.short <= MAXI_FRONT[1][1]:
-        inside = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1] and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
-        if len(inside) == 1:
-            put(inside[0], 'insert', 'the inside of the maxi-single front card (flap on the front, narrow strip inside)')
-        elif not inside:
+        candidates = [s for s in free() if MAXI_INSIDE[0][0] <= s.long <= MAXI_INSIDE[0][1] and MAXI_INSIDE[1][0] <= s.short <= MAXI_INSIDE[1][1]]
+        if len(candidates) == 1:
+            put(candidates[0], 'insert', 'the inside of the maxi-single front card (flap on the front, narrow strip inside)')
+        elif not candidates:
             # When the generic edge finder misses the card, its size is still
             # that of the glass. Check the insert outline before assigning it.
             outlines = [s for s in free() if can_show_open_insert(s) and has_maxi_insert_outline(s.path)]
@@ -474,6 +625,42 @@ def classify(scans, release):
 
 
 # ---------- measurements on real scans ----------
+
+def separate_maxi_pair(scans, release):
+    """Use the same physical panel checks as Process for two compact scans."""
+    import cv2
+    import scan_dpi
+    from scan_loose_maxi import scanned_panel
+
+    panels = {}
+    for scan in scans:
+        dpi = scan_dpi.read(scan.path)
+        if not dpi:
+            return None
+        image = cv2.imread(scan.path, cv2.IMREAD_UNCHANGED)
+        measured = scanned_panel(image, dpi)
+        if measured is None:
+            return None
+        role, paper, _ = measured
+        if role in panels:
+            return None
+        panels[role] = (scan, paper.shape[0] * 25.4 / dpi)
+    front, front_height = panels['front']
+    insert, insert_height = panels['insert']
+    height_difference = abs(front_height - insert_height)
+    if height_difference <= 1.5:
+        return front, insert
+    # A trimmed insert can be slightly shorter than the outer card. For that
+    # extra tolerance require both the release image and its barcode.
+    barcodes = release.get('barcodes')
+    if height_difference <= 2.5 and release.get('packaging') == 'maxi' and front.cover >= COVER_MIN and barcodes:
+        # Sorting normally skips barcode detection after finding a strong cover
+        # match. Read it here only when it can corroborate the measured pair.
+        if has_barcode(front, release) or any(_digits_equal(code, expected)
+                                             for code in cd_barcodes(front.path) for expected in barcodes):
+            return front, insert
+    return None
+
 
 def maxi_cover_on_glass(path, photo):
     import numpy as np
@@ -791,7 +978,9 @@ def measure(path, work, release):
         # The measured disc gets its own slot. Any text on it is read later when setting it upright.
         return Scan(path, round(w, 1), round(h, 1), disc=disc)
     on_glass = open_panel = False
+    compact_maxi = None
     dark_maxi = None
+    digipak_panel = False
     scan_long, scan_short = sorted((w, h), reverse=True)
     trimmed_spread = scan_long >= 180 and scan_short >= 115
     trimmed_maxi = (release.get('cover') is not None and MAXI_FRONT[0][0] <= scan_long < 180
@@ -801,10 +990,24 @@ def measure(path, work, release):
                      and 100 <= scan_long <= 160)
     trimmed_sleeve = (release.get('packaging') == 'cardsleeve' and scan_short >= SQUARE[0]
                       and SQUARE[1] < scan_long <= SQUARE[1] + 20 and scan_long <= 1.12 * scan_short)
-    compact_maxi_size = (release.get('packaging') == 'maxi'
-                         and 124 <= scan_long <= 180 and 115 <= scan_short <= 145)
+    if (th is not None and dpi and release.get('packaging') in MAXI_CANDIDATE_PACKAGING
+            and 124 <= scan_long <= 190 and 115 <= scan_short <= 155):
+        import scan_cd_sheet
+        compact_maxi = scan_cd_sheet.compact_maxi_outline(th, dpi * scale / 25.4)
+        if compact_maxi is None:
+            # A JPEG thumbnail can blur a shallow notch into the stock.
+            source = cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+            if source is not None:
+                native_scale = min(1., 1280 / max(source.shape[:2]))
+                preview = cv2.resize(source, None, fx=native_scale, fy=native_scale,
+                                     interpolation=cv2.INTER_AREA)
+                compact_maxi = scan_cd_sheet.compact_maxi_outline(preview, dpi * native_scale / 25.4)
+    explicit_maxi_size = (release.get('packaging') == 'maxi'
+                          and 124 <= scan_long <= 190 and 115 <= scan_short <= 155)
+    compact_digipak = (release.get('packaging') in ('digipak', 'digisleeve')
+                       and 119 <= scan_short <= 175 and 132 <= scan_long <= 215)
     if th is not None and dpi and (scan_short > GLASS_MIN or trimmed_spread or trimmed_maxi
-                                   or trimmed_sleeve or compact_print or compact_maxi_size):
+                                   or trimmed_sleeve or compact_print or explicit_maxi_size or compact_digipak):
         # Measure the card even when unused glass around it was removed.
         import scan_cd_sheet
         open_card = None
@@ -814,15 +1017,22 @@ def measure(path, work, release):
         if dark_maxi is None and release.get('cover') is not None and scan_cd_sheet.sheet_colour(th) is not None:
             # opened card on coloured paper: the free panel counts, not the front attached to it
             open_card = scan_cd_sheet.panel(path, [release['cover']], dpi)
-        compact_maxi = None
-        if compact_maxi_size:
-            compact_maxi = scan_cd_sheet.compact_maxi_outline(th, ppm)
-        if dark_maxi is not None:
+        if release.get('packaging') in ('digipak', 'digisleeve'):
+            from scan_digipak import measure as measure_digipak
+
+            panel = measure_digipak(path, dpi)
+            if panel is not None:
+                w, h = panel
+                digipak_panel = True
+        if digipak_panel:
+            card = w, h
+        elif dark_maxi is not None:
             card = dark_maxi[0]
+        elif compact_maxi and explicit_maxi_size:
+            card = compact_maxi[1]
+            open_card = None
         elif open_card:
             card = open_card['mm']
-        elif compact_maxi:
-            card = compact_maxi[1]
         else:
             card = card_on_glass(th, ppm)
             if card is None and release.get('packaging') == 'cardsleeve':
@@ -874,7 +1084,9 @@ def measure(path, work, release):
                             opened = 'sticker'
     scan = Scan(path, round(w, 1), round(h, 1), disc=disc, cover=cover,
                 cover_mm=tuple(round(x, 1) for x in cover_mm) if cover_mm else None,
-                on_glass=on_glass, opened=opened)
+                on_glass=on_glass, opened=opened,
+                compact_maxi=compact_maxi[0] if compact_maxi else None,
+                maxi_mm=compact_maxi[1] if compact_maxi else None)
     if (opened in (None, 'front') and cover >= 50 and trimmed_spread and release.get('packaging') in ('maxi', 'slimjewel', 'unknown', None)
             and scan_long >= 258 and scan_short <= 150 and cover_mm and 112 <= min(cover_mm) <= 132):
         from scan_cd_sheet import cover_corners, foldout_outline, front_on_foldout
@@ -905,10 +1117,11 @@ def measure(path, work, release):
         elif (not cover_fits(scan) and scan.short*.70 <= min(cover_mm)
               and scan.long*.70 <= max(cover_mm)):
             scan.whole_cover_match = whole_cover_matches(th, release['cover'], M)
+    scan.digipak_panel = digipak_panel
     # Prefer measurements that resolve the slot without text recognition.
     wide_card = on_glass and max(w, h) >= 180 and 110 <= min(w, h) <= 133
     front_photo = cover >= COVER_MIN and cover_fits(scan)
-    if opened is None and not wide_card and not front_photo:
+    if digipak_panel or (opened is None and not wide_card and not front_photo):
         scan.codes = cd_barcodes(path)
     if opened is None and not wide_card and not front_photo and not has_barcode(scan, release):
         text = ocr_text(path)
@@ -916,6 +1129,23 @@ def measure(path, work, release):
         norm = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
         low = norm(text)
         scan.tracks = sum(1 for t in release.get('tracks', []) if len(norm(t)) >= 4 and norm(t) in low)
+        scan.print_credits = sum(bool(re.search(pattern, text, re.IGNORECASE)) for pattern in (
+            r'\bpublish(?:ed|ing)\b', r'\bproduc(?:ed|tion)\b', r'\bmix(?:ed|ing)\b',
+            r'\brecord(?:ed|ing)\b', r'\bmaster(?:ed|ing)\b'))
+    if (dpi and not scan.compact_maxi and scan.tracks >= 2 and release.get('packaging') in MAXI_CANDIDATE_PACKAGING
+            and 115 <= scan_short <= scan_long <= 155):
+        from scan_loose_maxi import paper_seed
+
+        source = cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if source is not None:
+            try:
+                outline, _ = paper_seed(source)
+                _, (width, height), _ = cv2.minAreaRect(outline)
+                longer, shorter = sorted((width * 25.4 / dpi, height * 25.4 / dpi), reverse=True)
+                if 115 <= shorter <= longer <= 128 and longer - shorter <= 3 and cv2.contourArea(outline) >= .96 * width * height:
+                    scan.maxi_mm = (longer, shorter)
+            except (ValueError, cv2.error):
+                pass
     if (opened is None and scan.on_glass and scan.shape == 'small' and has_barcode(scan, release)
             and Scan('', scan_long, scan_short).shape == 'back_card'
             and tray_print_spans_frame(th, dpi * scale / 25.4)):
@@ -936,7 +1166,7 @@ def main():
         if release['cover'] is None:
             raise ValueError('The local front cover photo could not be read.')
         scans = scans[2:]
-    if scans and scans[0] in ('--maxi', '--cardsleeve'):
+    if scans and scans[0] in ('--maxi', '--cardsleeve', '--digipak', '--digisleeve'):
         release['packaging'] = scans[0][2:]
         scans = scans[1:]
     with tempfile.TemporaryDirectory() as work:

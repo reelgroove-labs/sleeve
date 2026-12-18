@@ -2,10 +2,31 @@
 import sys
 from pathlib import Path
 from unittest.mock import patch
+
+import cv2
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
 import scan_cd as C
+import scan_release
+from scan_digipak import (
+    _cast_shadow_contact, _interior_flap, _narrow_backing_contact, _perimeter_contact,
+    _straight_pale_contact, panel_corners,
+)
 
 REL = {'packaging': 'unknown', 'barcodes': []}
+
+# The app and scan arrangement agree that a J-card is the folded insert
+# of a CD case. A different package explicitly listed as issued still wins.
+for description, expected in (
+    ('J-card sleeve.', 'maxi'),
+    ('Supplied in a J‑card sleeve.', 'maxi'),
+    ('Card sleeve.', 'cardsleeve'),
+    ('Different from the J-card. Issued in a cardboard sleeve.', 'cardsleeve'),
+):
+    assert scan_release.packaging_of({'cd'}, [description]) == expected
+    assert C.cd_packaging({'cd'}, [description]) == expected
+assert scan_release.slots_for('cd', 1, 'maxi', []) == ['front', 'insert', 'cd']
 
 
 def S(path, w, h, disc=None, codes=(), cover=0, tracks=0, sticker=False):
@@ -14,6 +35,64 @@ def S(path, w, h, disc=None, codes=(), cover=0, tracks=0, sticker=False):
 
 def parts(scans, rel=REL):
     return {f: p for p, fs, _ in C.classify(scans, rel) for f in fs}
+
+
+# Archive scans can leave only a few millimetres of coloured backing.
+# There must still be a physical outline on all four sides.
+compact_pak = np.full((828, 960, 3), (170, 123, 184), dtype=np.uint8)
+compact_pak[42:786, 30:930] = 217
+assert panel_corners(compact_pak, 6) is not None
+assert panel_corners(compact_pak[:, 32:], 6) is None
+
+# The soft shadow from a lifted fold ends where the printed grain starts.
+# Without that observed grain, there is no evidence for moving the cut.
+shadow = np.full((90, 480, 3), 128, np.float32)
+shadow[:38, :, 0] = 155
+shadow[38:64, :, 0] = 29
+shadow[64:, :, 0] = 145 + 12*(-1)**(np.arange(480)//2)
+assert 15 <= _cast_shadow_contact(shadow, 48, 12) <= 19
+shadow[64:, :, 0] = 145
+assert _cast_shadow_contact(shadow, 48, 12) == 0
+
+# A narrow warm strip extends into the crop from the same matte backing.
+# When the neutral print starts at the old cut there is nothing to trim.
+warm_rim = np.full((97, 960, 3), (16, 128, 128), np.float32)
+warm_rim[:48] = (215, 124, 162)
+warm_rim[48:56] = (74, 129, 151)
+inset = _perimeter_contact(warm_rim, 48, 24)
+assert inset is not None and 8 <= inset.min() <= inset.max() < 11
+warm_rim[48:56] = (16, 128, 128)
+assert _perimeter_contact(warm_rim, 48, 24) is None
+
+# A narrow scanner-coloured fringe can meet paper or dark artwork on the
+# same edge. An interrupted measurement still gives one straight contact.
+backing = np.full((97, 960, 3), (120, 132, 115), np.float32)
+backing[53:, :480] = (230, 129, 131)
+backing[53:, 480:] = (42, 127, 131)
+backing[53:61, 425:480] = (48, 130, 116)
+line = _narrow_backing_contact(backing, 48, 24)
+assert np.allclose(line, 5, atol=.25)
+backing[48:] = (58, 130, 115)
+assert _narrow_backing_contact(backing, 48, 24) is None
+
+# A narrow dip in blank paper can be cleared with one straight edge. The
+# same clearance cannot be chosen across a stroke of print near that edge.
+corner = np.full((97, 1200, 3), (140, 134, 116), np.float32)
+corner[48:, :1152] = (230, 129, 131)
+corner[54:, 1152:] = (230, 129, 131)
+refined = _straight_pale_contact(corner, 48, 24)
+assert np.allclose(refined, 6.5, atol=.2)
+corner[49:53, 500:518] = (26, 129, 131)
+assert _straight_pale_contact(corner, 48, 24) is None
+
+# The join is measurable across the inside pane. A short patch of pale
+# printing on one corner is not a flap.
+inside = np.full((840, 790, 3), 34, np.uint8)
+inside[:47] = 231
+side, depth = _interior_flap(inside, 6)
+assert side == 0 and abs(depth-47) <= 2
+inside[:47, inside.shape[1]//3:] = 34
+assert _interior_flap(inside, 6) is None
 
 
 # test_promo_insert: front matches the cover photo, disc, square with codes (back of the front card) -> insert
@@ -28,6 +107,46 @@ assert parts([S('a', 130, 126), S('b', 133, 130, codes={'NLXA91400001'}), S('c',
 # scan), inside the credits with a narrow strip (about 132 mm). No separate back card.
 assert parts([S('f', 166, 128, cover=646), S('b', 132, 126), S('c', 120, 120, disc=120)]) == \
     {'f': 'front', 'b': 'insert', 'c': 'cd'}
+
+# Two measured widths, a front photo and a unique narrow tracklist identify
+# the outer artwork and both reverse panels of a four-panel maxi.
+folded_maxi = [
+    C.Scan('narrow reverse', 136, 120, compact_maxi='insert'),
+    C.Scan('wide reverse', 157, 120, compact_maxi='front'),
+    C.Scan('tracklist', 136.5, 120, tracks=2, compact_maxi='insert'),
+    C.Scan('cover', 157.2, 120, cover=500, compact_maxi='front'),
+    C.Scan('disc', 120, 120, disc=120),
+]
+assert parts(folded_maxi, {'packaging': 'maxi'}) == {
+    'cover': 'front', 'tracklist': 'insert', 'wide reverse': 'inside_01',
+    'narrow reverse': 'inside_02', 'disc': 'cd',
+}
+
+# The scanned shape identifies the flap even when the metadata only says
+# jewel case. A separate smaller paper object gets its own processing slot.
+disc = S('disc', 138, 138, disc=120)
+flap = C.Scan('flap', 156, 134, cover=210, cover_mm=(132, 112), on_glass=True,
+              compact_maxi='front', maxi_mm=(156, 120))
+credit_leaf = C.Scan('credits', 136, 121, compact_maxi='insert', maxi_mm=(136, 120), print_credits=4)
+small_print = C.Scan('small print', 126, 77, on_glass=True)
+assert parts([small_print, flap, credit_leaf, disc], {'packaging': 'jewel'}) == {
+    'small print': 'extra', 'flap': 'front', 'credits': 'insert', 'disc': 'cd',
+}
+reverse_leaves = [C.Scan('reverse insert', 136, 135, compact_maxi='insert', maxi_mm=(137, 120)),
+                  C.Scan('reverse flap', 156, 120, compact_maxi='front', maxi_mm=(156.5, 120))]
+assert parts([*reverse_leaves, credit_leaf, disc, flap]) == {
+    'reverse insert': 'inside_02', 'reverse flap': 'inside_01', 'credits': 'insert', 'disc': 'cd', 'flap': 'front',
+}
+credit_leaf.print_credits = 0
+assert not any(role.startswith('inside_') for role in parts([*reverse_leaves, credit_leaf, disc, flap]).values())
+
+# A track sheet with a complete square outline and the flap's height can
+# be the insert even when the scanner backing hides its size in the preview.
+square_track_sheet = C.Scan('track sheet', 143, 142, tracks=2, maxi_mm=(122, 120))
+assert parts([disc, square_track_sheet, flap])['track sheet'] == 'insert'
+assert parts([disc, square_track_sheet, flap], {'packaging': 'cardsleeve'})['track sheet'] != 'insert'
+assert parts([disc, square_track_sheet, flap, C.Scan('second sheet', 122, 120, tracks=2,
+                                                 maxi_mm=(122, 120))])['track sheet'] != 'insert'
 
 # When the edge measurement returns the whole glass, only a confirmed insert outline is accepted.
 front = S('front', 156, 121, cover=390)
@@ -45,6 +164,22 @@ with patch.object(C, 'has_maxi_insert_outline', side_effect=AssertionError('no m
 # Selecting a maxi case supplies one more fact, even without a Discogs photo.
 maxi_paper = [S('inside', 130, 120), S('cd', 120, 120, disc=120), S('outside', 166, 120)]
 assert parts(maxi_paper, {'packaging': 'maxi'}) == {'inside': 'insert', 'cd': 'cd', 'outside': 'front'}
+
+# A shorter folded insert needs an independently matched front and barcode.
+front = S('measured front', 155, 124, cover=210)
+insert = S('measured insert', 128, 121)
+release = {'packaging': 'maxi', 'barcodes': ['5099747518420']}
+panel = np.zeros((1416, 1810, 4), dtype=np.uint8)
+inner = np.zeros((1393, 1470, 4), dtype=np.uint8)
+with patch('scan_dpi.read', return_value=300), patch.object(cv2, 'imread', side_effect=[panel, inner]), \
+        patch('scan_loose_maxi.scanned_panel', side_effect=[('front', panel, {}), ('insert', inner, {})]), \
+        patch.object(C, 'cd_barcodes', return_value={'5099747518420'}) as barcode:
+    assert C.separate_maxi_pair([front, insert], release) == (front, insert)
+    barcode.assert_called_once_with(front.path)
+with patch('scan_dpi.read', return_value=300), patch.object(cv2, 'imread', side_effect=[panel, inner]), \
+        patch('scan_loose_maxi.scanned_panel', side_effect=[('front', panel, {}), ('insert', inner, {})]), \
+        patch.object(C, 'cd_barcodes', return_value={'5099747518413'}):
+    assert C.separate_maxi_pair([front, insert], release) is None
 assert parts(maxi_paper, {'packaging': 'unknown'}) == {'inside': 'unknown', 'cd': 'cd', 'outside': 'unknown'}
 assert parts(maxi_paper + [S('other', 155, 120)], {'packaging': 'maxi'})['outside'] == 'unknown'
 
@@ -352,6 +487,23 @@ for point in ((590., 41.), (800., 633.), (70., 54.)):
 for point in ((70., 40.), (1400., 40.), (590., 33.)):
     assert cv2.pointPolygonTest(contour, point, False) < 0, point
 
+# The black frame joins a dark foldout at one side, and near-white
+# print reaches the bottom. Keep the print and reject a frame-clipped sheet.
+near_rail = np.full((1040, 2400, 3), 244, np.uint8)
+near_rail[:, :13] = 9
+outline = np.int32([(10, 46), (287, 46), (301, 30), (2040, 30), (2054, 47), (2362, 47),
+                    (2362, 975), (2054, 975), (2040, 991), (301, 991), (287, 975), (10, 975)])
+cv2.fillPoly(near_rail, [outline], (147, 92, 42))
+near_rail[800:989, 780:1110] = 232
+near_rail[988:992, 780:1110] = 223
+folded = foldout_outline(near_rail, 8)
+assert folded is not None
+assert cv2.pointPolygonTest(folded[1], (20., 50.), False) > 0
+assert cv2.pointPolygonTest(folded[1], (950., 982.), False) > 0
+assert cv2.pointPolygonTest(folded[1], (5., 500.), False) < 0
+assert cv2.pointPolygonTest(folded[1], (240., 35.), False) < 0
+assert foldout_outline(near_rail[:, 15:], 8) is None
+
 from PIL import Image
 from scan_maxi_final import foldout_missing_paper
 alpha = np.zeros(light_sheet.shape[:2], np.uint8)
@@ -360,3 +512,31 @@ raw = Image.fromarray(cv2.cvtColor(light_sheet, cv2.COLOR_BGR2RGB))
 assert foldout_missing_paper(raw, np.eye(3), alpha, ppm) == []
 alpha[38:125, 566:614] = 0
 assert [f['side'] for f in foldout_missing_paper(raw, np.eye(3), alpha, ppm)] == ['top']
+
+# A closed digipak can show the spine with the front but not with the back.
+digipak = {'packaging': 'digipak', 'barcodes': ['4006381333931']}
+spined = C.Scan('front panel', 151, 125, digipak_panel=True)
+coded = C.Scan('back panel', 141, 125, codes={'4006381333931'}, digipak_panel=True)
+digipak_disc = C.Scan('disc', 120, 120, disc=120)
+parts = {paths[0]: part for part, paths, _ in C.classify([coded, digipak_disc, spined], digipak)}
+assert parts == {'front panel': 'front', 'back panel': 'back', 'disc': 'cd'}
+spined.h = 130
+parts = {paths[0]: part for part, paths, _ in C.classify([coded, digipak_disc, spined], digipak)}
+assert parts['front panel'] != 'front'
+
+# The widest barcode exposure is used only when the back print registers.
+# Separate panels of the same height get individual slots.
+photo_front = C.Scan('photo front', 158, 125, cover=210, cover_mm=(137, 124), digipak_panel=True)
+wide_back = C.Scan('wide back', 168, 125, codes={'4006381333931'}, digipak_panel=True)
+inner = C.Scan('inside panel', 142, 125, digipak_panel=True)
+another_inner = C.Scan('second inside panel', 147, 124, digipak_panel=True)
+loose_panels = [coded, inner, wide_back, photo_front, another_inner]
+with patch.object(C, 'same_back_print', return_value=True) as matches:
+    roles = C.separate_digipak_panels(loose_panels, digipak)
+    assert {scan.path: role for scan, role, _ in roles} == {
+        'photo front': 'front', 'wide back': 'back', 'back panel': 'reference',
+        'inside panel': 'inside_01', 'second inside panel': 'inside_02',
+    }
+    matches.assert_called_once_with(coded, wide_back)
+with patch.object(C, 'same_back_print', return_value=False):
+    assert C.separate_digipak_panels(loose_panels, digipak) == []

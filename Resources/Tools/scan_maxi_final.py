@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 
 from scan_final_check import quarter_turn_matrix
-from scan_review_tiles import features
+from scan_review_tiles import features, registration
 
 
 def probes(alpha, ppm):
@@ -353,7 +353,77 @@ def foldout_missing_paper(source, plane, alpha, ppm):
     return findings
 
 
-def audit_final_png(path, scans, dpi, *, check_foldout=False):
+def audit_separate_panel(output, scans, dpi, part):
+    """Measure the raw sheet again and verify the saved alpha outline in that plane."""
+    from scan_loose_maxi import scanned_panel
+
+    def unmeasured(reason):
+        return dict(status='unmeasured', separate_panel=True, reason=reason)
+
+    names = tuple(dict.fromkeys(scans))
+    if len(names) != 1:
+        return unmeasured('the separate panel needs one original scan')
+    source = cv.imread(str(names[0]), cv.IMREAD_UNCHANGED)
+    measured = scanned_panel(source, dpi)
+    if measured is None or measured[0] != part:
+        return unmeasured('the raw paper outline could not be measured again')
+    reference = Image.fromarray(cv.cvtColor(measured[1], cv.COLOR_BGRA2RGBA))
+    detector = cv.SIFT_create(nfeatures=4500)
+    saved_features = features(output, detector)
+    raw_features = features(reference, detector)
+    match = registration(saved_features, raw_features)
+    if match is None:
+        return unmeasured('the saved image could not be aligned to the measured raw paper')
+    matrix, hull = match
+    preview_size = np.asarray(output.size) / saved_features[2]
+    if cv.contourArea(hull) < .10 * np.prod(preview_size):
+        return unmeasured('matched artwork did not span enough of the saved image')
+    transform = np.diag(raw_features[2]) @ matrix @ np.diag([*(1/saved_features[2]), 1.])
+    scale = np.linalg.svd(transform[:, :2], compute_uv=False)
+    if scale.min() < .97 or scale.max() > 1.03:
+        return unmeasured('the saved image scale does not match the measured raw paper')
+
+    ppm = dpi/25.4
+    pad = max(4, round(1.5*ppm))
+    transform[:, 2] += pad
+    expected = np.pad(np.asarray(reference.getchannel('A')) > 127, pad)
+    actual = cv.warpAffine(np.asarray(output.getchannel('A')), transform, expected.shape[::-1],
+                           flags=cv.INTER_LINEAR) > 127
+    coverage, offsets, differences = {}, {}, []
+    tolerance = max(2, round(.18*ppm))
+    span = max(4, round(.55*ppm))
+    # Apply tolerance in both axes. A subpixel alignment error near a corner
+    # can otherwise look like a deep cut along an entire perpendicular ray.
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (2*tolerance+1,)*2)
+    outline = expected.astype(np.uint8)
+    inside = cv.erode(outline, kernel)
+    outside = cv.dilate(outline, kernel)
+    for turn, side in enumerate(('top', 'right', 'bottom', 'left')):
+        raw_side = np.rot90(expected, turn)
+        saved = np.rot90(actual, turn)
+        # A strip removed at the right creates empty columns when viewed from
+        # above. Its depth belongs to the right edge, not the top and bottom.
+        measured_columns = raw_side.any(axis=0) & saved.any(axis=0)
+        if not measured_columns.any():
+            return unmeasured(f'no overlapping paper along the {side} edge')
+        raw_depth = raw_side.argmax(axis=0)
+        depth = saved.argmax(axis=0)
+        delta = depth - raw_depth
+        coverage[side] = int(measured_columns.sum())
+        offsets[side] = round(float(np.median(delta[measured_columns])), 2)
+        for kind, limit, direction in (('missing_paper', inside, 1), ('retained_backing', outside, -1)):
+            edge = np.rot90(limit, turn)
+            exceed = measured_columns & edge.any(axis=0) & (direction*(depth-edge.argmax(axis=0)) > 0)
+            starts = np.flatnonzero(np.diff(exceed, prepend=False, append=False))
+            for left, right in zip(starts[::2], starts[1::2]):
+                if right - left >= span:
+                    differences.append(dict(side=side, kind=kind, span_px=int(right-left),
+                                            offset_px=int(np.median(direction*delta[left:right]))))
+    return dict(status='contradicted' if differences else 'verified', separate_panel=True,
+                source_samples=coverage, median_offset_px=offsets, outline_differences=differences)
+
+
+def audit_final_png(path, scans, dpi, *, check_foldout=False, separate_part=None):
     """Read the actual exported PNG. Missing registration or weak paper evidence abstains."""
     with Image.open(path) as output:
         ppm = dpi / 25.4
@@ -361,7 +431,11 @@ def audit_final_png(path, scans, dpi, *, check_foldout=False):
             audit = {'status': 'unmeasured', 'reason': 'no alpha outline or usable resolution'}
             if check_foldout:
                 audit['foldout_measured'] = False
+            if separate_part:
+                audit['separate_panel'] = True
             return audit
+        if separate_part:
+            return audit_separate_panel(output, scans, dpi, separate_part)
         alpha = np.asarray(output.getchannel('A'))
         samples = probes(alpha, ppm)
         detector = cv.SIFT_create(nfeatures=4500)
@@ -427,13 +501,18 @@ def record_audit(result, audit, keep):
     result['maxi_final_edge_audit'] = audit
     if keep:
         return
-    if audit.get('foldout_measured') is False:
+    if audit.get('separate_panel') and audit['status'] == 'unmeasured':
+        result['why'].append(f"the saved paper outline could not be verified against the raw scan: {audit['reason']}")
+    elif audit.get('foldout_measured') is False:
         result['why'].append('the saved folded cover outline could not be verified against the raw scan')
     elif audit['status'] != 'contradicted':
         return
     for missing in audit.get('missing_paper', []):
         result['why'].append(f"the final {missing['side']} cut removes {missing['depth_mm']:g} mm "
                              "of paper inside a straight edge measured in the raw scan")
+    for side, kind in sorted({(note['side'], note['kind']) for note in audit.get('outline_differences', [])}):
+        difference = 'cuts into the paper' if kind == 'missing_paper' else 'retains material beyond the paper edge'
+        result['why'].append(f'the final {side} cut {difference} compared with the raw scan')
     for finding in audit.get('findings', []):
         x, y = finding['point_px']
         size = abs(finding['cut_jump_px'])

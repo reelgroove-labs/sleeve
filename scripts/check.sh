@@ -42,6 +42,7 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_cd_sorting.py
 "$RUNTIME_PY" Tests/check_cd_shapes.py
 "$RUNTIME_PY" Tests/check_cd_upright.py
+"$RUNTIME_PY" Tests/check_disc_print_deadline.py
 "$RUNTIME_PY" Tests/check_cd_opencv.py
 "$RUNTIME_PY" Tests/check_cd_paper_edge.py
 "$RUNTIME_PY" Tests/check_source_checks.py "$CHECK_DIR/source-evidence"

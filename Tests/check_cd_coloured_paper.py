@@ -11,6 +11,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Resources/Tools')); sys.path.insert(0, str(ROOT / 'Resources'))
 import scan_cd as C
+from scan_cd_opencv import straight_compact_shoulder
 
 ppm = 5.4
 px = lambda mm: int(round(mm * ppm))
@@ -73,10 +74,56 @@ tray_image = compact_leaf(141, notched=False)
 assert compact_maxi_outline(front_image, ppm)[0] == 'front'
 assert compact_maxi_outline(insert_image, ppm)[0] == 'insert'
 assert compact_maxi_outline(tray_image, ppm) is None
+profile = np.zeros((2, 128))
+profile[:, :18] = 2.0
+profile[0, 100] = .72
+with patch('scan_cd_sheet.dark_maxi_profile', return_value=profile):
+    assert compact_maxi_outline(front_image, ppm)[0] == 'front'
+    profile[:, 95:116] = .72
+    assert compact_maxi_outline(front_image, ppm) is None
 assert crop_compact_coloured_maxi(insert_image, 'front', 137) is None
 cut = crop_compact_coloured_maxi(insert_image, 'insert', 137)
 assert cut is not None and cut[0, -20, 3] < 128 and cut[-1, -20, 3] < 128
 assert np.all(cut[cut.shape[0]//3:2*cut.shape[0]//3, :, 3] == 255)
+
+# A source-backed compact maxi must recover lost print, while the pixels
+# already inside its cut remain exactly where they were.
+from scan_cd_opencv import recover_compact_maxi_edge
+
+raw = np.full((630, 640, 3), (216, 189, 192), np.uint8)
+raw[60:570, 60:534] = (32, 54, 158)
+too_tight = cv2.cvtColor(raw[60:570, 60:497], cv2.COLOR_BGR2BGRA)
+to_source = np.float64([[1, 0, 60], [0, 1, 60], [0, 0, 1]])
+corrected = recover_compact_maxi_edge(raw, too_tight, to_source, 'front', 600/25.4)
+assert 25 <= corrected.shape[1]-too_tight.shape[1] <= 37
+assert np.array_equal(corrected[:, :too_tight.shape[1]], too_tight)
+assert np.all(corrected[100:-100, too_tight.shape[1]:-2, :3] == (32, 54, 158))
+
+# Preserve the confirmed white stock beside flap print without filling its
+# two notches or changing the old pixels at the join.
+raw[:] = (216, 189, 192)
+raw[60:570, 60:534] = (244, 244, 244)
+raw[60:70, 60:140] = raw[560:570, 60:140] = (216, 189, 192)
+raw[180:400, 95:108] = (20, 20, 20)
+too_tight = cv2.cvtColor(raw[60:570, 92:534], cv2.COLOR_BGR2BGRA)
+too_tight[:10, :48, 3] = too_tight[-10:, :48, 3] = 0
+to_source[0, 2] = 92
+corrected = recover_compact_maxi_edge(raw, too_tight, to_source, 'front', 600/25.4, notched=True)
+extra = corrected.shape[1]-too_tight.shape[1]
+assert 23 <= extra <= 32
+assert np.array_equal(corrected[:, extra:], too_tight)
+assert corrected[:10, :extra, 3].max() == corrected[-10:, :extra, 3].max() == 0
+
+# A cast shadow on purple backing is not the start of the printed face.
+lab = np.full((630, 640, 3), (190, 137, 113), np.uint8)
+lab[60:570, 60:534] = (235, 128, 128)
+lab[60:570, 534:549, 0] = 125
+raw = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+with_shadow = cv2.cvtColor(raw[60:570, 60:542], cv2.COLOR_BGR2BGRA)
+to_source[0, 2] = 60
+clean = recover_compact_maxi_edge(raw, with_shadow, to_source, 'front', 600/25.4, use_chroma=True)
+assert 7 <= with_shadow.shape[1]-clean.shape[1] <= 16
+assert np.array_equal(clean[:,:-2], with_shadow[:,:clean.shape[1]-2])
 with TemporaryDirectory() as work, patch.object(C, 'ocr_text', return_value='track from the release'), patch.object(C, 'cd_barcodes', return_value=set()):
     release = {'packaging': 'maxi', 'cover': None, 'tracks': ['track from the release']}
     for picture, expected in ((insert_image, 'insert'), (tray_image, 'back')):
@@ -477,3 +524,16 @@ assert np.array_equal(repaired[:805], depth[:805])
 assert np.array_equal(repaired[940:], depth[940:])
 assert np.array_equal(measure_flap_transition(depth, band, ppm), depth)
 assert np.array_equal(measure_flap_transition(stepped, np.full_like(band, 245), ppm), stepped)
+
+# A straight diagonal in the source should replace a wavy cut between flat ledges.
+columns = np.arange(201)
+source_edge = np.clip(96 - columns, -12, 42)
+straight_edge = np.clip(108 - columns, 0, 54)
+wavy_edge = straight_edge.astype(float)
+wavy_edge[64:96] += 3*np.sin(np.linspace(0, 2*np.pi, 32))
+result = straight_compact_shoulder(columns, wavy_edge, source_edge, 54, 108, (12, 12), 24)
+assert np.allclose(result, straight_edge)
+
+curved_source = source_edge.astype(float)
+curved_source[64:98] += 4*np.sin(np.linspace(0, 2*np.pi, 34))
+assert straight_compact_shoulder(columns, wavy_edge, curved_source, 54, 108, (12, 12), 24) is None

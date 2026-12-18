@@ -588,6 +588,172 @@ def output_disc_circle(image, dpi):
     return cx, cy, radius
 
 
+def refine_visible_plastic_arc(alpha, distance, circle, points, source, final, zero, ppm, sectors):
+    """Verify the last visible rim against the source at the current cut, per arc."""
+    cx, cy, radius = circle
+    px = lambda mm: max(1, round(mm*ppm))
+    width = points.shape[1]//sectors
+    half = width//2
+    count = 2*sectors
+
+    def blocks(values):
+        return values.reshape(len(values), sectors, width)[:, :, :2*half].reshape(len(values), count, half)
+
+    maximum = np.iinfo(alpha.dtype).max
+    opacity = cv.remap(alpha, points[:, :, 0], points[:, :, 1], cv.INTER_LINEAR)
+    coverage = np.median(blocks(opacity), axis=2)/maximum
+    raw = np.median(blocks(source), axis=2)
+    rendered = np.median(blocks(final), axis=2)
+    inner = slice(zero+px(.60), zero+px(1.02))
+    raw_ink = np.median(raw[inner], axis=0)
+    rendered_ink = np.median(rendered[inner], axis=0)
+    dark = (raw_ink <= 39) & (rendered_ink <= 39) & (abs(raw_ink-rendered_ink) <= 9)
+    backing = np.median(raw[:zero-px(2.4)+1], axis=0) >= 202
+
+    # Anchor the measurement on the existing alpha edge of each arc. Its
+    # radius can already differ from the fitted circle by several pixels.
+    edge = (coverage >= .20).argmax(axis=0)
+    nearby = abs(edge-zero) <= px(.55)
+    edge = np.where(nearby, edge, zero)
+    columns = np.arange(count)
+    rows = edge[None, :] + np.arange(px(.24))[:, None]
+    glow = ((rendered[rows, columns]-rendered_ink)*coverage[rows, columns]).max(axis=0)
+    outer = edge[None, :] + np.arange(-px(.48), 0)[:, None]
+    connected = (raw[outer, columns]-raw_ink).min(axis=0) >= 25
+
+    offsets = np.arange(-px(.20), px(.30)+1)
+    check = edge[None, None, :] + offsets[:, None, None] + np.arange(px(.26))[None, :, None]
+    raw_dark = (abs(raw[check, columns]-raw_ink) <= 10).all(axis=1)
+    rendered_dark = (abs(rendered[check, columns]-rendered_ink) <= 9).all(axis=1)
+    raw_contact = offsets[raw_dark.argmax(axis=0)]
+    contact = offsets[rendered_dark.argmax(axis=0)]
+
+    # Leave an uninterrupted collar of dark ink behind the correction.
+    # The upper quantile rejects nearby bright characters even in dark sectors.
+    collar = np.quantile(blocks(final)[zero+px(.27):zero+px(.55)], .92, axis=2).max(axis=0)
+    clear = np.logical_and.reduce([np.roll(collar <= 68, shift) for shift in range(-2, 3)])
+    safe = nearby & dark & backing & connected & clear & raw_dark.any(axis=0) & rendered_dark.any(axis=0)
+    safe &= (abs(raw_contact-contact) <= 2) & (contact > 0)
+    bright = safe & (glow >= 12)
+    run = np.logical_and.reduce([np.roll(bright, shift) for shift in range(4)])
+    confirmed = np.logical_or.reduce([np.roll(run, -shift) for shift in range(4)])
+    if not confirmed.any():
+        return 0
+
+    # Taper within the measured region. Only the coverage changes, so the
+    # print colours and the untouched part of the contour are preserved.
+    strength = confirmed.astype(np.float32)
+    strength = (np.roll(strength, 1)+2*strength+np.roll(strength, -1))*.25
+    strength *= safe & (glow >= 7)
+    inset = edge+contact-zero-.10
+    limit = px(.85)+2
+    yy, xx = np.nonzero(abs(distance-radius) <= limit)
+    angle = np.arctan2(cy-yy, xx-cx)*count/(2*np.pi)-.5
+    weight = np.interp(angle, columns, strength, period=count)
+    keep = weight > 0
+    yy, xx, angle, weight = yy[keep], xx[keep], angle[keep], weight[keep]
+    # Interpolate the supported contact, never a rejected sector's estimate.
+    local = np.interp(angle, columns, strength*inset, period=count)/weight
+    before = alpha[yy, xx].astype(np.float32)/maximum
+    coverage = np.clip(radius-local+.5-distance[yy, xx], 0, 1)
+    after = before-weight*np.maximum(before-coverage, 0)
+    alpha[yy, xx] = np.rint(maximum*after).astype(alpha.dtype)
+    return int(np.ceil((contact[confirmed]-.10).max()))
+
+
+def trim_neutral_rim_on_dark_print(image, source, dpi):
+    """Follow a thin plastic arc where the raw scan shows it outside the ink."""
+    circle = output_disc_circle(image, dpi)
+    if circle is None or dpi < 300:
+        return 0
+    ppm = dpi/25.4
+    px = lambda mm: max(1, round(mm*ppm))
+    cx, cy, radius = circle
+    sectors = 144
+    width = max(12, round(2*np.pi*radius/sectors))
+    theta = np.arange(sectors*width) * (2*np.pi/(sectors*width))
+    depths = np.arange(-px(2.85), px(1.4)+1)
+    radial = radius - depths[:, None]
+    points = np.float32(np.dstack((cx + radial*np.cos(theta), cy - radial*np.sin(theta))))
+    gray = cv.cvtColor(image[:, :, :3], cv.COLOR_BGR2GRAY)
+    gain = 255/np.iinfo(image.dtype).max
+    final = cv.remap(gray, points[:, :, 0], points[:, :, 1], cv.INTER_LINEAR)*gain
+    field = np.median(final[(depths >= px(.60)) & (depths <= px(1.02))], axis=0)
+    if np.quantile(field, .80) > 47:
+        return 0
+
+    from PIL import Image
+    from scan_review_tiles import features, registration
+
+    detector = cv.SIFT_create(nfeatures=6500, contrastThreshold=.015)
+    rgb = cv.cvtColor(cv.convertScaleAbs(image, alpha=gain), cv.COLOR_BGRA2RGBA)
+    with Image.open(source) as scan:
+        artwork = features(Image.fromarray(rgb), detector)
+        original = features(scan, detector)
+        located = registration(artwork, original)
+        if located is None:
+            return 0
+        affine, hull = located
+        if cv.contourArea(hull) < .02*np.prod(np.array(image.shape[1::-1])/artwork[2]):
+            return 0
+        to_preview = lambda scale: np.float64([[1/scale[0], 0, (.5/scale[0])-.5],
+                                                [0, 1/scale[1], (.5/scale[1])-.5], [0, 0, 1]])
+        matrix = np.linalg.inv(to_preview(original[2])) @ np.vstack((affine, [0, 0, 1])) @ to_preview(artwork[2])
+        if not .985 <= np.linalg.norm(matrix[:2, 0]) <= 1.015:
+            return 0
+        xy = cv.perspectiveTransform(points.reshape(1, -1, 2), matrix).reshape(points.shape)
+        pixels = np.asarray(scan.convert('RGB'))
+    raw = cv.remap(pixels, xy[:, :, 0], xy[:, :, 1], cv.INTER_LINEAR)
+    light = cv.cvtColor(raw, cv.COLOR_RGB2GRAY).astype(np.float32)
+    block_median = lambda values: np.median(values.reshape(len(values), sectors, width), axis=2)
+    profiles = block_median(light)
+    original_field = np.median(profiles[(depths >= px(.60)) & (depths <= px(1.02))], axis=0)
+    final_field = np.median(block_median(final)[(depths >= px(.60)) & (depths <= px(1.02))], axis=0)
+    matches = np.abs(original_field-final_field) <= 16
+    backing = np.median(profiles[depths <= -px(2.4)], axis=0) >= 205
+    if matches.mean() < .90 or backing.mean() < .80:
+        return 0
+    if np.quantile(np.abs(block_median(final)[depths == px(.15)]
+                          -profiles[depths == px(.15)]), .90) > 22:
+        return 0
+    zero = int(np.flatnonzero(depths == 0)[0])
+    start = np.arange(zero, zero+px(.37))
+    recovery = (abs(profiles[start[:, None]+np.arange(px(.24))] - original_field) <= 13).all(axis=1)
+    depth = recovery.argmax(axis=0)
+    rim = np.median(profiles[zero-px(.16):zero+px(.05)+1], axis=0)
+    mid = (rim >= 32) & (rim <= 180) & (abs(rim-original_field) >= 26)
+    hits = mid & matches & backing & recovery.any(axis=0) & (depth >= 1)
+    hits &= (original_field <= 46) | (original_field >= 200)
+    # The highlight belongs to the margin only when a run of neighbouring
+    # spokes sees the same transition in both the raw scan and the PNG.
+    final_contact = block_median(final)[zero+depth, np.arange(sectors)]
+    hits &= abs(final_contact-original_field) <= 18
+    confirmed = hits & (depth >= px(.065))
+    adjacent = np.roll(confirmed, 1) | np.roll(confirmed, -1)
+    continuous = hits & adjacent
+    alpha = image[:, :, 3]
+    yy, xx = np.ogrid[:image.shape[0], :image.shape[1]]
+    distance = np.hypot(xx-cx, yy-cy)
+    coarse = 0
+    if continuous.sum() >= 5:
+        inset = np.where(continuous, depth+.65, 0).astype(np.float32)
+        padded = np.pad(inset, 2, mode='wrap')
+        smooth = cv.GaussianBlur(padded[None, :], (5, 1), .67)[0, 2:-2]
+        # An isolated neighbouring stroke cannot move the cut inwards.
+        smooth = np.minimum(smooth, inset)
+        ys, xs = np.nonzero(np.abs(distance-radius) < inset.max()+2)
+        angle = np.arctan2(cy-ys, xs-cx) % (2*np.pi)
+        local = np.interp(angle*sectors/(2*np.pi)-.5, np.arange(sectors), smooth, period=sectors)
+        selected = local > .05
+        ys, xs, local = ys[selected], xs[selected], local[selected]
+        maximum = np.iinfo(alpha.dtype).max
+        coverage = np.rint(np.clip(radius-local+.5-distance[ys, xs], 0, 1)*maximum).astype(alpha.dtype)
+        alpha[ys, xs] = np.minimum(alpha[ys, xs], coverage)
+        coarse = int(np.ceil(local.max())) if local.size else 0
+    rim_refinement = refine_visible_plastic_arc(alpha, distance, circle, points, light, final, zero, ppm, sectors)
+    return max(coarse, rim_refinement)
+
+
 def apply_outer_inset(alpha, circle, trim):
     cx, cy, radius = circle
     yy, xx = np.ogrid[:alpha.shape[0], :alpha.shape[1]]
@@ -687,6 +853,68 @@ def trim_light_outer_line(image, dpi):
     elif trim:
         apply_outer_inset(image[:, :, 3], circle, trim)
     return trim
+
+
+
+def trim_pale_arc_on_colour(image, dpi):
+    """Remove a shallow highlight only where a separate saturated print field is measured."""
+    circle = output_disc_circle(image, dpi)
+    if circle is None or dpi < 300:
+        return 0
+    cx, cy, radius = circle
+    ppm = dpi/25.4
+    px = lambda mm: max(1, round(mm*ppm))
+    sectors, width = 144, max(8, round(2*np.pi*radius/144))
+    count = sectors*width
+    theta = np.arange(count)*(2*np.pi/count)
+    r = radius-np.arange(px(1.7))[:,None]
+    sampled = cv.remap(image[:,:,:3], (cx+r*np.cos(theta)).astype(np.float32),
+                       (cy-r*np.sin(theta)).astype(np.float32), cv.INTER_LINEAR)
+    lab = cv.cvtColor(cv.convertScaleAbs(sampled, alpha=255/np.iinfo(image.dtype).max),
+                      cv.COLOR_BGR2LAB).astype(np.float32)
+    light = lab[:,:,0]
+    chroma = np.linalg.norm(lab[:,:,1:]-128, axis=2)
+    profile = lambda p: np.median(p.reshape(len(p),sectors,width), axis=2)
+    L,C = profile(light),profile(chroma)
+    lit, ink = [np.median(p[px(.48):px(.90)], axis=0) for p in (L,C)]
+    y = np.arange(len(L))[:,None]
+    glare = (L-lit >= 18) & (ink-C >= 11) & (ink >= 27)
+    last = np.max(np.where(glare & (y >= 1) & (y <= px(.32)), y,-1), axis=0)
+    # Both the pale strip and its return to the print colour must appear in
+    # several neighbouring sectors. A halftone dot is not an optical rim.
+    recovery = (C >= ink-7) & (L <= lit+15)
+    after = np.flatnonzero([last[i] >= 1 and np.any(recovery[last[i]+1:px(.42)+1,i])
+                            for i in range(sectors)])
+    hits = np.zeros(sectors, bool)
+    hits[after] = True
+    pairs = hits & np.roll(hits,1) & np.roll(hits,2) & np.roll(hits,3) & np.roll(hits,4)
+    if not pairs.any():
+        return 0
+    arc = np.logical_or.reduce([np.roll(pairs,-j) for j in range(5)])
+    depth = np.where(arc,last+px(.11),0).astype(np.float32)
+    padded = np.pad(depth,4,mode='wrap')
+    depth = cv.GaussianBlur(cv.dilate(padded[None,:],np.ones((3,1),np.uint8)),
+                            (7,1),1.05)[0,4:-4]
+    # Protect the printed rim text. Use tangential contrast and check
+    # within each sector where the proposed cut, including its taper, lands.
+    tangential = np.abs(cv.Sobel(cv.GaussianBlur(light,(0,0),.7),cv.CV_32F,1,0,ksize=3,scale=.125))
+    darker = cv.GaussianBlur(light, (max(23,width|1),1),0)-light
+    stroke = cv.blur(np.float32((tangential>7)&(darker>15)), (max(8,width//2),px(.16)))
+    protected = (y >= px(.10)) & (y <= np.repeat(depth+px(.21),width))
+    if np.any((stroke>.28) & protected & np.repeat(depth>.1,width)):
+        return 0
+    yy,xx=np.ogrid[:image.shape[0],:image.shape[1]]
+    distance=np.hypot(xx-cx,yy-cy)
+    ys,xs=np.nonzero(np.abs(distance-radius)<depth.max()+2)
+    theta=np.arctan2(cy-ys,xs-cx) % (2*np.pi)
+    inset=np.interp(theta*sectors/(2*np.pi)-.5,np.arange(sectors),depth,period=sectors)
+    selected=inset>.01
+    ys,xs,inset=ys[selected],xs[selected],inset[selected]
+    alpha=image[:,:,3]
+    maximum=np.iinfo(alpha.dtype).max
+    coverage=np.rint(np.clip(radius-inset+.5-distance[ys,xs],0,1)*maximum).astype(alpha.dtype)
+    alpha[ys,xs]=np.minimum(alpha[ys,xs],coverage)
+    return int(np.ceil(depth.max()))
 
 
 def narrow_specular_arc_inset(samples, ppm):

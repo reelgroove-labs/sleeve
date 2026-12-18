@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
@@ -9,6 +10,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
 from scan_cd_maxi_edge import confirm_inset_panel_fold, panel_fold
+from scan_loose_maxi_geometry import fit_pale_straight_edge
 from scan_maxi_geometry import correct_panel_folds
 from scan_maxi_final import audit_final_png, print_crossings, record_audit, trim_confirmed_shadows
 
@@ -72,6 +74,36 @@ with tempfile.TemporaryDirectory() as work:
     record_audit(existing, finding, keep=False)
     assert existing['choices'] == ['rotate0'] and len(existing['why']) == 2
 
+    # Compare the actual saved alpha with a measured notched source. A valid
+    # rotation is allowed, but a later crop, bite or backing must be detected.
+    path = output(folder, paper, 12, 0)
+    with Image.open(path) as im:
+        expected = np.asarray(im).copy()
+    measured = cv.cvtColor(expected, cv.COLOR_RGBA2BGRA)
+    with patch('scan_loose_maxi.scanned_panel', return_value=('front', measured, {})):
+        audit = audit_final_png(path, [notched], 300, separate_part='front')
+        assert audit['status'] == 'verified' and all(audit['source_samples'].values()), audit
+        Image.fromarray(np.rot90(expected)).save(path)
+        assert audit_final_png(path, [notched], 300, separate_part='front')['status'] == 'verified'
+        bite = expected.copy()
+        bite[:10, 440:475, 3] = 0
+        backing = np.pad(expected, ((0, 0), (0, 8), (0, 0)), constant_values=255)
+        for damaged, side, kind in ((expected[:, :-40], 'right', 'missing_paper'),
+                                     (bite, 'top', 'missing_paper'),
+                                     (backing, 'right', 'retained_backing')):
+            Image.fromarray(damaged).save(path)
+            audit = audit_final_png(path, [notched], 300, separate_part='front')
+            assert audit['status'] == 'contradicted', audit
+            assert any(n['side'] == side and n['kind'] == kind for n in audit['outline_differences']), audit
+            verdict = dict(verdict='GOOD', choices=[], why=[])
+            record_audit(verdict, audit, keep=False)
+            assert verdict['verdict'] == 'DOUBT' and verdict['why']
+    Image.fromarray(expected[:, :, :3]).save(path)
+    unchecked = audit_final_png(path, [notched], 300, separate_part='front')
+    verdict = dict(verdict='GOOD', choices=[], why=[])
+    record_audit(verdict, unchecked, keep=False)
+    assert verdict['verdict'] == 'DOUBT' and unchecked['status'] == 'unmeasured'
+
     # Matte purple backing, a cast shadow that extends into the candidate,
     # then a continuous bright face. Exercise all four orientations.
     pp = np.full((540, 800, 3), (159, 147, 186), np.uint8)
@@ -104,6 +136,25 @@ with tempfile.TemporaryDirectory() as work:
     assert trim_confirmed_shadows(cropped, scan, 300)[0] is cropped
 
 print('Final maxi PNG: artificial and genuine steps, ambiguous, missing and sub-tolerance source evidence.')
+
+# A faint, distributed paper transition is stronger evidence than a dark
+# block near the putative edge. The fit also needs actual scanner pixels.
+pad, side, ppm = 52, 1400, 300 / 25.4
+paper = np.full((2*pad, side+2*pad, 3), 255, dtype=np.uint8)
+paper[pad+2:] = [254, 253, 252]
+covered = np.ones(paper.shape[:2], dtype=np.uint8)
+evidence = fit_pale_straight_edge(np.rot90(paper, -1), np.rot90(covered, -1), 1, side, pad, ppm)
+assert np.max(np.abs(evidence[2]-2)) <= 2
+block = np.full_like(paper, 255)
+block[pad+2:, pad+side//3:pad+2*side//3] = 90
+covered[pad-8:pad+2] = 0
+for source, valid in ((block, np.ones_like(covered)), (paper, covered)):
+    try:
+        fit_pale_straight_edge(np.rot90(source, -1), np.rot90(valid, -1), 1, side, pad, ppm)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('The faint cut requires a distributed source transition and intact backing.')
 
 
 # A crease, a printed rule, a free edge, and conflicting measurements.

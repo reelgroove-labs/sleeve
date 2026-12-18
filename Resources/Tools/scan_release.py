@@ -29,8 +29,7 @@ PACKAGING = [  # (key, words Discogs uses for it), in order: specific first
 ]
 LABELS = {'jewel': 'Jewel case', 'slimjewel': 'Slim jewel case', 'superjewel': 'Super Jewel Box',
           'digipak': 'Digipak', 'cardsleeve': 'Cardboard sleeve', 'gatefold': 'Gatefold sleeve',
-          'sleeve': 'Sleeve', 'unknown': 'Unknown'}
-
+          'maxi': 'Maxi single', 'sleeve': 'Sleeve', 'unknown': 'Unknown'}
 
 def release_id(url):
     m = re.search(r'/(release|master)/(\d+)', url or '')
@@ -42,6 +41,12 @@ def release_id(url):
 
 
 def packaging_of(fmt_names, texts):
+    if 'cd' in fmt_names or 'cdr' in fmt_names:
+        from scan_cd import J_CARD, cd_packaging
+
+        if any(J_CARD.search(text) for text in texts):
+            packaging = cd_packaging(fmt_names, texts)
+            return 'digipak' if packaging == 'digisleeve' else packaging
     blob = ' '.join(texts).lower()
     for key, words in PACKAGING:
         if any(w in blob for w in words):
@@ -67,6 +72,8 @@ def slots_for(fmt, qty, packaging, sides):
             return ['front', 'back', 'inlay'] + discs + ['insert']
         if packaging == 'slimjewel':
             return ['front', 'back'] + discs
+        if packaging == 'maxi':
+            return ['front', 'insert'] + discs
         return ['front', 'back', 'inside'] + discs   # cardboard sleeve, digipak
     return ['front', 'back']
 

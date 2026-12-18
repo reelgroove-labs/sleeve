@@ -276,6 +276,17 @@ def earlier_facts(req):
  if known and known[0].startswith('cd') and str(req.get('format') or 'auto')=='auto':req=dict(req,format='cd')
  return req,(known[1] if known else 0.0)
 
+def previous_digipak_front(folders):
+ for folder in dict.fromkeys(map(Path,folders)):
+  try:
+   data=scan_legacy.load(folder/'Studio-processing.json')
+  except (OSError,ValueError,TypeError):
+   continue
+  paths=[row['path'] for row in data.get('inputs',[]) if row.get('part')=='front'
+         and not row.get('reference') and row.get('path')]
+  if len(paths)==1 and Path(paths[0]).is_file():return paths[0]
+ return None
+
 def label_grown(side_result):
  """How many mm the label on this side was enlarged all around (retouch of the side), 0 if not. A separate label from
  that side gets its own size back (scan_facts_route --label-enlarged-mm)."""
@@ -385,6 +396,9 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  if route.name=='scan_cd_route.py':
   reference=req.get('processDisc' if part.startswith('cd') else 'processCover')
   if reference:cmd+=['--local-photo',cd_readable([reference])[reference]]
+  if part=='back' and fmt in ('cd-digipak','cd-digisleeve') and req.get('digipakFront'):
+   front=req['digipakFront']
+   cmd+=['--paired-digipak-front',cd_readable([front])[front]]
  if not req.get('useNames',True):cmd+=['--own-names']
  if req.get('variant'):cmd+=['--variant',req['variant']]
  if decision is not None:cmd+=['--decision',json.dumps(decision)]
@@ -592,6 +606,9 @@ def facts_scan(req,rows,layout,work):
   except Exception as e:emit('log',message=f'Sides not checked against Discogs: {e}')
  # sleeves and sheets first: on those Sleeve measures the light pattern of the glass, which the records use afterwards
  jobs.sort(key=lambda j:j[0].startswith(('side','cd')))
+ fronts=[files[0] for part,files in jobs if part=='front' and len(files)==1]
+ if len(fronts)==1:
+  req=dict(req,digipakFront=fronts[0])
  output=job_folder(req,'Scans')
  checkpoint=ScanCheckpoint(output,recipe(req,jobs))
  reused=checkpoint.recover(req['resumeFrom'],jobs,lambda message:emit('log',message=message)) if req.get('resumeFrom') else {}
@@ -901,6 +918,9 @@ def facts_decide(req,work):
   packaging=(side_result_for(output,old) or {}).get('packaging')
   if packaging:req=dict(req,packaging=packaging)
  if fmt.startswith('cd'):req=dict(req,format='cd')         # one part on its own does not show that the release is a CD
+ if part=='back' and fmt in ('cd-digipak','cd-digisleeve'):
+  front=previous_digipak_front([output])
+  if front:req=dict(req,digipakFront=front)
  grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label from the side
  result=facts_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)
  if old and result.get('path') and Path(result['path'])!=old and old.exists():
@@ -926,7 +946,11 @@ def scan(req,rows,work):
   output=job_folder(req,'Scans');emit('destination',path=str(output))
   # the same resolution as in the full run: a scan without one takes it from the other scans of the release
   release_dpi=earlier_facts(req)[1] or release_resolution(req.get('releaseScans') or [row['path'] for row in rows])[0]
-  result=facts_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,release_format(req,[part]),release_dpi)
+  fmt=release_format(req,[part])
+  if part=='back' and fmt in ('cd-digipak','cd-digisleeve'):
+   front=previous_digipak_front(Path(path).parent for path in req.get('earlier') or [])
+   if front:req=dict(req,digipakFront=front)
+  result=facts_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
   if not result.get('path'):raise ValueError('This part could not be made: '+'; '.join(result.get('why',[])))
   # Fact: side A and B (C and D) are the same record, so the same size and colour, as in the full run. The other side
   # itself stays as it is.
@@ -1334,7 +1358,7 @@ def main():
   use={p:p for p in files}
   if is_cd(req):use=cd_readable(files)
   sorter=tool('scan_slots.py',req)
-  packaging=['--'+req['packaging']] if sorter.name=='scan_cd.py' and req.get('packaging') in ('maxi','cardsleeve') else []
+  packaging=['--'+req['packaging']] if sorter.name=='scan_cd.py' and req.get('packaging') in ('maxi','cardsleeve','digipak','digisleeve') else []
   reference=[]
   if sorter.name=='scan_cd.py' and (local_cover:=req.get('processCover')):
    reference=['--local-cover',cd_readable([local_cover])[local_cover]]
