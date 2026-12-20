@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.99</title>
+      <description>&lt;ul&gt;&lt;li&gt;Keep the chosen packaging when Discogs finishes loading release information.&lt;/li&gt;&lt;li&gt;Recognize loose round print alongside a CD and crop it without cutting a hole through its centre.&lt;/li&gt;&lt;li&gt;Verify and correct the angle of maxi CD text on multiple printed rows in the rendered image.&lt;/li&gt;&lt;li&gt;Refine maxi outlines against the source to retain text near inside panel edges and remove confirmed scanner backing.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.99</link>
+      <pubDate>Sun, 20 Dec 2026 20:27:11 +0000</pubDate>
+      <sparkle:version>108</sparkle:version>
+      <sparkle:shortVersionString>0.5.99</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.99/Sleeve-0.5.99-update.zip" type="application/octet-stream" length="5569225" sparkle:edSignature="qaLhWq2iakTxdRAt+Ip70tTeC2NZQ4JfjCNbDeeUGGawl1w7GBhdrym5ZHgio3A84pBLS6E7jZKeEodX6nHLBg==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.98</title>
       <description>&lt;ul&gt;&lt;li&gt;Retain lettering near the bottom edge of cardboard sleeves when the original scan confirms it.&lt;/li&gt;&lt;li&gt;Straighten cardboard backs using several printed rows while keeping the full edge.&lt;/li&gt;&lt;li&gt;Verify small CD angle corrections against distinct printed lines in the rendered image.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.98</link>
