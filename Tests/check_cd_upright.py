@@ -70,6 +70,32 @@ with patch.object(R, 'text_rows', return_value=slope_votes) as read:
     uncertain = dict(established, verdict='DOUBT')
     assert R.initial_disc_text_tilt(None, uncertain, 60) == -16.4
 
+# A direction supported by parallel word detection can still leave the
+# render visibly tilted. Require an independent check before and after.
+import scan_disc_baseline as B
+
+original = np.zeros((32, 32, 4), dtype=np.uint8)
+level = original.copy()
+
+def orientation_result():
+    return {'applied': 'CD crop', 'upright': dict(established, rotate_clockwise=60)}
+
+for readings, corrected in (
+    ([(1.25, 4), (0.03, 4)], True),
+    ([(1.25, 4), (.55, 4)], False),
+    ([(.10, 4)], False),
+    ([None], False),
+):
+    result = orientation_result()
+    turns = []
+    with patch.object(B, 'checked_photo_print_angle', side_effect=readings):
+        image = R.correct_maxi_cd_on_print(original, result, 600, lambda turn: turns.append(turn) or level)
+    if corrected:
+        assert image is level and turns == [58.75]
+        assert result['verified_print_angle']['rows'] == 4
+    else:
+        assert image is None and 'verified_print_angle' not in result
+
 # test_short_lines_tilt: with enhanced contrast Vision only reads short lines (copper text, about -13 degrees): short
 # lines then count, but at least 4 must agree
 gf = [('Thrp: Cooy', -14.0, .049), ('CREN L E', -13.2, .077), ('a thade', -13.7, .079), ('Pevandursed', -12.5, .066),

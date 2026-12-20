@@ -727,19 +727,28 @@ def dark_sticker_upright(crop, words_path, work):
     return got if got.get('verdict') in ('GOOD', 'READABLE') else None
 
 
-def sticker_route(a, decision):
+def sticker_route(a, decision, *, round_print=None):
     """Sticker (own scan, the sticker on its plastic sleeve): cut out by facts (scan_sticker.py: frame and edge, or
     circle), straighten on the text (artist and title of the release, or other clearly readable text; a round
     sticker to the degree, like a label), save with transparent corners."""
     os.makedirs(a.work, exist_ok=True)
     crop = os.path.join(a.work, 'sticker_crop.png'); up = os.path.join(a.work, 'sticker_up.png')
-    result = {'part': 'sticker', 'scans': a.scans, 'verdict': 'GOOD', 'why': [], 'choices': [], 'decision': decision}
+    result = {'part': a.part, 'scans': a.scans, 'verdict': 'GOOD', 'why': [], 'choices': [], 'decision': decision}
     if len(a.scans) > 1:
         result['why'].append(f'a sticker is one scan; only {os.path.basename(a.scans[0])} was used')
     dpi = scan_resolution(a.scans[0], a.release_dpi) or 0.0
-    step('finding the edge of the sticker')
+    step('finding the edge of the round print' if round_print is not None else 'finding the edge of the sticker')
     fitted = None
-    if dpi and a.format.startswith('cd') and a.discogs:
+    if round_print is not None:
+        from scan_cd_sheet import refine_sticker_edge
+
+        source, outline = round_print
+        fitted = refine_sticker_edge(source, *outline, dpi / 25.4)
+        if fitted is None:
+            result.update(verdict='FAILED', why=['the edge of the round print could not be verified at scan resolution'])
+            print(json.dumps(result, ensure_ascii=False))
+            return
+    elif dpi and a.format.startswith('cd') and a.discogs:
         from scan_cd_sheet import crop_round_sticker
         photos = release_photos(a.discogs)
         if photos:
@@ -751,7 +760,8 @@ def sticker_route(a, decision):
                 return
     if fitted is not None:
         image, rim, radius_mm = fitted
-        result.update(crop_backend='sticker edge measured at scan resolution', edge_support=round(rim, 3))
+        edge = 'round print' if round_print is not None else 'sticker'
+        result.update(crop_backend=f'{edge} edge measured at scan resolution', edge_support=round(rim, 3))
         cv2.imwrite(crop, image)
         st = {'verdict': 'GOOD', 'why': [], 'shape': 'circle',
               'rim_seen': round(rim, 2), 'size_mm': [round(2 * radius_mm, 1)] * 2}
@@ -785,7 +795,7 @@ def sticker_route(a, decision):
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
     circle = st.get('shape') == 'circle'
     scheduled = None
-    if fitted is not None and decision.get('rotate') is None:
+    if fitted is not None and round_print is None and decision.get('rotate') is None:
         from scan_cd_sheet import sticker_schedule_turn
         scheduled = sticker_schedule_turn(img)
     if decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
@@ -862,10 +872,10 @@ def sticker_route(a, decision):
     if a.discogs and not a.own_names:
         try:
             import scan_name as N
-            name = N.release_name(a.discogs, 'sticker', a.variant, a.year)
+            name = N.release_name(a.discogs, a.part, a.variant, a.year)
         except Exception as e:
             result['name_note'] = str(e)
-    name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_sticker'
+    name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{a.part}'
     os.makedirs(a.out, exist_ok=True)
     occurrence = max(1, a.occurrence or 1)
     path = a.target or os.path.join(a.out, name + ('.png' if occurrence == 1 else f'_{occurrence}.png'))
@@ -1835,6 +1845,51 @@ def correct_photo_cd_track_angle(image, result, discogs, render):
     return corrected
 
 
+def correct_maxi_cd_on_print(image, result, dpi, render):
+    """Check the rendered angle against several independent rows of print."""
+    from scan_disc_baseline import checked_photo_print_angle
+
+    direction = result['upright']
+    evidence = direction.get('read_upright') or []
+    photo = any(row.startswith(('Discogs photo (', 'local reference photo (')) for row in evidence)
+    measured = any(row.startswith('level: parallel label text (') for row in evidence)
+    if direction.get('verdict') != 'GOOD' or result.get('verified_print_angle') or not (photo or measured):
+        return None
+    original_tilt = direction.get('text_tilt_deg') or 0
+    current = (direction.get('rotate_clockwise') or 0) + original_tilt
+    poses = [0.]
+    if photo:
+        frame = rect_tilt(image, dpi / 25.4)
+        if .7 <= abs(original_tilt) <= 9:
+            poses.append(-original_tilt)
+        if frame is not None and .7 <= abs(frame) <= 9 and all(abs(frame-pose) > .4 for pose in poses):
+            poses.append(frame)
+    for pose in poses:
+        reading = checked_photo_print_angle(image, pose)
+        if reading is None:
+            continue
+        slope, rows = reading
+        correction = round(pose - slope, 2)
+        if abs(correction) < .48:
+            return None
+        if abs(correction) > (9 if photo else 2.5):
+            continue
+        candidate = render((current + correction) % 360)
+        if candidate is None or candidate.shape != image.shape:
+            continue
+        final = checked_photo_print_angle(candidate, 0)
+        if final is None or abs(final[0]) > min(.30, abs(correction)*.45):
+            continue
+        direction['text_tilt_deg'] = round(original_tilt + correction, 2)
+        basis = 'separate printed rows after photo alignment' if photo else 'separate printed rows in the rendered CD'
+        result['verified_print_angle'] = {'basis': basis,
+                                          'rows': rows, 'correction_deg': correction,
+                                          'residual_deg': round(abs(final[0]), 3)}
+        result['applied'] += f'; angle confirmed from separate printed rows ({correction:+.2f}°)'
+        return candidate
+    return None
+
+
 def dark_photo_baseline_tilt(image):
     """Refine a photo-derived turn using separated, parallel straight print edges."""
     if image.ndim != 3 or image.shape[2] != 4:
@@ -2535,6 +2590,20 @@ def main():
         except Exception as e:                             # Discogs cannot be reached: the slot determines the format, with a message
             fmt_note = f'the format (cd or vinyl) could not be read from Discogs ({e}); taken from the slot'
     fmt = fmt or ('cd' if a.part.startswith('cd') else 'vinyl')
+    if fmt.startswith('cd') and shape_part(a.part) == 'extra' and len(a.scans) == 1:
+        import scan_dpi
+        from scan_round_print import compact_scan, round_print_outline
+
+        dpi = scan_resolution(a.scans[0], a.release_dpi)
+        size = scan_dpi.size_px(a.scans[0])
+        if dpi and size and compact_scan(*(side * 25.4 / dpi for side in size)):
+            source = cv2.imread(a.scans[0], cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+            outline = round_print_outline(source, dpi / 25.4) if source is not None else None
+            if outline is not None:
+                if a.decision:
+                    save_decision(folder, a.scans, a.part, decision)
+                sticker_route(a, decision, round_print=(source, outline))
+                return
     if fmt in ('cd', 'cd-maxi', 'cd-slimjewel') and (
             (shape_part(a.part) == 'inside' and len(a.scans) == 2) or (a.part == 'outside' and len(a.scans) == 1)):
         fmt = 'cd-foldout'
@@ -3746,6 +3815,9 @@ def main():
                 return scan_cd_opencv.rotate_disc(original, angle) if original is not None else None
 
             corrected = correct_photo_cd_track_angle(img, result, a.discogs, render_photo_disc)
+            if corrected is None and (fmt in ('cd-maxi', 'cd-maxi-inside')
+                                      or result_fmt in ('cd-maxi', 'cd-maxi-inside')):
+                corrected = correct_maxi_cd_on_print(img, result, dpi, render_photo_disc)
             if corrected is not None:
                 img = corrected
                 trimmed = trim_dark_outer_line(img, dpi)

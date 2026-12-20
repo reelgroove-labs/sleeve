@@ -297,28 +297,31 @@ def fit_neutral_edge(aligned, coverage, reference, turn, pad, ppm, measure, fit_
     return x, y, fitted, info
 
 
-def fit_end(x, residual, length, ppm, *, seed=False, near_corner=False):
+def fit_end(x, residual, length, ppm, *, seed=False, near_corner=False, short_ledge=False):
     """Fit a real shoulder, with an optional, independently supported tip bevel."""
     width = min(round((9 if near_corner else 56)*ppm), round(.37*length))
     valid = x < width
     x, y = x[valid], residual[valid]
-    ledge_start, ledge_end = (.60, 1.26) if near_corner else (7, 11)
+    ledge_start, ledge_end = (.60, 1.26) if near_corner else ((1.3, 4.) if short_ledge else (7, 11))
     ledge_probe = (x > ledge_start*ppm) & (x < ledge_end*ppm)
     if ledge_probe.sum() < (3 if near_corner else 5) or np.median(y[ledge_probe]) < .58*ppm:
         return None
     depth = np.clip(np.median(y[ledge_probe]), .65*ppm, 4.5*ppm)
     smoothed = median_filter(y, size=3 if near_corner else 11, mode="nearest")
-    down = x[(x > (1.15 if near_corner else 8)*ppm) & (smoothed < .5*depth)]
+    search_start = 1.15 if near_corner else (4. if short_ledge else 8.)
+    down = x[(x > search_start*ppm) & (smoothed < .5*depth)]
     if not len(down):
         return None
-    start = max((.40 if near_corner else 5)*ppm, down[0] - ppm)
+    minimum = .40 if near_corner else (2.5 if short_ledge else 5.)
+    start = max(minimum*ppm, down[0] - ppm)
     end = min(width-ppm, down[0] + ppm)
 
     def shelf(params, u):
         height, left, run = params[:3]
         return height * np.clip((left+run-u)/run, 0, 1)
 
-    lower = [.55*ppm, max((.20 if near_corner else 4.5)*ppm, start-7*ppm), .48*ppm]
+    minimum_fit = .20 if near_corner else (2. if short_ledge else 4.5)
+    lower = [.55*ppm, max(minimum_fit*ppm, start-7*ppm), .48*ppm]
     upper = [4.6*ppm, min((3.5*ppm if near_corner else width-1.6*ppm), start+7*ppm), 5.2*ppm]
     if near_corner and (not lower[1] < start < upper[1] or end - start > upper[2]):
         return None
@@ -334,7 +337,7 @@ def fit_end(x, residual, length, ppm, *, seed=False, near_corner=False):
     tx = x[tip]
     bevel = None
     outer_tip = tx < 3*ppm
-    if not near_corner and tip.sum() >= 12 and outer_tip.any() and np.median(raised[outer_tip]) > .24*ppm:
+    if not near_corner and not short_ledge and tip.sum() >= 12 and outer_tip.any() and np.median(raised[outer_tip]) > .24*ppm:
         def tip_profile(p, u):
             return np.maximum(0, p[0] * (1-u/p[1]))
         f = least_squares(lambda p: tip_profile(p,tx)-raised, [.8*ppm,6*ppm],
@@ -368,7 +371,14 @@ def fit_edge(seen, observed, length, ppm, *, allow_notches, seed=False, near_cor
     if allow_notches:
         for end in ("start", "end"):
             x, y = (seen, residual) if end == "start" else (length-1-seen[::-1], residual[::-1])
-            model = fit_end(x, y, length, ppm, seed=seed)
+            try:
+                model = fit_end(x, y, length, ppm, seed=seed)
+            except ValueError as long_error:
+                model = fit_end(x, y, length, ppm, seed=seed, short_ledge=True)
+                if model is None:
+                    raise long_error
+            if model is None:
+                model = fit_end(x, y, length, ppm, seed=seed, short_ledge=True)
             if model is None and near_corner:
                 model = fit_end(x, y, length, ppm, seed=seed, near_corner=True)
             if model is not None:
@@ -696,7 +706,153 @@ def unprinted_rim_cut(aligned, covered, turn, cut, pad, ppm):
                           extra_mm=(movement[[0, -1]]/ppm).tolist())
 
 
-def crop_to_measured_edges(source, reference, dpi, *, mixed_backing, near_corner=False, white_backing=False):
+def glyphs_near_cut(aligned, fitted, pad, ppm, inset):
+    """Find several glyphs close enough to the measured bottom to need more paper."""
+    raw = np.rot90(aligned, 2)
+    width = len(fitted)
+    depth = np.arange(round(.07*ppm), round(2.4*ppm))
+    columns = np.arange(width)
+    rows = np.rint(fitted).astype(int)[None, :] + pad + depth[:, None]
+    if rows.min() < 0 or rows.max() >= raw.shape[0]:
+        return False
+    sample = raw[rows, pad+columns]
+    gray = cv.cvtColor(preview(sample), cv.COLOR_BGR2GRAY)
+    gray = cv.GaussianBlur(gray, (3, 3), .80)
+    size = 2*round(.24*ppm)+1
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (size, size))
+    for op in (cv.MORPH_BLACKHAT, cv.MORPH_TOPHAT):
+        ink = np.uint8(cv.morphologyEx(gray, op, kernel) > 27)
+        _, _, boxes, _ = cv.connectedComponentsWithStats(ink)
+        x, y, w, h, area = boxes[1:].T
+        near = ((y + depth[0] <= inset + .23*ppm) & (y + h + depth[0] > inset + .15*ppm)
+                & (w >= .11*ppm) & (w <= 1.15*ppm) & (h >= .22*ppm)
+                & (h <= 1.5*ppm) & (area >= .028*ppm**2))
+        if np.count_nonzero(near) >= 4 and np.ptp(x[near]) >= 2.5*ppm:
+            return True
+    return False
+
+
+def paper_face_offsets(aligned, covered, turn, cut, pad, ppm):
+    """Measure the sustained change from backing to paper near the proposed cut."""
+    raw = np.rot90(aligned, turn)
+    margin = round(2.2*ppm)
+    length = len(cut)-2*pad
+    x = np.arange(margin, length-margin, max(1, round(.21*ppm)))
+    depth = np.arange(-round(1.45*ppm), round(1.50*ppm)+1)
+    base = np.rint(cut[x+pad]).astype(int)
+    rows = base[:, None]+pad+depth
+    lo, hi = rows.min(), rows.max()+1
+    if lo < 0 or hi > raw.shape[0]:
+        empty = np.zeros(len(x))
+        return x, empty, empty.astype(bool), empty, empty.astype(bool)
+    present = np.rot90(covered, turn)[rows, x[:, None]+pad].all(axis=1)
+    lab = cv.cvtColor(preview(raw[lo:hi]), cv.COLOR_BGR2LAB).astype(np.float32)
+    lab = cv.GaussianBlur(lab, (0, 0), sigmaX=.22*ppm, sigmaY=.036*ppm)
+    lab[:, :, 0] *= .60
+    strip = lab[rows-lo, x[:, None]+pad]
+    backing = np.median(strip[:, depth < -.87*ppm], axis=1)
+    paper = np.median(strip[:, depth > .88*ppm], axis=1)
+    difference = paper-backing
+    contrast = np.linalg.norm(difference, axis=1)
+    position = np.sum((strip-backing[:, None])*difference[:, None], axis=2)
+    position /= np.maximum(1, contrast[:, None]**2)
+    level = .68
+    sustained = position >= level-.10
+    sustained[:, :-3] &= sustained[:, 1:-2] & sustained[:, 2:-1] & sustained[:, 3:]
+    crossing = (position[:, 1:] >= level) & (position[:, :-1] < level) & sustained[:, 1:]
+    crossing &= (depth[1:] >= -.93*ppm) & (depth[1:] <= .75*ppm)
+    a = crossing.argmax(axis=1)
+    ids = np.arange(len(x))
+    below = position[ids, a]
+    rise = position[ids, a+1]-below
+    passage = depth[a]+np.clip((level-below)/np.maximum(.04, rise), 0, 1)
+    supported = present & crossing.any(axis=1) & (contrast >= 16) & (rise >= .04)
+    step = max(1, round(.085*ppm))
+    steps = depth[step:-step]
+    delta = strip[:, 2*step:]-strip[:, :-2*step]
+    strength = np.linalg.norm(delta, axis=2)
+    towards_paper = position[:, 2*step:]-position[:, :-2*step] > .13
+    strength = np.where(towards_paper & (abs(steps) <= .74*ppm), strength, 0.)
+    peak = strength.argmax(axis=1)
+    sharp = present & (strength[ids, peak] >= 11.)
+    return x, base+passage-cut[x+pad], supported, base+steps[peak]-cut[x+pad], sharp
+
+
+def refine_cut_to_paper(aligned, covered, turn, cut, info, pad, ppm, *, protect_print):
+    """Use distributed raw evidence to recover clean paper or correct a misplaced line."""
+    x, offsets, supported, peak_offsets, sharp = paper_face_offsets(aligned, covered, turn, cut, pad, ppm)
+    length = len(cut)-2*pad
+    positions = np.arange(-pad, length+pad)
+    main = np.ones(len(x), dtype=bool)
+    flaps = []
+    for end, details in info['ends'].items():
+        height, start, run = details['shoulder']
+        u = x if end == 'start' else length-1-x
+        main &= u > start+run+1.25*ppm
+        outer = details['tip'][1]+.9*ppm if details['tip'] is not None else .9*ppm
+        shelf = (u < start-1.25*ppm) & (u > outer)
+        along = positions if end == 'start' else length-1-positions
+        blend = np.clip((start+run-along)/run, 0, 1)
+        flaps.append((shelf, blend**2*(3-2*blend)))
+
+    seen = x[main & supported]
+    measured = offsets[main & supported]
+    sectors = np.array([part.mean() for part in np.array_split(supported[main], 7)])
+    if (len(seen) < 70 or min(sectors[0], sectors[-1]) < .46
+            or np.count_nonzero(sectors >= .39) < 5):
+        return None
+    line = robust_line(seen, measured, ppm)
+    residual = measured-np.polyval(line, seen)
+    if np.quantile(abs(residual), .82) > .18*ppm:
+        return None
+    # Keep a light clearance past the transition and use a single line for
+    # each straight run. Nearby print or a fibre must not create little steps.
+    clearance = (.072 if turn in (1, 3) else .04)*ppm
+    intercept = np.quantile(residual, .72)+clearance
+    if not protect_print and abs(line[0]) >= .0032:
+        sharp_main = sharp & main
+        strength = [part.mean() for part in np.array_split(sharp[main], 7)]
+        if min(strength) >= .53:
+            measured_line = robust_line(x[sharp_main], peak_offsets[sharp_main], ppm)
+            errors = peak_offsets[sharp_main]-np.polyval(measured_line, x[sharp_main])
+            if (abs(measured_line[0]-line[0]) <= .0030
+                    and np.quantile(abs(errors), .82) < .16*ppm):
+                # The peak of the transition gives a second estimate of the
+                # angle when broad dark and light areas biased the first fit.
+                line = measured_line
+                intercept = np.quantile(errors, .82)+.085*ppm
+                residual = measured-np.polyval(line, seen)
+    corrected = np.polyval(line, positions)+intercept
+    for shelf, blend in flaps:
+        valid = shelf & supported
+        if valid.sum() < max(7, .38*shelf.sum()):
+            return None
+        step = np.quantile(offsets[valid]-np.polyval(line, x[valid]), .72)+clearance-intercept
+        if abs(step) > .65*ppm:
+            return None
+        corrected += step*blend
+
+    on_page = corrected[pad:pad+length]
+    main_shift = corrected[pad+seen]
+    if np.max(abs(on_page)) > .67*ppm:
+        return None
+    if protect_print:
+        if np.max(on_page) > .14*ppm or np.median(main_shift) > (-.04 if turn==2 else -.20)*ppm:
+            return None
+        if turn in (1, 3) and min(sectors) < .85:
+            return None
+    else:
+        # A normal margin alone is no reason to replace an established cut.
+        # Require a distributed slope error with supported backing inside it.
+        if (abs(line[0]) < .0032 or np.max(main_shift) < .045*ppm
+                or np.min(main_shift) > -.18*ppm
+                or np.quantile(abs(residual), .82) > .67*np.quantile(abs(measured-np.median(measured)), .82)):
+            return None
+    return cut+corrected, dict(samples=len(seen), slope_delta=float(line[0]),
+                               shift_mm=[float(on_page.min()/ppm),float(on_page.max()/ppm)])
+
+
+def crop_to_measured_edges(source, reference, dpi, *, mixed_backing, near_corner=False, white_backing=False, protect_bottom_print=False):
     # The reference is a provisional silhouette from this same scan. Every
     # final cutting line still needs independent evidence in the native TIFF.
     ppm = dpi / 25.4
@@ -768,13 +924,18 @@ def crop_to_measured_edges(source, reference, dpi, *, mixed_backing, near_corner
     lower = set(diagnostics["edges"]["bottom"]["ends"])
     if not upper or upper != {'start' if x=='end' else 'end' for x in lower}:
         raise ValueError(f"The two long sides did not confirm the same flap end ({upper}, {lower}).")
-    inset_mm = .30 if white_backing else .38
-    requested = inset_mm * ppm
+    default_inset_mm = .30 if white_backing else .38
     coverages = []
     for side, fitted in enumerate(fits):
         name = SIDES[side]
         info = diagnostics['edges'][name]
-        fit = inset_profile(len(fitted), info, requested, pad=pad)
+        inset_mm = default_inset_mm
+        if side == 2 and protect_bottom_print and glyphs_near_cut(aligned, fitted, pad, ppm, inset_mm*ppm):
+            # Recover space for the glyphs while staying inside the optical
+            # transition between the print and its backing.
+            inset_mm = .28
+            info['bottom_print_protected'] = True
+        fit = inset_profile(len(fitted), info, inset_mm*ppm, pad=pad)
         if info['ends']:
             points = edges[name]
             colour_measurements = None
@@ -786,7 +947,7 @@ def crop_to_measured_edges(source, reference, dpi, *, mixed_backing, near_corner
                     pass
             fit = rounded_cut(fit,len(fitted),info,(np.array(points['x']),np.array(points['y'])),ppm,pad,
                               colour_measurements, inset_mm=inset_mm)
-            if not white_backing and any('rounding_half_width_mm' not in end for end in info['ends'].values()):
+            if inset_mm == default_inset_mm and not white_backing and any('rounding_half_width_mm' not in end for end in info['ends'].values()):
                 candidate = colour_rounding(measure, side, fitted, info, ppm, pad, near_corner=near_corner)
                 if candidate is not None:
                     fit, diagnostics['edges'][name], edges[name] = candidate
@@ -803,6 +964,11 @@ def crop_to_measured_edges(source, reference, dpi, *, mixed_backing, near_corner
             corrected = unprinted_rim_cut(aligned, covered, side, fit, pad, ppm)
             if corrected is not None:
                 fit, info['unprinted_rim_correction'] = corrected
+        preserve = protect_bottom_print and (side in (1, 3) or info.get('bottom_print_protected', False))
+        if not white_backing and (side == 2 or preserve):
+            corrected = refine_cut_to_paper(aligned, covered, side, fit, info, pad, ppm, protect_print=preserve)
+            if corrected is not None:
+                fit, info['paper_face_correction'] = corrected
         yy = np.arange((h if side in (0,2) else w)+2*pad)[:, None] - pad
         q = yy - fit
         coverage = np.uint8(np.round(255*np.clip(q+.5,0,1)))

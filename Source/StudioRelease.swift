@@ -64,6 +64,14 @@ extension StudioModel {
         if let process,process.isRunning {process.terminate()}
     }
 
+    func applyReleaseInfo(_ info:ReleaseInfo) {
+        releaseConfirmed=false;releaseInfo=info;releaseYear=info.year
+        // The user can choose the packaging while Discogs is loading.
+        if packaging=="auto" {packaging=info.packaging}
+        lightCorrection=info.transparent=="yes"   // transparent according to Discogs: light correction on; in doubt off until you choose
+        releaseStatus=info.packagingFromDiscogs ? "Found on Discogs. Check the details." : "Discogs doesn't say how this release is packed. Choose the packaging."
+    }
+
     /// Fetches the release data (bridge: action releaseInfo).
     func loadReleaseInfo() {
         let link=discogs.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -81,12 +89,7 @@ extension StudioModel {
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
                 guard let self,self.releaseProcess===process else{return}
-                if let info=event.info {
-                    self.releaseConfirmed=false;self.releaseInfo=info;self.releaseYear=info.year
-                    self.packaging=info.packaging=="unknown" ? "unknown" : info.packaging
-                    self.lightCorrection=info.transparent=="yes"   // transparent according to Discogs: light correction on; in doubt off until you choose
-                    self.releaseStatus=info.packagingFromDiscogs ? "Found on Discogs. Check the details." : "Discogs doesn't say how this release is packed. Choose the packaging."
-                }
+                if let info=event.info {self.applyReleaseInfo(info)}
                 if event.event=="error" {self.releaseStatus=event.message ?? "The release couldn't be loaded."}
             }}
             cancelReleaseLoading();releaseProcess=process;releaseLoading=true;releaseStatus="Fetching the release from Discogs…"

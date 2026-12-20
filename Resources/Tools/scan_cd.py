@@ -68,6 +68,7 @@ class Scan:
     compact_maxi: str = None     # 'front' or 'insert' by physical outline, independent of printed side
     maxi_mm: tuple = None        # dimensions of the complete paper measured from its outline
     print_credits: int = 0       # distinct production or publishing terms on the printed panel
+    round_print: bool = False   # closed paper outline with opaque stock at the centre
 
     @property
     def long(self):
@@ -205,7 +206,7 @@ def identify_repeat_exposures(scans, release, work):
     from cd_uitsnijden import fit_center_hole
 
     eligible = [s for s in scans if not s.duplicate_of and 117 <= s.short <= s.long <= 140
-                and s.long <= 1.08*s.short and not s.cover and not s.opened]
+                and s.long <= 1.08*s.short and not s.cover and not s.opened and not s.round_print]
     known = [s for s in eligible if s.disc]
     if not known or len(eligible) < 2:
         return
@@ -418,6 +419,11 @@ def classify(scans, release):
             put(s, 'sticker', 'a closed round sticker over the cover, absent from the artwork')
 
     packaging = release.get('packaging')
+    if packaging in MAXI_CANDIDATE_PACKAGING:
+        for s in free():
+            if s.round_print and len(discs) == 1 and release.get('disc_count') in (None, 1):
+                put(s, 'extra', 'a separate round piece of print with a closed edge and an opaque centre')
+
     if packaging in ('digipak', 'digisleeve'):
         spreads = [s for s in free() if s.on_glass and 268 <= s.long <= 290 and 122 <= s.short <= 128]
         outside = [s for s in spreads if s.opened == 'outside']
@@ -977,6 +983,11 @@ def measure(path, work, release):
     if disc:
         # The measured disc gets its own slot. Any text on it is read later when setting it upright.
         return Scan(path, round(w, 1), round(h, 1), disc=disc)
+    if th is not None and dpi and release.get('packaging') in MAXI_CANDIDATE_PACKAGING:
+        from scan_round_print import round_print_outline
+
+        if round_print_outline(th, dpi * scale / 25.4) is not None:
+            return Scan(path, round(w, 1), round(h, 1), round_print=True)
     on_glass = open_panel = False
     compact_maxi = None
     dark_maxi = None

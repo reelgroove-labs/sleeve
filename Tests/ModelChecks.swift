@@ -53,6 +53,14 @@ import SwiftUI
         precondition(model.discogs==candidate.url)
         // Slots: dragging decides the arrangement; Suggest only fills what is still free.
         let arrange=StudioModel(libraryDirectory:FileManager.default.temporaryDirectory.appendingPathComponent("StudioArrangeChecks-"+UUID().uuidString))
+        let reportedPack=ReleaseInfo(id:1,url:"https://www.discogs.com/release/1",artist:"Artist",title:"Single",year:"2005",country:"",label:"",catno:"",format:"cd",formatText:"",qty:1,colour:"",packaging:"digipak",packagingLabel:"Digipak",packagingFromDiscogs:true,sides:[],slots:[])
+        arrange.applyReleaseInfo(reportedPack)
+        precondition(arrange.packaging=="digipak","From Discogs still applies the reported packaging")
+        arrange.chooseScanPackaging("maxi")
+        arrange.applyReleaseInfo(reportedPack)
+        precondition(arrange.packaging=="maxi" && arrange.releaseInfo==reportedPack,
+                     "A Discogs response must retain a packaging choice made during lookup")
+        arrange.packaging="auto";arrange.mediaFormat="auto";arrange.releaseInfo=nil
         let scans=(1...6).map{MediaItem(url:URL(fileURLWithPath:"/tmp/arrange/Scan \($0).jpeg"))}
         arrange.inputs=scans+[MediaItem(url:URL(fileURLWithPath:"/tmp/arrange/Scan 7.jpeg"),reference:true)]
         precondition(arrange.unassignedInputs.count==6 && arrange.slots.isEmpty,"Start: everything free, a reference does not count")

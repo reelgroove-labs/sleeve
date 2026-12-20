@@ -181,6 +181,63 @@ def fast_vision_rows(photo, timeout=8):
     return result.stdout.splitlines()
 
 
+def checked_photo_print_angle(image, pose):
+    """Measure separate straight printed rows after a small trial turn."""
+    from scan_disc_text_recovery import gradient_angle
+
+    height, width = image.shape[:2]
+    colors = image[:, :, :3]
+    if colors.dtype == np.uint16:
+        colors = (colors >> 8).astype(np.uint8)
+    if pose:
+        transform = cv2.getRotationMatrix2D((width/2, height/2), -pose, 1)
+        colors = cv2.warpAffine(colors, transform, (width, height))
+    lab = cv2.cvtColor(colors, cv2.COLOR_BGR2LAB)
+    equalize = cv2.createCLAHE(3.5, (12, 12))
+    plain = cv2.cvtColor(colors, cv2.COLOR_BGR2GRAY)
+    chroma = equalize.apply(lab[:, :, 2])
+    rows = []
+    for view, region in ((plain, (0., 0., 1., 1.)), (chroma, (0., 0., 1., 1.)),
+                         (plain, (.10, .59, .90, .91))):
+        x0, y0, x1, y1 = [round(v*n) for v,n in zip(region,(width,height,width,height))]
+        tile = view[y0:y1, x0:x1]
+        scale = min(1., 1650/max(tile.shape))
+        preview = cv2.resize(tile, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        for line in fast_vision_rows(preview, timeout=4) or ():
+            fields = line.split('\t')
+            if len(fields) != 3 or len(normal(fields[1])) < 6:
+                continue
+            try:
+                points = [tuple(map(float, s.split(','))) for s in fields[2].split(';')]
+                xs, ys = zip(*points)
+            except ValueError:
+                continue
+            box = (round(x0+min(xs)*tile.shape[1]), round(y0+(1-max(ys))*tile.shape[0]),
+                   round(x0+max(xs)*tile.shape[1]), round(y0+(1-min(ys))*tile.shape[0]))
+            left, top, right, bottom = box
+            x, y = (left+right)/(2*width), (top+bottom)/(2*height)
+            span = (right-left)/width
+            if (not .073 <= span <= .76 or not .007*height <= bottom-top <= .09*height
+                    or right-left < 2.6*(bottom-top) or math.hypot(x-.5,y-.5) > .435
+                    or any(abs(x-u) < .07 and abs(y-v) < .014 for u,v,_,_ in rows)):
+                continue
+            slope = gradient_angle(view, box)
+            if slope is None:
+                continue
+            votes = [a for g in (view, 255-view)
+                     if (a := straight_ink_angle(g, box, .006, reach_fraction=.030)) is not None]
+            if any(abs(slope-a) <= .34 for a in votes):
+                rows.append((x, y, slope, span))
+    if len(rows) < 3:
+        return None
+    cluster = max(([row for row in rows if abs(row[2]-pivot[2]) <= .32]
+                   for pivot in rows), key=lambda group: (len(group), sum(row[3] for row in group)))
+    x,y,slopes,widths = zip(*cluster)
+    if len(cluster) < max(3, .64*len(rows)) or np.ptp(slopes) > .55 or np.ptp(y) < .037:
+        return None
+    return float(np.median(slopes)), len(cluster)
+
+
 def printed_baseline(image, release_words, *, allow_title=False, min_tracks=2, light_ink=False):
     """Return a clockwise correction supported by parallel track rows or the full release title."""
     from scan_upright import ocr_unavailable

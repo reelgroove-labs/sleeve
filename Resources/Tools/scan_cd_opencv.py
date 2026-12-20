@@ -19,7 +19,8 @@ def crop(path, part, fmt, dpi, *, separate_maxi=True):
         part in ('front', 'insert', 'back', 'inlay', 'booklet') or part.startswith('booklet_')
     )
     foldout = fmt == 'cd-foldout' and part == 'outside'
-    if not (disc or card or maxi or maxi_reverse or jewel or foldout):
+    loose_print = part == 'extra' or part.startswith('extra_')
+    if not (disc or card or maxi or maxi_reverse or jewel or foldout or loose_print):
         return None
     source = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if (jewel and source is not None and source.ndim == 3
@@ -41,6 +42,24 @@ def crop(path, part, fmt, dpi, *, separate_maxi=True):
                 return image, 'jewelcase paper', notes
     if source is None or source.ndim != 3 or source.shape[2] != 3 or source.dtype not in (np.uint8, np.uint16):
         return None
+    if loose_print:
+        from jewelcase_uitsnijden import coarse_corners, paper_geometry, rectangle
+
+        # A regular rectangular extra may have a narrow printed carrier around
+        # the label. Follow the measured outside of the entire piece.
+        a, b = sorted(pixels * 25.4 / dpi for pixels in source.shape[:2])
+        if not (70 <= a <= 106 and 100 <= b <= 160):
+            return None
+        coarse = coarse_corners(source)
+        width, height, _ = rectangle(coarse)
+        short, long = sorted((width * 25.4 / dpi, height * 25.4 / dpi))
+        if not (55 <= short <= 100 and 85 <= long <= 155):
+            return None
+        frame = np.array([source.shape[1]-1, source.shape[0]-1])
+        if np.min(np.minimum(coarse, frame-coarse)) < 1.8*dpi/25.4:
+            return None
+        matrix, size, _ = paper_geometry(source, dpi, .08, coarse=coarse)
+        return cv2.warpPerspective(source, matrix, size, flags=cv2.INTER_CUBIC), 'extra paper (four measured outer edges)'
     if maxi_reverse:
         outside = 'front' if part == 'inside_01' else 'insert'
         matched = crop_compact_coloured_maxi(source, outside, dpi, preserve_dark_print=True)
@@ -49,7 +68,10 @@ def crop(path, part, fmt, dpi, *, separate_maxi=True):
         upright = cv2.rotate(matched, cv2.ROTATE_180)
         from scan_loose_maxi_geometry import crop_to_measured_edges
         try:
-            measured, _ = crop_to_measured_edges(source, upright, dpi, mixed_backing=False)
+            measured, edge_facts = crop_to_measured_edges(source, upright, dpi, mixed_backing=False,
+                                                         protect_bottom_print=True)
+            if edge_facts['edges']['bottom'].get('bottom_print_protected'):
+                return measured, 'maxi reverse panel (source-fitted coloured backing)', [], edge_facts
             return measured, 'maxi reverse panel (source-fitted coloured backing)'
         except (ValueError, cv2.error, np.linalg.LinAlgError):
             return upright, 'maxi reverse panel (measured coloured backing)', [

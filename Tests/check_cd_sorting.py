@@ -13,6 +13,7 @@ from scan_digipak import (
     _cast_shadow_contact, _interior_flap, _narrow_backing_contact, _perimeter_contact,
     _straight_pale_contact, panel_corners,
 )
+from scan_round_print import round_print_outline
 
 REL = {'packaging': 'unknown', 'barcodes': []}
 
@@ -132,6 +133,23 @@ small_print = C.Scan('small print', 126, 77, on_glass=True)
 assert parts([small_print, flap, credit_leaf, disc], {'packaging': 'jewel'}) == {
     'small print': 'extra', 'flap': 'front', 'credits': 'insert', 'disc': 'cd',
 }
+
+# The centre of a round paper extra is opaque. Backing visible through a
+# spindle opening is different evidence, even with the same outer diameter.
+matte = np.full((700, 700, 3), (199, 160, 177), dtype=np.uint8)
+paper = matte.copy()
+cv2.circle(paper, (350, 350), 300, (243, 243, 243), -1)
+assert round_print_outline(paper, 5) is not None
+with_opening = paper.copy()
+cv2.circle(with_opening, (350, 350), 38, tuple(map(int, matte[0, 0])), -1)
+assert round_print_outline(with_opening, 5) is None
+assert round_print_outline(matte, 5) is None
+round_print = C.Scan('round print', 140, 140, round_print=True, tracks=3)
+assert parts([disc, round_print, credit_leaf, flap], {'packaging': 'maxi', 'disc_count': 1}) == {
+    'round print': 'extra', 'flap': 'front', 'credits': 'insert', 'disc': 'cd',
+}
+assert parts([disc, round_print, credit_leaf, flap], {'packaging': 'maxi', 'disc_count': 2})['round print'] != 'extra'
+
 reverse_leaves = [C.Scan('reverse insert', 136, 135, compact_maxi='insert', maxi_mm=(137, 120)),
                   C.Scan('reverse flap', 156, 120, compact_maxi='front', maxi_mm=(156.5, 120))]
 assert parts([*reverse_leaves, credit_leaf, disc, flap]) == {

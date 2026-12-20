@@ -1,3 +1,10 @@
+# 0.5.99 — Maxi singles, extra print and CD alignment
+
+- Keep the chosen packaging when Discogs finishes loading release information.
+- Recognize loose round print alongside a CD and crop it without cutting a hole through its centre.
+- Verify and correct the angle of maxi CD text on multiple printed rows in the rendered image.
+- Refine maxi outlines against the source to retain text near inside panel edges and remove confirmed scanner backing.
+
 # 0.5.98 — Cardboard backs and final CD alignment
 
 - Retain lettering near the bottom edge of cardboard sleeves when the original scan confirms it.
