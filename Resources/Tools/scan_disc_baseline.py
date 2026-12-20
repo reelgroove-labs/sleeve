@@ -181,8 +181,8 @@ def fast_vision_rows(photo, timeout=8):
     return result.stdout.splitlines()
 
 
-def checked_photo_print_angle(image, pose):
-    """Measure separate straight printed rows after a small trial turn."""
+def checked_photo_print_angle(image, pose, *, known_lines=()):
+    """Measure separate straight rows, optionally requiring recognizable release text."""
     from scan_disc_text_recovery import gradient_angle
 
     height, width = image.shape[:2]
@@ -197,6 +197,7 @@ def checked_photo_print_angle(image, pose):
     plain = cv2.cvtColor(colors, cv2.COLOR_BGR2GRAY)
     chroma = equalize.apply(lab[:, :, 2])
     rows = []
+    known_text_read = False
     for view, region in ((plain, (0., 0., 1., 1.)), (chroma, (0., 0., 1., 1.)),
                          (plain, (.10, .59, .90, .91))):
         x0, y0, x1, y1 = [round(v*n) for v,n in zip(region,(width,height,width,height))]
@@ -205,7 +206,10 @@ def checked_photo_print_angle(image, pose):
         preview = cv2.resize(tile, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         for line in fast_vision_rows(preview, timeout=4) or ():
             fields = line.split('\t')
-            if len(fields) != 3 or len(normal(fields[1])) < 6:
+            if len(fields) != 3:
+                continue
+            text = normal(fields[1])
+            if len(text) < 6:
                 continue
             try:
                 points = [tuple(map(float, s.split(','))) for s in fields[2].split(';')]
@@ -218,8 +222,13 @@ def checked_photo_print_angle(image, pose):
             x, y = (left+right)/(2*width), (top+bottom)/(2*height)
             span = (right-left)/width
             if (not .073 <= span <= .76 or not .007*height <= bottom-top <= .09*height
-                    or right-left < 2.6*(bottom-top) or math.hypot(x-.5,y-.5) > .435
-                    or any(abs(x-u) < .07 and abs(y-v) < .014 for u,v,_,_ in rows)):
+                    or right-left < 2.6*(bottom-top) or math.hypot(x-.5,y-.5) > .435):
+                continue
+            # A catalogue number may be in a separate block. Its reading
+            # direction corroborates the photo even when other rows set the tilt.
+            if text in known_lines:
+                known_text_read = True
+            if any(abs(x-u) < .07 and abs(y-v) < .014 for u,v,_,_ in rows):
                 continue
             slope = gradient_angle(view, box)
             if slope is None:
@@ -228,7 +237,7 @@ def checked_photo_print_angle(image, pose):
                      if (a := straight_ink_angle(g, box, .006, reach_fraction=.030)) is not None]
             if any(abs(slope-a) <= .34 for a in votes):
                 rows.append((x, y, slope, span))
-    if len(rows) < 3:
+    if len(rows) < 3 or (known_lines and not known_text_read):
         return None
     cluster = max(([row for row in rows if abs(row[2]-pivot[2]) <= .32]
                    for pivot in rows), key=lambda group: (len(group), sum(row[3] for row in group)))

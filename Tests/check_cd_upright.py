@@ -36,6 +36,64 @@ R.version_photos = lambda url: calls.append('versions') or [art]
 got = R.discogs_orientation(scan, 'https://www.discogs.com/release/9911549')
 assert got and got[0] == 90 and calls == ['release', 'versions'] and got[2] == 'other versions', (got, calls)
 
+# A borderline photo can propose a direction only for a disc. Coverage and
+# agreement still matter, and unreadable print keeps the old fallback.
+import scan_discogs as D
+from unittest.mock import patch
+
+affine = np.eye(2, 3)
+opposite = cv2.getRotationMatrix2D((0, 0), 180, 1)
+borderline = (34, 0, affine, .24)
+for matches, accepted in (
+    ([borderline], True),
+    ([(34, 0, affine, .08)], False),
+    ([(28, 0, affine, .24)], False),
+    ([borderline, (32, 1, opposite, .23)], False),
+):
+    with patch.object(D, 'matches', return_value=matches):
+        assert R.orient_by_photos(scan, [art], disc=True) is None
+        assert R.orient_by_photos(scan, [art], allow_cd_hint=True) is None
+        assert (R.orient_by_photos(scan, [art], disc=True, allow_cd_hint=True) is not None) == accepted
+
+import scan_disc_baseline as B
+
+disc = np.full((96, 96, 4), 170, np.uint8)
+url = 'https://www.discogs.com/release/9911549'
+with patch.object(D, 'matches', side_effect=[[borderline], [(64, 0, affine, .24)]]), \
+        patch.object(B, 'checked_photo_print_angle') as read:
+    assert R.discogs_orientation(disc, url, disc=True, allow_cd_hint=True) == (0, 64, 'other versions')
+    read.assert_not_called()
+with patch.object(D, 'matches', side_effect=[[borderline], []]), \
+        patch.object(B, 'checked_photo_print_angle', return_value=None):
+    assert R.discogs_orientation(disc, url, disc=True, allow_cd_hint=True) is None
+
+for readings, expected in (
+    ([(.08, 4)], R.ConfirmedCDPhoto(210, 34, .08, 4)),
+    ([(.72, 4), (.04, 4)], R.ConfirmedCDPhoto(209.28, 34, .04, 4)),
+    ([(.72, 4), (.41, 4)], None),
+    ([None], None),
+):
+    with patch.object(B, 'checked_photo_print_angle', side_effect=readings) as read:
+        assert R.confirm_cd_photo_hint(disc, url, 210, 34) == expected
+        assert '724358117028' in read.call_args.kwargs['known_lines']
+
+# Parallel rows can establish the tilt yet be gibberish in the wrong
+# direction. The weaker photo path also needs a readable release anchor.
+def vision_row(text, y):
+    return f'0.9\t{text}\t0.36,{y};0.64,{y};0.64,{y + .04};0.36,{y + .04}'
+
+
+straight_rows = [vision_row(text, y) for text, y in (
+    ('727258117028', .51), ('WRITTEN BY', .44), ('PLAYING TIME', .37))]
+with patch.object(B, 'fast_vision_rows', side_effect=[straight_rows, [], []] * 2 + [
+        [vision_row('7243 5811702 8', .51), *straight_rows[1:]], [], []]), \
+        patch.object(B, 'straight_ink_angle', return_value=0.), \
+        patch('scan_disc_text_recovery.gradient_angle', return_value=0.):
+    anchor = {'724358117028'}
+    assert B.checked_photo_print_angle(disc, 0) == (0., 3)
+    assert B.checked_photo_print_angle(disc, 0, known_lines=anchor) is None
+    assert B.checked_photo_print_angle(disc, 0, known_lines=anchor) == (0., 3)
+
 # test_cd_version_filter: recognise a CD version by major_formats (Discogs does not put 'CD' in 'format'); no bootleg
 assert R.cd_version({'id': 7680168, 'format': 'Album, Copy Protected', 'major_formats': ['CD']})
 assert not R.cd_version({'id': 35991697, 'format': 'Album, Unofficial Release', 'major_formats': ['CD']})
@@ -61,7 +119,6 @@ assert abs(R.disc_text_tilt(hold) - 3.1) < .3, R.disc_text_tilt(hold)
 
 # A second OCR pass mistook an arc fragment, a headline box and a logo for
 # three sloping lines on an already horizontal label.
-from unittest.mock import patch
 slope_votes = [('rim print', -16.1, .20), ('artist', -16.4, .25), ('label logo', -17.4, .14)]
 with patch.object(R, 'text_rows', return_value=slope_votes) as read:
     established = {'verdict': 'GOOD', 'read_upright': ['level: parallel label text (3 rows)']}
@@ -72,8 +129,6 @@ with patch.object(R, 'text_rows', return_value=slope_votes) as read:
 
 # A direction supported by parallel word detection can still leave the
 # render visibly tilted. Require an independent check before and after.
-import scan_disc_baseline as B
-
 original = np.zeros((32, 32, 4), dtype=np.uint8)
 level = original.copy()
 

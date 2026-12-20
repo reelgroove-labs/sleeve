@@ -12,6 +12,7 @@ Usage (from studio_bridge.py):
 [--decision '{"crop":"square","rotate":90}']
 Writes one JSON line with the result to stdout."""
 import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
+from dataclasses import dataclass
 from pathlib import Path
 import numpy as np, cv2
 
@@ -370,10 +371,11 @@ def version_photos(discogs, limit=12):
     return out
 
 
-def orient_by_photos(img, photos, disc=False):
+def orient_by_photos(img, photos, disc=False, *, allow_cd_hint=False):
     """Fact: Discogs photos show how the part stands. Matching points (SIFT, rotation invariant) between our image and
     every photo; the rotation of the best matching photo is the orientation. Sleeve: rounded to a quarter turn.
-    Returns (degrees clockwise, number of points), or None if nothing clearly fits."""
+    Returns (degrees clockwise, number of points), or None. With allow_cd_hint,
+    a disc match below 40 points is tentative and needs independent print evidence."""
     import scan_discogs as SD
     if not photos:
         return None
@@ -391,9 +393,11 @@ def orient_by_photos(img, photos, disc=False):
     inliers, _, M, cover = found[0]
     # A photo that covers only a small piece does not contradict a photo that covers the whole sleeve.
     rivals = [f for f in found[1:] if not (cover >= .1 and f[3] < .25 * cover)]
-    if inliers < 40 or (rivals and rivals[0][0] > .8 * inliers and abs(
-            math.degrees(math.atan2(rivals[0][2][1, 0], rivals[0][2][0, 0])) - math.degrees(math.atan2(M[1, 0], M[0, 0]))) > 10):
-        return None                                        # too few, or two photos that disagree
+    if inliers < 40 and not (disc and allow_cd_hint and inliers >= 30 and cover >= .15):
+        return None
+    if rivals and rivals[0][0] > .8 * inliers and abs(
+            math.degrees(math.atan2(rivals[0][2][1, 0], rivals[0][2][0, 0])) - math.degrees(math.atan2(M[1, 0], M[0, 0]))) > 10:
+        return None                                        # two photos that disagree
     ang = math.degrees(math.atan2(M[1, 0], M[0, 0])) % 360  # rotation ours -> photo (clockwise)
     if not disc:
         q = round(ang / 90) * 90 % 360
@@ -433,19 +437,65 @@ def _small_for_match(img):
     return cv2.resize(base, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else base
 
 
-def discogs_orientation(img, discogs, disc=False, *, same_release_only=False):
-    """Orientation from the photos of this release; if those say nothing clear, from the photos of other CD versions
-    of the same album (owner's idea, 29 Nov: GF CDX only has photos of 250 px). Returns (degrees, points, source)
-    or None."""
-    got = orient_by_photos(img, release_photos(discogs), disc)
-    if got:
-        return got[0], got[1], 'this release'
-    if same_release_only:
+@dataclass(frozen=True)
+class ConfirmedCDPhoto:
+    angle: float
+    points: int
+    residual: float
+    rows: int
+
+
+def confirm_cd_photo_hint(img, discogs, angle, points):
+    """Check release text and parallel printed lines close to the proposed turn."""
+    from scan_cd_opencv import rotate_disc
+    from scan_disc_baseline import checked_photo_print_angle, normal
+
+    release = release_data(discogs) or {}
+    headings = [release.get('title') or '']
+    headings.extend(track.get('title') or '' for track in release.get('tracklist', []))
+    known = {text for heading in headings if len(text := normal(heading)) >= 8}
+    for label in release.get('labels', []):
+        number = normal(label.get('catno') or '')
+        if sum(char.isdigit() for char in number) >= 5:
+            known.add(number)
+    if not known:
         return None
-    vp = version_photos(discogs)
+    step('checking printed text near the direction suggested by the CD photo')
+    # Match the precision of the regular photo orientation used for OCR.
+    angle = round(angle, 1) % 360
+    reading = checked_photo_print_angle(rotate_disc(img, angle), 0, known_lines=known)
+    if reading is None:
+        return None
+    slope, rows = reading
+    if abs(slope) <= .22:
+        return ConfirmedCDPhoto(angle, points, abs(slope), rows)
+    if abs(slope) <= 3:
+        corrected = round(angle - slope, 2) % 360
+        final = checked_photo_print_angle(rotate_disc(img, corrected), 0, known_lines=known)
+        if final is not None and abs(final[0]) <= min(.22, abs(slope) * .5):
+            return ConfirmedCDPhoto(corrected, points, abs(final[0]), final[1])
+    return None
+
+
+def discogs_orientation(img, discogs, disc=False, *, same_release_only=False, allow_cd_hint=False):
+    """Orientation from the photos of this release; if those say nothing clear, from the photos of other CD versions
+    of the same album (owner's idea, 29 Nov: GF CDX only has photos of 250 px). Returns (degrees, points, source),
+    a ConfirmedCDPhoto when its print corroborates a tentative match, or None."""
+    same = orient_by_photos(img, release_photos(discogs), disc, allow_cd_hint=allow_cd_hint)
+    if same and same[1] >= 40:
+        return same[0], same[1], 'this release'
+    vp = [] if same_release_only else version_photos(discogs)
     got = orient_by_photos(img, vp, disc)
     if got:
         return got[0], got[1], 'other versions'
+    if same:
+        try:
+            verified = confirm_cd_photo_hint(img, discogs, *same)
+        except (OSError, RuntimeError, ValueError, cv2.error) as error:
+            print(f'CD photo hint could not be checked against the print: {error}', file=sys.stderr)
+            verified = None
+        if verified is not None:
+            return verified
     if not disc and vp:
         import scan_discogs as SD
         found = SD.matches(_small_for_match(img), vp, with_coverage=True)
@@ -3337,8 +3387,19 @@ def main():
                     got = None
                     if a.discogs:
                         got = discogs_orientation(orientation_source, a.discogs, disc,
-                                                  same_release_only=loose_inner_panel)
-                if got:
+                                                  same_release_only=loose_inner_panel,
+                                                  allow_cd_hint=opencv_kind == 'disc')
+                if isinstance(got, ConfirmedCDPhoto):
+                    check_rotation = got.angle
+                    img = scan_cd_opencv.rotate_disc(orientation_source, got.angle)
+                    result['upright'] = {'rotate_clockwise': got.angle, 'text_tilt_deg': 0.,
+                                         'verdict': 'GOOD',
+                                         'read_upright': [f'release text confirmed with CD photo hint ({got.points} matching points)']}
+                    result['verified_print_angle'] = {'basis': 'CD photo hint confirmed by printed rows',
+                                                      'rows': got.rows, 'residual_deg': round(got.residual, 3)}
+                    result['applied'] = (result.get('applied', '') +
+                                         ' upright from the CD photo hint, confirmed on printed text').strip()
+                elif got:
                     ang_d, nk, src_ = got
                     check_rotation = ang_d
                     if disc:
@@ -3392,7 +3453,7 @@ def main():
     # cd), the edges of a frame. Also if the orientation of the text was read but could not be levelled.
     up_ = result.get('upright') or {}
     level_failed = any(k in w_ for w_ in why for k in LEVEL_ONLY_DOUBTS)
-    print_rule_tilt = None
+    print_rule_tilt = 0. if result.get('verified_print_angle') else None  # The photo hint is already levelled.
     if (opencv_kind == 'disc' and not fixed_opencv_turn and decision.get('rotate') is None
             and up_.get('verdict') == 'GOOD'
             and any((line.startswith('Discogs photo (') and line.endswith('this release)'))
