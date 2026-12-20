@@ -13,7 +13,8 @@ from scan_digipak import (
     _cast_shadow_contact, _interior_flap, _narrow_backing_contact, _perimeter_contact,
     _straight_pale_contact, panel_corners,
 )
-from scan_round_print import round_print_outline
+from scan_cd_sheet import refine_sticker_edge
+from scan_round_print import round_print_opening, round_print_outline
 
 REL = {'packaging': 'unknown', 'barcodes': []}
 
@@ -134,8 +135,8 @@ assert parts([small_print, flap, credit_leaf, disc], {'packaging': 'jewel'}) == 
     'small print': 'extra', 'flap': 'front', 'credits': 'insert', 'disc': 'cd',
 }
 
-# The centre of a round paper extra is opaque. Backing visible through a
-# spindle opening is different evidence, even with the same outer diameter.
+# A round print has different centre colour from its outside backing.
+# Colour alone says nothing about a hole with a different backing inside.
 matte = np.full((700, 700, 3), (199, 160, 177), dtype=np.uint8)
 paper = matte.copy()
 cv2.circle(paper, (350, 350), 300, (243, 243, 243), -1)
@@ -144,6 +145,34 @@ with_opening = paper.copy()
 cv2.circle(with_opening, (350, 350), 38, tuple(map(int, matte[0, 0])), -1)
 assert round_print_outline(with_opening, 5) is None
 assert round_print_outline(matte, 5) is None
+
+# Only the measured cast shadow opens a paper-coloured centre. A printed
+# circle with the same diameter and an intact centre stays solid.
+ppm = 8
+yy, xx = np.ogrid[:1120, :1120]
+distance = np.hypot(xx - 560, yy - 560) / ppm
+angle = np.arctan2(yy - 560, xx - 560)
+solid = np.where((distance < 60)[..., None], 247, np.array([199, 160, 177])).astype(np.uint8)
+outline = round_print_outline(solid, ppm)
+assert outline is not None and round_print_opening(solid, outline, ppm) is None
+width = np.where(distance < 7.53, .28, .065)
+dark_ring = 110 * np.exp(-.5 * ((distance - 7.53) / width)**2)
+ink = solid - np.rint(dark_ring[..., None]).astype(np.uint8)
+assert round_print_opening(ink, outline, ppm) is None
+directional = np.maximum(0, np.sin(angle + 1.9))
+printed_arc = 110 * directional * np.exp(-.5 * ((distance - 7.53) / .16)**2)
+arc_scan = solid - np.rint(printed_arc[..., None]).astype(np.uint8)
+assert round_print_opening(arc_scan, outline, ppm) is None
+opening_scan = solid - np.rint((dark_ring * directional)[..., None]).astype(np.uint8)
+opening = round_print_opening(opening_scan, outline, ppm)
+assert opening is not None and 7.5 <= opening[2] / ppm <= 7.9
+opaque, _, _ = refine_sticker_edge(opening_scan, *outline, ppm)
+clear, _, _ = refine_sticker_edge(opening_scan, *outline, ppm, opening=opening)
+cy, cx = np.array(clear.shape[:2]) // 2
+assert clear[cy, cx, 3] == 0 and opaque[cy, cx, 3] == 255
+assert np.array_equal(clear[..., :3], opaque[..., :3])
+assert np.array_equal(clear[:, :cx - 9 * ppm], opaque[:, :cx - 9 * ppm])
+
 round_print = C.Scan('round print', 140, 140, round_print=True, tracks=3)
 assert parts([disc, round_print, credit_leaf, flap], {'packaging': 'maxi', 'disc_count': 1}) == {
     'round print': 'extra', 'flap': 'front', 'credits': 'insert', 'disc': 'cd',

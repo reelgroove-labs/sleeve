@@ -1,3 +1,7 @@
+# 0.5.100 — Centre openings in round print
+
+- Make a centre opening transparent when the raw scan shows the cut edge of the paper.
+
 # 0.5.99 — Maxi singles, extra print and CD alignment
 
 - Keep the chosen packaging when Discogs finishes loading release information.

@@ -68,7 +68,7 @@ class Scan:
     compact_maxi: str = None     # 'front' or 'insert' by physical outline, independent of printed side
     maxi_mm: tuple = None        # dimensions of the complete paper measured from its outline
     print_credits: int = 0       # distinct production or publishing terms on the printed panel
-    round_print: bool = False   # closed paper outline with opaque stock at the centre
+    round_print: bool = False   # circular print outline with a centre unlike the outer backing
 
     @property
     def long(self):
@@ -422,7 +422,7 @@ def classify(scans, release):
     if packaging in MAXI_CANDIDATE_PACKAGING:
         for s in free():
             if s.round_print and len(discs) == 1 and release.get('disc_count') in (None, 1):
-                put(s, 'extra', 'a separate round piece of print with a closed edge and an opaque centre')
+                put(s, 'extra', 'a separate round piece of print with a measured outline')
 
     if packaging in ('digipak', 'digisleeve'):
         spreads = [s for s in free() if s.on_glass and 268 <= s.long <= 290 and 122 <= s.short <= 128]

@@ -401,7 +401,7 @@ def sticker_ellipse_distance(x, y, ellipse):
     return np.hypot((c * dx + s * dy) / (width / 2), (-s * dx + c * dy) / (height / 2))
 
 
-def refine_sticker_edge(scan, x, y, radius, ppm):
+def refine_sticker_edge(scan, x, y, radius, ppm, *, opening=None):
     """Measure the real edge at scan resolution and keep the crop inside it."""
     search = max(4, round(1.2 * ppm))
     half = max(2, round(.21 * ppm))
@@ -463,6 +463,14 @@ def refine_sticker_edge(scan, x, y, radius, ppm):
     yy, xx = np.mgrid[:source.shape[0], :source.shape[1]].astype(np.float32)
     signed = (1 - sticker_ellipse_distance(xx, yy, ellipse)) * (short / 2)
     alpha = np.rint(np.clip(signed - inset + .5, 0, 1) * 255).astype(np.uint8)
+    if opening is not None:
+        hx, hy, hr = opening
+        hx, hy = hx - left, hy - top
+        cols = slice(max(0, int(np.floor(hx - hr - 1))), int(np.ceil(hx + hr + 1)))
+        rows = slice(max(0, int(np.floor(hy - hr - 1))), int(np.ceil(hy + hr + 1)))
+        distance = np.hypot(xx[rows, cols] - hx, yy[rows, cols] - hy)
+        keep = np.rint(np.clip(distance - hr + .5, 0, 1) * 255).astype(np.uint8)
+        np.minimum(alpha[rows, cols], keep, out=alpha[rows, cols])
     iy, ix = np.nonzero(alpha)
     ys = slice(iy.min(), iy.max() + 1)
     xs = slice(ix.min(), ix.max() + 1)

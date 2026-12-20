@@ -741,13 +741,18 @@ def sticker_route(a, decision, *, round_print=None):
     fitted = None
     if round_print is not None:
         from scan_cd_sheet import refine_sticker_edge
+        from scan_round_print import round_print_opening
 
         source, outline = round_print
-        fitted = refine_sticker_edge(source, *outline, dpi / 25.4)
+        ppm = dpi / 25.4
+        opening = round_print_opening(source, outline, ppm)
+        fitted = refine_sticker_edge(source, *outline, ppm, opening=opening)
         if fitted is None:
             result.update(verdict='FAILED', why=['the edge of the round print could not be verified at scan resolution'])
             print(json.dumps(result, ensure_ascii=False))
             return
+        if opening is not None:
+            result['opening_mm'] = round(2 * opening[2] / ppm, 1)
     elif dpi and a.format.startswith('cd') and a.discogs:
         from scan_cd_sheet import crop_round_sticker
         photos = release_photos(a.discogs)
@@ -762,6 +767,8 @@ def sticker_route(a, decision, *, round_print=None):
         image, rim, radius_mm = fitted
         edge = 'round print' if round_print is not None else 'sticker'
         result.update(crop_backend=f'{edge} edge measured at scan resolution', edge_support=round(rim, 3))
+        if 'opening_mm' in result:
+            result['crop_backend'] += '; centre opening verified in the raw scan'
         cv2.imwrite(crop, image)
         st = {'verdict': 'GOOD', 'why': [], 'shape': 'circle',
               'rim_seen': round(rim, 2), 'size_mm': [round(2 * radius_mm, 1)] * 2}
