@@ -5,6 +5,16 @@
     <link>https://github.com/reelgroove-labs/sleeve</link>
     <description>Signed releases of Sleeve for macOS.</description>
     <item>
+      <title>Sleeve 0.5.100</title>
+      <description>&lt;ul&gt;&lt;li&gt;Make a centre opening transparent when the raw scan shows the cut edge of the paper.&lt;/li&gt;&lt;/ul&gt;</description>
+      <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.100</link>
+      <pubDate>Sun, 20 Dec 2026 21:44:59 +0000</pubDate>
+      <sparkle:version>109</sparkle:version>
+      <sparkle:shortVersionString>0.5.100</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.100/Sleeve-0.5.100-update.zip" type="application/octet-stream" length="5570271" sparkle:edSignature="/x2Ctso7rVlzD3R//dr0RA8G5kz1u1e508n6PhsUymIbqoqe6nIDA6b7eCbkIocykDveDf2rD7ojut1nU1eFCw==" />
+    </item>
+    <item>
       <title>Sleeve 0.5.99</title>
       <description>&lt;ul&gt;&lt;li&gt;Keep the chosen packaging when Discogs finishes loading release information.&lt;/li&gt;&lt;li&gt;Recognize loose round print alongside a CD and crop it without cutting a hole through its centre.&lt;/li&gt;&lt;li&gt;Verify and correct the angle of maxi CD text on multiple printed rows in the rendered image.&lt;/li&gt;&lt;li&gt;Refine maxi outlines against the source to retain text near inside panel edges and remove confirmed scanner backing.&lt;/li&gt;&lt;/ul&gt;</description>
       <link>https://github.com/reelgroove-labs/sleeve/releases/tag/v0.5.99</link>
