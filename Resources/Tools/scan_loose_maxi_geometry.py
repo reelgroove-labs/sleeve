@@ -778,6 +778,63 @@ def paper_face_offsets(aligned, covered, turn, cut, pad, ppm):
     return x, base+passage-cut[x+pad], supported, base+steps[peak]-cut[x+pad], sharp
 
 
+def recovery_crosses_notch_backing(aligned, covered, turn, cut, recovered, ends, pad, ppm):
+    """Check that extending the straight runs did not uncover backing at a shoulder."""
+    length = len(cut)-2*pad
+    x, face, supported, _, _ = paper_face_offsets(aligned, covered, turn, recovered, pad, ppm)
+    recovered_depth = cut[x+pad]-recovered[x+pad]
+    for end, details in ends.items():
+        _, start, run = details['shoulder']
+        u = x if end == 'start' else length-1-x
+        shoulder = (u >= start+.20*run) & (u <= start+.90*run)
+        outside = (supported & (face > .12*ppm) & (recovered_depth > .12*ppm)
+                   & (face-recovered_depth <= .09*ppm))
+        if shoulder.sum() >= 5 and outside[shoulder].mean() >= .65:
+            return True
+    return False
+
+
+def refit_recovered_notch(u, positions, recovered, measured, offsets, valid, shoulder, ppm):
+    """Reconnect the measured shoulder to the two already verified straight runs."""
+    _, start, run = shoulder
+    finish = start + run
+    local = valid & (u > start-.64*ppm) & (u < finish+2.*ppm)
+    outer = (positions > start-2.*ppm) & (positions < start-.65*ppm)
+    inner = (positions > finish+1.9*ppm) & (positions < finish+3.2*ppm)
+    if min(local.sum(), outer.sum(), inner.sum()) < 12:
+        return None
+    outer_line = np.polyfit(positions[outer], recovered[outer], 1)
+    inner_line = np.polyfit(positions[inner], recovered[inner], 1)
+
+    def profile(parameters, x):
+        begin, span, r1, r2 = parameters
+        weight = rounded_shoulder(x, (1., begin, span, r1/span, r2/span, 0.))
+        return weight*np.polyval(outer_line, x) + (1.-weight)*np.polyval(inner_line, x)
+
+    x = u[local]
+    observed = measured[local]+offsets[local]
+    train = np.arange(len(x)) % 3 != 1
+    # Keep a narrow clearance into the paper and use held-out scan samples
+    # to reject large trims or an improvement confined to the fitted points.
+    initial = [start, run, .18*ppm, .18*ppm]
+    bounds = ([start-.75*ppm, .76*run, .04*ppm, .04*ppm],
+              [start+.75*ppm, 1.60*run, .55*ppm, .55*ppm])
+    fit = least_squares(lambda p: profile(p, x[train])-observed[train]-.055*ppm,
+                        initial, bounds=bounds, f_scale=.09*ppm, loss='soft_l1')
+    err = profile(fit.x, x)-observed
+    prior_error = np.quantile(abs(offsets[local][~train]), .8)
+    if (np.quantile(abs(err[~train]), .8) >= min(.21*ppm, .65*prior_error)
+            or np.quantile(err, .10) < -.09*ppm):
+        return None
+    extent = np.minimum(positions-(start-1.10*ppm), finish+2.55*ppm-positions)
+    blend = np.clip(extent/(.28*ppm), 0, 1)
+    diff = profile(fit.x, positions)-recovered
+    joins = (blend > 0) & (blend < 1)
+    if np.max(abs(diff[joins]), initial=0) > .095*ppm:
+        return None
+    return recovered + blend**2*(3.-2.*blend)*diff
+
+
 def refine_cut_to_paper(aligned, covered, turn, cut, info, pad, ppm, *, protect_print):
     """Use distributed raw evidence to recover clean paper or correct a misplaced line."""
     x, offsets, supported, peak_offsets, sharp = paper_face_offsets(aligned, covered, turn, cut, pad, ppm)
@@ -848,8 +905,29 @@ def refine_cut_to_paper(aligned, covered, turn, cut, info, pad, ppm, *, protect_
                 or np.min(main_shift) > -.18*ppm
                 or np.quantile(abs(residual), .82) > .67*np.quantile(abs(measured-np.median(measured)), .82)):
             return None
-    return cut+corrected, dict(samples=len(seen), slope_delta=float(line[0]),
-                               shift_mm=[float(on_page.min()/ppm),float(on_page.max()/ppm)])
+    recovered = cut+corrected
+    adjusted = []
+    for end, details in info['ends'].items():
+        if not recovery_crosses_notch_backing(
+                aligned, covered, turn, cut, recovered, {end: details}, pad, ppm):
+            continue
+        x, face, supported, _, _ = paper_face_offsets(aligned, covered, turn, recovered, pad, ppm)
+        station = x if end == 'start' else length-1-x
+        along = positions if end == 'start' else length-1-positions
+        fixed = refit_recovered_notch(station, along, recovered, recovered[x+pad], face,
+                                     supported, details['shoulder'], ppm)
+        if fixed is None:
+            return None
+        recovered = fixed
+        adjusted.append(end)
+    shifts = (recovered-cut)[pad:pad+length]
+    if adjusted and protect_print and np.max(shifts) > .14*ppm:
+        return None
+    notes = dict(samples=len(seen), slope_delta=float(line[0]),
+                 shift_mm=[float(shifts.min()/ppm),float(shifts.max()/ppm)])
+    if adjusted:
+        notes['refitted_shoulders'] = adjusted
+    return recovered, notes
 
 
 def crop_to_measured_edges(source, reference, dpi, *, mixed_backing, near_corner=False, white_backing=False, protect_bottom_print=False):

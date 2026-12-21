@@ -337,6 +337,55 @@ def photo_track_baseline(image, release_words):
     return matches[0] if len(matches) == 1 else None
 
 
+def photo_title_baseline(image, release_words):
+    """Recheck a coarse photo alignment against the full, straight release title."""
+    title = normal(release_words[1]) if len(release_words) > 1 else ''
+    if len(title) < 10:
+        return None
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if gray.dtype == np.uint16:
+        gray = (gray >> 8).astype(np.uint8)
+    h, w = gray.shape
+    candidates = []
+    for seed in (-11, 11):
+        rotation = cv2.getRotationMatrix2D((w / 2, h / 2), -seed, 1)
+        turned = cv2.warpAffine(gray, rotation, (w, h), flags=cv2.INTER_CUBIC)
+        x0, x1 = round(.19*w), round(.81*w)
+        for y0, y1 in ((round(.12*h), round(.47*h)), (round(.53*h), round(.88*h))):
+            tile = turned[y0:y1, x0:x1]
+            scale = min(1., 1250 / tile.shape[1])
+            preview = cv2.resize(tile, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            for row in fast_vision_rows(preview, timeout=3) or ():
+                fields = row.split('\t', 2)
+                if len(fields) != 3 or normal(fields[1]) != title:
+                    continue
+                try:
+                    corners = np.float32([point.split(',') for point in fields[2].split(';')])
+                except ValueError:
+                    continue
+                if corners.shape != (4, 2):
+                    continue
+                x = x0+corners[:, 0]*tile.shape[1]
+                y = y0+(1-corners[:, 1])*tile.shape[0]
+                left, right, top, bottom = map(round, (min(x), max(x), min(y), max(y)))
+                if not (.15*w < right-left < .60*w and .012*h < bottom-top < .055*h):
+                    continue
+                box = left, top, right, bottom
+                mid = (left+right)//2
+                for ink in (turned, 255-turned):
+                    estimate = straight_ink_angle(ink, box, .012)
+                    if estimate is None or abs(estimate) > 3.8:
+                        continue
+                    halves = [straight_ink_angle(ink, half, .003) for half in
+                              ((left, top, mid, bottom), (mid, top, right, bottom))]
+                    if all(angle is not None and abs(angle-estimate) <= .70 for angle in halves):
+                        candidates.append(seed-estimate)
+    if not candidates or np.ptp(candidates) > .65:
+        return None
+    correction = float(np.median(candidates))
+    return round(correction, 2) if 7 <= abs(correction) <= 14.5 else None
+
+
 def release_track(text, tracks):
     """A clipped OCR line can identify a track if it contains enough of its name."""
     read = normal(text)

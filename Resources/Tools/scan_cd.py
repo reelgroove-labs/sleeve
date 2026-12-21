@@ -70,6 +70,8 @@ class Scan:
     print_credits: int = 0       # distinct production or publishing terms on the printed panel
     round_print: bool = False   # circular print outline with a centre unlike the outer backing
 
+    frame_mm: tuple = None     # raster bounds, independent of the tentative paper detector
+
     @property
     def long(self):
         return max(self.w, self.h)
@@ -324,6 +326,28 @@ def measured_maxi_groups(scans):
     return groups
 
 
+def frame_limited_maxi_pair(scans, release):
+    """Recognize separate leaves when one or more edges touch a compact scan frame."""
+    if len(scans) != 2 or not all(scan.frame_mm and not scan.sticker for scan in scans):
+        return None
+    front, insert = sorted(scans, key=lambda scan: scan.frame_mm[0], reverse=True)
+    width, height = front.frame_mm
+    inside_width, inside_height = insert.frame_mm
+    if not (150 <= width <= 174 and 115 <= height <= 130 and 122 <= inside_width <= 141
+            and abs(height-inside_height) <= 1.8 and 15 <= width-inside_width <= 42):
+        return None
+    if (front.cover < max(100, 2.5*insert.cover) or not front.cover_mm
+            or abs(front.cover_mm[1]-height) > .12*height or not 8 <= width-front.cover_mm[0] <= MAXI_FLAP_MAX):
+        return None
+    expected = release.get('barcodes') or []
+    if not expected or has_barcode(insert, release):
+        return None
+    from scan_loose_maxi import flap_barcodes
+    if not any(_digits_equal(code, barcode) for code in flap_barcodes(front.path) for barcode in expected):
+        return None
+    return front, insert
+
+
 def maxi_panels_match(a, b):
     return all(abs(x-y) <= 1.5 for x, y in zip(a.maxi_mm or (a.long, a.short), b.maxi_mm or (b.long, b.short)))
 
@@ -516,6 +540,13 @@ def classify(scans, release):
             front, insert = measured_pair
             put(front, 'front', 'both long edges confirm the wider maxi front and its flap')
             put(insert, 'insert', 'both long edges confirm the narrower folded insert paired with the maxi front')
+
+    if not front and packaging == 'maxi' and len(discs) == 1:
+        compact_pair = frame_limited_maxi_pair(free(), release)
+        if compact_pair is not None:
+            front, insert = compact_pair
+            put(front, 'front', 'the matching release artwork and barcode on the flap identify the compact maxi front')
+            put(insert, 'insert', 'the narrower scan has the same height as the confirmed maxi front')
 
     # 2. front
     cover = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
@@ -1097,7 +1128,8 @@ def measure(path, work, release):
                 cover_mm=tuple(round(x, 1) for x in cover_mm) if cover_mm else None,
                 on_glass=on_glass, opened=opened,
                 compact_maxi=compact_maxi[0] if compact_maxi else None,
-                maxi_mm=compact_maxi[1] if compact_maxi else None)
+                maxi_mm=compact_maxi[1] if compact_maxi else None,
+                frame_mm=(scan_long, scan_short) if dpi else None)
     if (opened in (None, 'front') and cover >= 50 and trimmed_spread and release.get('packaging') in ('maxi', 'slimjewel', 'unknown', None)
             and scan_long >= 258 and scan_short <= 150 and cover_mm and 112 <= min(cover_mm) <= 132):
         from scan_cd_sheet import cover_corners, foldout_outline, front_on_foldout

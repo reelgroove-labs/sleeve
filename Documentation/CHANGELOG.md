@@ -1,3 +1,10 @@
+# 0.5.101 — Source checks for CD artwork
+
+- Check cover cuts against the source, recover proven paper and warn about tight text margins.
+- Confirm larger CD angle corrections using the full printed title.
+- Recognize compact maxi front and insert scans from artwork, the flap barcode and their dimensions.
+- Improve checks for folded paper outlines and coloured disc edges.
+
 # 0.5.100 — Centre openings in round print
 
 - Make a centre opening transparent when the raw scan shows the cut edge of the paper.

@@ -10,7 +10,9 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
 from scan_cd_maxi_edge import confirm_inset_panel_fold, panel_fold
-from scan_loose_maxi_geometry import fit_pale_straight_edge
+from scan_loose_maxi_geometry import (
+    fit_pale_straight_edge, recovery_crosses_notch_backing, refit_recovered_notch, rounded_shoulder,
+)
 from scan_maxi_geometry import correct_panel_folds
 from scan_maxi_final import audit_final_png, print_crossings, record_audit, trim_confirmed_shadows
 
@@ -136,6 +138,43 @@ with tempfile.TemporaryDirectory() as work:
     assert trim_confirmed_shadows(cropped, scan, 300)[0] is cropped
 
 print('Final maxi PNG: artificial and genuine steps, ambiguous, missing and sub-tolerance source evidence.')
+
+# Recovering a straight run can pull its sloped shoulder onto the backing.
+# The check must distinguish that from a crop wholly on the printed surface.
+ppm = 600 / 25.4
+pad, width = 105, 680
+columns = np.arange(-pad, width+pad)
+notch = dict(start=dict(shoulder=[52., 152., 80.], tip=None))
+true_edge = 62 + 52*np.clip((232-columns)/80, 0, 1)
+inside = np.arange(245)[:, None]-true_edge
+raw = np.full((245, len(columns), 3), (179, 154, 168), dtype=np.uint8)
+raw[(inside >= -4) & (inside < 0)] = (114, 94, 105)
+raw[inside >= 0] = (215, 229, 232)
+covered = np.ones(raw.shape[:2], dtype=np.uint8)
+initial = true_edge-pad+3
+exposed = true_edge-pad-7
+clean = true_edge-pad+1
+assert recovery_crosses_notch_backing(raw, covered, 0, initial, exposed, notch, pad, ppm)
+assert not recovery_crosses_notch_backing(raw, covered, 0, initial, clean, notch, pad, ppm)
+covered[inside < 4] = 0
+assert not recovery_crosses_notch_backing(raw, covered, 0, initial, exposed, notch, pad, ppm)
+
+# A measured, longer shoulder can be recovered between exactly the same
+# straight runs. Mirroring the panel must give the same mask in reverse.
+rough_shoulder = [52., 152., 80.]
+rough = 52*np.clip((232-columns)/80, 0, 1)
+actual = rounded_shoulder(columns, (52., 163., 93., .14, .14, 0.))
+samples = np.arange(0, len(columns), 5)
+known = np.ones(len(samples), dtype=bool)
+for step in (1, -1):
+    coord, outline, measured = columns[::step], rough[::step], actual[::step]
+    guess = outline[samples]
+    fixed = refit_recovered_notch(coord[samples], coord, outline, guess,
+                                 measured[samples]-guess, known, rough_shoulder, ppm)
+    assert fixed is not None
+    away = (coord < 123) | (coord > 290)
+    assert np.array_equal(fixed[away], outline[away])
+    assert np.quantile(abs(fixed[~away]-measured[~away]), .8) < .11*ppm
 
 # A faint, distributed paper transition is stronger evidence than a dark
 # block near the putative edge. The fit also needs actual scanner pixels.

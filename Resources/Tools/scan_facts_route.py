@@ -2077,15 +2077,18 @@ def main():
             result['choices'] += ['rotate90', 'rotate180', 'rotate270']
     # gatefold: split into two panels (fact: two equal halves side by side)
     panels = [(a.part, img)]
+    fold_edges = ()
     if a.part == 'inside' and fmt == 'vinyl' and img.shape[1] > 1.7 * img.shape[0]:
         half = img.shape[1] // 2
         panels = [('insert_left', img[:, :half]), ('insert_right', img[:, half:])]
+        fold_edges = ('right', 'left')
     elif a.part == 'inside' and fmt == 'vinyl' and img.shape[0] > 1.7 * img.shape[1]:
         half = img.shape[0] // 2
         panels = [('insert_left', img[:half]), ('insert_right', img[half:])]
+        fold_edges = ('bottom', 'top')
     if len(panels) > 1:
         paths = []
-        for side_part, pimg in panels:
+        for (side_part, pimg), fold in zip(panels, fold_edges):
             nm = None
             if a.discogs and not a.own_names:
                 try:
@@ -2107,7 +2110,8 @@ def main():
                     im.load(); im.save(pth, dpi=(dpi, dpi))
             except Exception:
                 pass
-            paths.append({'path': pth, 'part': side_part, 'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
+            paths.append({'path': pth, 'part': side_part, 'paper_internal_edges': [fold],
+                          'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
         result['path'] = paths[0]['path']; result['panels'] = paths; result['dpi'] = dpi
         if result.get('why_note'):
             result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()

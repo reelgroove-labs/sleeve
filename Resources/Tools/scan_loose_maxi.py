@@ -111,6 +111,24 @@ def upright_score(image):
                for row in words if row.get('text') and float(row['conf'])>=59)
 
 
+def flap_barcodes(path):
+    """Read codes on the outer quarter of a compact, horizontal maxi scan."""
+    image = cv.imread(str(path), cv.IMREAD_COLOR | cv.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        return ()
+    if image.shape[0] > image.shape[1]:
+        image = cv.rotate(image, cv.ROTATE_90_CLOCKWISE)
+    width = image.shape[1]
+    detector = cv.barcode_BarcodeDetector()
+    decoded = []
+    for band in (image[:, :width//4], image[:, -width//4:]):
+        upright = cv.rotate(band, cv.ROTATE_90_COUNTERCLOCKWISE)
+        found, codes, kinds, _ = detector.detectAndDecodeWithType(upright)
+        if found:
+            decoded.extend(code for code,kind in zip(codes,kinds) if code and kind in ('EAN_8','EAN_13','UPC_A','UPC_E'))
+    return decoded
+
+
 def barcode_flap_orientation(cut):
     # A folded maxi front places the barcoded flap on the narrow end. Only
     # use that convention when the physical outline and a decoded EAN agree.

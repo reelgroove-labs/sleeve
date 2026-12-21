@@ -375,6 +375,145 @@ def orient_record_from_label(record, label):
 
 
 CD_DISC_PARTS={'cd','cd1','cd2'}
+PAPER_PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','outside',
+             'innersleeve','poster','slipcasefront','slipcaseback','obi'}
+
+
+def waits_for_paper_check(result):
+ return (result.get('verdict') in ('GOOD','DOUBT') and bool(result.get('path'))
+         and (result.get('part') in PAPER_PARTS or re.fullmatch(r'(?:inside|booklet)_\d+',result.get('part','')))
+         and (result.get('decision') or {}).get('crop')!='keep')
+
+
+def waits_for_disc_check(result):
+ return (result.get('verdict') in ('GOOD','DOUBT') and result.get('path')
+         and result.get('part') in CD_DISC_PARTS and len(result.get('scans') or [])==1
+         and (result.get('dpi') or 0)>=300 and (result.get('decision') or {}).get('crop') not in ('keep','square'))
+
+
+def waits_for_source_check(result):
+ return waits_for_paper_check(result) or waits_for_disc_check(result)
+
+
+def verify_disc_file(result):
+ from scan_disc_chroma_boundary import repair_printed_disc
+ part=result['part']
+ part_id=f'disc-check-{uuid.uuid4().hex[:8]}'
+ emit('partStarted',part=part,partID=part_id)
+ emit('status',message=f'{part}: comparing the printed circle with the raw scan…')
+ threads=cv2.getNumThreads()
+ try:
+  cv2.setNumThreads(2)
+  review=repair_printed_disc(result['path'],result['scans'][0],result['dpi'])
+ except (OSError,ValueError,MemoryError,cv2.error) as error:
+  emit('log',message=f'{part}: printed circle check unavailable: {error}')
+  return
+ finally:
+  cv2.setNumThreads(threads)
+  emit('partFinished',partID=part_id)
+ if review:
+  result['printed_rim_audit']=review
+  result['size_mm']=review['size_mm']
+  note='centred the crop on the measured printed circle'
+  result['applied']='; '.join(filter(None,(result.get('applied'),note)))
+  emit('log',message=f'{part}: {note}')
+
+
+def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True, straight_card=False):
+ from scan_paper_border_review import verify_and_repair
+ from scan_paper_text import verify_text_margin
+ part=result['part']
+ part_id=f'paper-check-{uuid.uuid4().hex[:8]}'
+ emit('partStarted',part=part,partID=part_id)
+ emit('status',message=f'{part}: checking the final cut against the raw scan…')
+ thread_count=cv2.getNumThreads()
+ try:
+  cv2.setNumThreads(2)
+  options=dict(excluded=excluded,allow_repair=allow_repair)
+  scans=result.get('scans') or []
+  dpi=result.get('dpi')
+  try:
+   review=verify_and_repair(result['path'],scans,dpi,straight_card=straight_card,**options)
+  except (OSError,ValueError,MemoryError,cv2.error) as error:
+   review=dict(status='unmeasured',reason='the raw-scan comparison could not be completed')
+   emit('log',message=f'{part}: source border check failed: {error}')
+  margin={}
+  if check_text:
+   emit('status',message=f'{part}: measuring printed text beside the cut…')
+   try:
+    margin=verify_text_margin(result['path'],scans,dpi,**options)
+   except (OSError,ValueError,MemoryError,cv2.error) as error:
+    margin=dict(status='unmeasured',findings=[])
+    emit('log',message=f'{part}: printed margin check failed: {error}')
+ finally:
+  cv2.setNumThreads(thread_count)
+  emit('partFinished',partID=part_id)
+ initial_repair=review.get('repaired')
+ if margin.get('repaired'):
+  review=margin.pop('border_after')
+  result['size_mm']=margin['size_mm']
+  note='retained more source paper beside confirmed printed text'
+  result['applied']='; '.join(filter(None,(result.get('applied'),note)))
+  emit('log',message=f'{part}: {note}')
+  if initial_repair:review.update(repaired=initial_repair,size_mm=margin['size_mm'])
+ result['paper_border_audit']=review
+ if margin:result['paper_text_audit']=margin
+ if review.get('repaired'):
+  result['size_mm']=review['size_mm']
+  note='corrected the cut against the raw scan and checked it again'
+  result['applied']='; '.join(filter(None,(result.get('applied'),note)))
+  emit('log',message=f'{part}: {note}')
+ if review['status']=='verified' and not margin.get('findings'):
+  return
+ reasons=result.setdefault('why',[])
+ dpi=dpi or 0
+ for item in margin.get('findings',[])[:8]:
+  side=item['side'];a,b=item['span_px']
+  measure=f'{a*25.4/dpi:.1f}–{b*25.4/dpi:.1f} mm' if dpi else f'{a}–{b} px'
+  start='left' if side in ('top','bottom') else 'top'
+  gap=item['gap_mm']
+  clearance=f'{gap:.2f} mm' if round(gap,2)<.30 else 'just under 0.30 mm'
+  message=('printed characters may cross the cut' if item['kind']=='possible_clipped_print'
+           else f'printed text has {clearance} clearance')
+  reasons.append(f'Printed margin check: {side}, {measure} from the {start}: {message}.')
+ for key, wording in (('findings',{'retained_backing':'scan background remains',
+                                  'missing_paper':'the cut may omit paper',
+                                  'rounded_notch':'the cut rounds this notch more than the paper does'}),
+                      ('unmeasured',{})):
+  for item in review.get(key,[])[:8]:
+   if item.get('within_tolerance'):continue
+   side=item['side'];a,b=item['span_px']
+   if side in ('bottom','left'):
+    last=review['side_lengths'][side]-1
+    a,b=last-b,last-a
+   measure=f'{a*25.4/dpi:.1f}–{b*25.4/dpi:.1f} mm' if dpi else f'{a}–{b} px'
+   start='left' if side in ('top','bottom') else 'top'
+   state=wording.get(item.get('kind'),'paper edge could not be confirmed')
+   reasons.append(f'Source border check: {side}, {measure} from the {start}: {state}.')
+ if review.get('reason'):
+  reasons.append(f"Source border check: {review['reason']}.")
+ result['verdict']='DOUBT'
+ if 'keep' not in result.get('choices',[]):result.setdefault('choices',[]).insert(0,'keep')
+
+
+def verify_source_result(result, fmt):
+ if STOPPED.is_set():return
+ if waits_for_disc_check(result):verify_disc_file(result);return
+ if not waits_for_paper_check(result):return
+ if result.get('panels'):
+  for panel in result['panels']:
+   item=dict(result,**panel,why=list(result.get('why',[])),choices=list(result.get('choices',[])))
+   verify_paper_file(item,excluded=panel.get('paper_internal_edges',()),allow_repair=False,check_text=fmt.startswith('cd'))
+   for key in ('verdict','why','choices','paper_border_audit','paper_text_audit'):
+    if key in item:panel[key]=item[key]
+  if any(panel['verdict']=='DOUBT' for panel in result['panels']):result['verdict']='DOUBT'
+ else:
+  verify_paper_file(result,allow_repair=(result.get('decision') or {}).get('crop')!='square',
+                    check_text=fmt.startswith('cd'),straight_card=fmt=='cd-cardsleeve')
+
+
+def paper_files(result):
+ return [dict(facts_file(result),**panel) for panel in result['panels']] if result.get('panels') else [facts_file(result)]
 
 def cd_tesseract_available():
  runtime=Path(os.environ.get('SLEEVE_CD_OCR_DIR') or Path.home()/'Library/Application Support/com.repriselabs.Sleeve/OCR-CD')
@@ -482,6 +621,9 @@ def facts_file(result):
          'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails'),
          'upright':result.get('upright'),'assignmentEvidence':result.get('assignmentEvidence')}
  if 'maxi_final_edge_audit' in result:facts['maxi_final_edge_audit']=result['maxi_final_edge_audit']
+ if 'paper_border_audit' in result:facts['paper_border_audit']=result['paper_border_audit']
+ if 'paper_text_audit' in result:facts['paper_text_audit']=result['paper_text_audit']
+ if 'printed_rim_audit' in result:facts['printed_rim_audit']=result['printed_rim_audit']
  return facts
 
 def warm_up_text_recognition(work):
@@ -560,6 +702,14 @@ def add_foldout_panels(req, layout, results):
     emit('log',message=f"Insert: removed {split['insert_trim_px']} px of fold highlight confirmed in the raw scan.")
    if 'insert_bottom_line' in split:
     emit('log',message='Insert: straightened the lower edge where the raw paper boundary continues across the step.')
+   for panel in panels:
+    is_left=(panel['part']=='front')==split['front_left']
+    item=dict(result,**panel,why=list(result.get('why',[])),choices=list(result.get('choices',[])))
+    verify_paper_file(item,excluded=('right' if is_left else 'left',),allow_repair=False)
+    for key in ('verdict','why','choices','paper_border_audit','paper_text_audit'):panel[key]=item[key]
+    for reason in item['why']:emit('warning',message=f"{panel['part']}: {reason}")
+   if any(panel['verdict']=='DOUBT' for panel in panels):
+    result['foldout_split']['verdict']='DOUBT'
    emit('outputs',files=[dict(facts_file(result),**panel) for panel in panels])
   else:
    result['foldout_split']={'verdict':'DOUBT'}
@@ -626,8 +776,8 @@ def facts_scan(req,rows,layout,work):
   evidence=assignment.get(tuple(result.get('scans') or []))
   if evidence:result['assignmentEvidence']=evidence
   else:result.pop('assignmentEvidence',None)
-  if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
-  elif not waits_for_fold(result):emit('outputs',files=[facts_file(result)])
+  if not (waits_for_fold(result) or waits_for_source_check(result)):
+   emit('outputs',files=paper_files(result))
  emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
  # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
  release_dpi,unknown=release_resolution([f for _,files in jobs for f in files])
@@ -648,13 +798,13 @@ def facts_scan(req,rows,layout,work):
    if tuple(files) in assignment:result['assignmentEvidence']=assignment[tuple(files)]
    try:checkpoint.save(index,result)
    except (OSError,ValueError) as error:emit('warning',message=f'{part}: could not save a resume checkpoint: {error}')
-   status='waiting for the shared fold check' if waits_for_fold(result) else verdict_word(result)
+   waiting=waits_for_fold(result) or waits_for_source_check(result)
+   status='waiting for the raw-scan check' if waiting else verdict_word(result)
    emit('status',message=f'{part}: {status} ({done} of {len(jobs)})')
    if result.get('applied'):emit('log',message=f'{part}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
-   if result.get('panels'):emit('outputs',files=[dict(facts_file(result),path=q['path'],part=q['part']) for q in result['panels']])
-   elif result.get('path') and not waits_for_fold(result):emit('outputs',files=[facts_file(result)])
-   if not waits_for_fold(result):
+   if not waiting:
+    if result.get('path') or result.get('panels'):emit('outputs',files=paper_files(result))
     for why in result.get('why',[]):emit('warning',message=f'{part}: {why}')
  # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
  # was available beforehand'), now processed once more on its own
@@ -671,9 +821,8 @@ def facts_scan(req,rows,layout,work):
     if tuple(jobs[saved_index][1]) in assignment:again['assignmentEvidence']=assignment[tuple(jobs[saved_index][1])]
     try:checkpoint.save(saved_index,again)
     except (OSError,ValueError) as error:emit('warning',message=f'{part_}: could not save a resume checkpoint: {error}')
-   if again.get('panels'):emit('outputs',files=[dict(facts_file(again),path=q['path'],part=q['part']) for q in again['panels']])
-   elif again.get('path') and not waits_for_fold(again):emit('outputs',files=[facts_file(again)])
-   if not waits_for_fold(again):
+   if not (waits_for_fold(again) or waits_for_source_check(again)):
+    if again.get('path') or again.get('panels'):emit('outputs',files=paper_files(again))
     for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
  pending=[r for r in results if waits_for_fold(r)]
  if pending:
@@ -683,10 +832,14 @@ def facts_scan(req,rows,layout,work):
   emit('status',message='Comparing the panel fold in the two raw scans…')
   try:reconcile(pair)
   except (OSError,ValueError,cv_fold.error) as error:emit('log',message=f'Shared panel fold could not be verified: {error}')
-  for r in pending:
-   emit('outputs',files=[facts_file(r)])
-   emit('status',message=f"{r['part']}: {verdict_word(r)} after the fold check")
-   for reason in r.get('why',[]):emit('warning',message=f"{r['part']}: {reason}")
+ for r in results:
+  if not (waits_for_source_check(r) or any(r is item for item in pending)):continue
+  verify_source_result(r,fmt)
+  final_files=paper_files(r)
+  emit('outputs',files=final_files)
+  emit('status',message=f"{r['part']}: {verdict_word(r)} after the raw-scan check")
+  for item in final_files:
+   for why in item['why']:emit('warning',message=f"{item['part']}: {why}")
  # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
  # slots (Hotel New York 2022: slot A reads 'B', slot B reads 'A'; side B was scanned first). Fact: the side on the
  # label. Then swap the sides (files, parts, the scans for the separate label).
@@ -814,7 +967,7 @@ def facts_scan(req,rows,layout,work):
  add_foldout_panels(req,layout,results)
  files=[]
  for r in results:
-  if r.get('panels'):files+=[dict(facts_file(r),path=q['path'],part=q['part']) for q in r['panels']]
+  if r.get('panels'):files+=paper_files(r)
   elif r.get('path'):files.append(facts_file(r))
  fast=[r.get('part') for r in results if r.get('ocr_fast_only')]
  if fast:
@@ -930,7 +1083,8 @@ def facts_decide(req,work):
  if result.get('path') and part in OTHER_SIDE:
   mate=other_side_file(part,result['path'])
   if mate:match_other_side(part,result['path'],mate)
- if result.get('path'):emit('outputs',files=[dict(facts_file(result),replace=True)])
+ verify_source_result(result,fmt)
+ if result.get('path'):emit('outputs',files=[dict(item,replace=True) for item in paper_files(result)])
  emit('complete',message=f'{part}: {verdict_word(result)}'+(f' ({result.get("applied")})' if result.get('applied') else ''))
 
 
@@ -959,7 +1113,8 @@ def scan(req,rows,work):
    there=side_result_for(mate.parent,mate)
    if there and there.get('size_mm') and (result.get('size_mm') or [0])[0]>there['size_mm'][0]:same_record_size({part:[result],OTHER_SIDE[part]:[there]})
    match_other_side(part,result['path'],mate)
-  files=[facts_file(result)];JOB_OUTPUTS[files[0]['path']]=files[0]
+  verify_source_result(result,fmt)
+  files=paper_files(result)
   emit('outputs',files=files)
   (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':release_format(req,[part]),'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':[result],'other_side':str(mate or ''),'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
   emit('complete',message=f'{part}: {verdict_word(result)}',path=str(output));return

@@ -40,14 +40,18 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_legacy.py
 "$RUNTIME_PY" Tests/check_input_fallback.py
 "$RUNTIME_PY" Tests/check_cd_sorting.py
+"$RUNTIME_PY" Tests/check_frame_limited_maxi.py
 "$RUNTIME_PY" Tests/check_cd_shapes.py
 "$RUNTIME_PY" Tests/check_cd_upright.py
 "$RUNTIME_PY" Tests/check_disc_print_deadline.py
+"$RUNTIME_PY" Tests/check_photo_title_level.py
 "$RUNTIME_PY" Tests/check_cd_opencv.py
 "$RUNTIME_PY" Tests/check_cd_paper_edge.py
 "$RUNTIME_PY" Tests/check_source_checks.py "$CHECK_DIR/source-evidence"
 "$RUNTIME_PY" Tests/check_cd_coloured_paper.py
 "$RUNTIME_PY" Tests/check_maxi_final.py
+"$RUNTIME_PY" Tests/check_paper_border_review.py
+"$RUNTIME_PY" Tests/check_paper_text.py
 "$RUNTIME_PY" Tests/check_maxi_shared_fold.py
 "$RUNTIME_PY" Tests/check_foldout_panels.py
 for check in bridge audits progress cancel circle_edit memory scratch scratch_work release_advice blend fields handoff preview_cache workers facts_fixes source_checks label_material label_orientation paper_detail; do

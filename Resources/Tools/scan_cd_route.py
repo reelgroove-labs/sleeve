@@ -3805,7 +3805,7 @@ def main():
                 why.append('which way is up: the photo angle conflicts with the rectangular frame on the disc')
         if (print_rule_tilt is None and not confirmed_faint_tracks and not fixed_opencv_turn
                 and upright.get('verdict') == 'GOOD' and not why):
-            from scan_disc_baseline import photo_track_baseline, printed_baseline
+            from scan_disc_baseline import photo_title_baseline, photo_track_baseline, printed_baseline
             photo_aligned = any(line.startswith(('Discogs photo (', 'local reference photo (')) for line in (upright.get('read_upright') or []))
             printed = printed_baseline(img, words, allow_title=photo_aligned)
             if printed is None and photo_aligned:
@@ -3824,6 +3824,12 @@ def main():
                 measured_separately = bool(residual)
             if printed is None and not residual and 'artist and title printed in an arc' in result.get('applied', ''):
                 residual = metallic_frame_tilt(img)
+            if printed is None and not residual and photo_aligned:
+                # The photo can be coarse or tilted, even for this pressing.
+                # The full release title and two independent print baselines
+                # can resolve a larger error than the fine-adjustment pass.
+                printed = photo_title_baseline(img, words)
+                residual = printed
             if residual:
                 upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + residual, 2)
                 total = ((upright.get('rotate_clockwise') or 0) + upright['text_tilt_deg']) % 360
@@ -4050,15 +4056,18 @@ def main():
                 result['choices'] += ['rotate90', 'rotate180', 'rotate270']
     # gatefold: split into two panels (fact: two equal halves side by side)
     panels = [(a.part, img)]
+    fold_edges = ()
     if a.part == 'inside' and fmt == 'vinyl' and img.shape[1] > 1.7 * img.shape[0]:
         half = img.shape[1] // 2
         panels = [('insert_left', img[:, :half]), ('insert_right', img[:, half:])]
+        fold_edges = ('right', 'left')
     elif a.part == 'inside' and fmt == 'vinyl' and img.shape[0] > 1.7 * img.shape[1]:
         half = img.shape[0] // 2
         panels = [('insert_left', img[:half]), ('insert_right', img[half:])]
+        fold_edges = ('bottom', 'top')
     if len(panels) > 1:
         paths = []
-        for side_part, pimg in panels:
+        for (side_part, pimg), fold in zip(panels, fold_edges):
             nm = None
             if a.discogs and not a.own_names:
                 try:
@@ -4080,7 +4089,8 @@ def main():
                     im.load(); im.save(pth, dpi=(dpi, dpi))
             except Exception:
                 pass
-            paths.append({'path': pth, 'part': side_part, 'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
+            paths.append({'path': pth, 'part': side_part, 'paper_internal_edges': [fold],
+                          'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
         result['path'] = paths[0]['path']; result['panels'] = paths; result['dpi'] = dpi
         if result.get('why_note'):
             result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()
