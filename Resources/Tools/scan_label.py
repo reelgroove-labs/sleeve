@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 import scan_dpi
-from scan_facts import find_hole, hole_outline
+from scan_facts import find_hole, hole_outline, registered_label_spindle
 from scan_stitch import open_srgb
 
 
@@ -17,17 +17,38 @@ def fit_circle(points):
     return -d/2, -e/2, np.sqrt(max(0, (d*d + e*e)/4 - f))
 
 
-def label_boundary(image, px_mm):
+def sorting_saturation(image):
+    """Suppress unstable hue evidence near black in the circle search only."""
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    # S is chroma divided by V. In near-black grooves a single noisy
+    # channel can therefore create hundreds of thousands of false edges.
+    # Limit gain to 4x and retain normal saturation for brighter colours.
+    weight = np.minimum(hsv[:, :, 2].astype(np.uint16), 64)
+    return ((hsv[:, :, 1] * weight + 32) // 64).astype(np.uint8)
+
+
+def label_boundary(image, px_mm, *, vinyl=False, sorting=False):
     grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     p = px_mm
-    guesses = cv2.HoughCircles(cv2.GaussianBlur(grey, (5, 5), 1), cv2.HOUGH_GRADIENT,
+    result = label_circle_from_channel(image, grey, p)
+    if result is None and vinyl:
+        # A dark label and coloured vinyl can have nearly the same luminance.
+        # Use saturation only to propose the circle. The same native colour
+        # boundary and distributed coverage must still confirm it.
+        saturation = sorting_saturation(image) if sorting else cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
+        result = label_circle_from_channel(image, saturation, p)
+    return result
+
+
+def label_circle_from_channel(image, channel, p):
+    guesses = cv2.HoughCircles(cv2.GaussianBlur(channel, (5, 5), 1), cv2.HOUGH_GRADIENT,
                               1.1, 14*p, param1=85, param2=30,
                               minRadius=round(33*p), maxRadius=round(62*p))
     if guesses is None:
         return None
     theta = np.arange(360, dtype=np.float32)[:, None] * (2*np.pi/360)
     best = None
-    h, w = grey.shape
+    h, w = channel.shape
     for cx, cy, r in guesses[0]:
         reach = 2*p
         if min(cx, cy, w-1-cx, h-1-cy) < r + reach:
@@ -180,6 +201,118 @@ def hole_in_scan(image, px_mm):
     return best[1:] if best and best[0] >= .5 else None
 
 
+def exposed_opening(image, circle, px_mm):
+    """Refit a shadow-biased bore only where the white backing protrudes.
+
+    Measure the sharp light-to-wall transition, rejecting the soft shadow
+    across the opening. Require both sides of the bore to constrain the fit.
+    """
+    hx, hy, r = circle
+    if px_mm < 10 or min(hx, hy, image.shape[1]-hx, image.shape[0]-hy) < r+.9*px_mm:
+        return None
+    a = np.arange(360)*np.pi/180
+    rays = np.column_stack((np.cos(a), np.sin(a)))
+    offsets = np.arange(-30, 31)*.025*px_mm
+    xy = [hx, hy]+rays[:,None,:]*(r+offsets)[None,:,None]
+    values = cv2.remap(image, *xy.astype(np.float32).transpose(2,0,1), cv2.INTER_LINEAR).mean(axis=2)
+    # A bright connected crescent continuing out of the hole, on dark material.
+    leak = (values[:,30:34].min(axis=1)>155) & (np.median(values[:,-7:],axis=1)<100)
+    if not .045 <= leak.mean() <= .38 or np.median(values[:,0])<130:
+        return None
+    score = values[:,:-5]-values[:,5:]
+    j = score.argmax(axis=1)
+    visible = (score.max(axis=1)>43) & (values[:,0]>108) & (j>3) & (j<51)
+    shift = offsets[j]+.0625*px_mm
+    pts = np.array([hx,hy])+rays*(r+shift[:,None])
+    keep = visible
+    for tolerance in (.24,.16,.12,.10):
+        if keep.sum()<125:
+            return None
+        x,y,radius = fit_circle(pts[keep])
+        error = np.hypot(*(pts-[x,y]).T)-radius
+        keep = visible & (abs(error)<tolerance*px_mm)
+    if (keep.sum()<125 or max(np.diff(np.r_[np.flatnonzero(keep),np.flatnonzero(keep)+360]))>165
+            or not .07*px_mm < radius-r < .38*px_mm
+            or np.hypot(x-hx,y-hy)>.35*px_mm or radius>4.1*px_mm
+            or np.mean(keep[leak])<.7):
+        return None
+    test = np.float32([x,y]+rays*(radius+.06*px_mm))
+    after = cv2.remap(image,test[:,0:1],test[:,1:2],cv2.INTER_LINEAR).mean(axis=(1,2))
+    if (after>155).sum()>.25*leak.sum():
+        return None
+    return x,y,radius
+
+
+def confirmed_spindle(image, circle, points, px_mm, strength):
+    """Check that the cut circle has a real, well-distributed edge on the raw label."""
+    hx, hy, radius = circle
+    if strength < .5 or len(points) < 48 or not 6.4 <= 2*radius/px_mm <= 8.4:
+        return None
+    if (min(hx,hy,image.shape[1]-1-hx,image.shape[0]-1-hy) < radius+.3*px_mm):
+        return None
+    angles = 2*np.pi*(np.arange(len(points))+.5)/len(points)
+    radii = np.array([radius-.30*px_mm,radius+.30*px_mm])[:,None]
+    x = np.float32(hx+np.cos(angles)*radii)
+    y = np.float32(hy+np.sin(angles)*radii)
+    inner, outer = cv2.remap(image,x,y,cv2.INTER_LINEAR).astype(np.float32)
+    contrast = np.linalg.norm(inner-outer,axis=1)
+    residual = np.abs(np.hypot(points[:,0]-hx,points[:,1]-hy)-radius)
+    supported = (residual <= .29*px_mm) & (contrast >= 17.)
+    coverage = float(supported.mean())
+    if coverage < .72 or min(sector.mean() for sector in np.array_split(supported,4)) < .5:
+        return None
+    return coverage
+
+
+def spindle_arc(image, center, px_mm):
+    """Measure the visible bright-to-dark arc without filling in a torn rim."""
+    hx, hy = center
+    half = int(np.ceil(5.1*px_mm))
+    left, top = int(hx)-half, int(hy)-half
+    if min(left, top) < 0 or left+2*half+1 > image.shape[1] or top+2*half+1 > image.shape[0]:
+        return None
+    tile = image[top:top+2*half+1, left:left+2*half+1]
+    gray = cv2.GaussianBlur(cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1)
+    hx, hy = hx-left, hy-top
+    angles = np.arange(360)*np.pi/180
+    radii = np.arange(2.7*px_mm, 4.7*px_mm, .5)
+    x = np.float32(hx+np.cos(angles[:,None])*radii)
+    y = np.float32(hy+np.sin(angles[:,None])*radii)
+    sample = cv2.remap(gray, x, y, cv2.INTER_LINEAR)
+    span = max(2, round(.10*px_mm*2))
+    contrast = sample[:, :-2*span] - sample[:, 2*span:]
+    peak = contrast.argmax(axis=1)
+    rows = np.arange(len(angles))
+    valid = contrast[rows, peak] >= 15
+    points = np.column_stack((x[rows, peak+span], y[rows, peak+span]))
+    usable = np.flatnonzero(valid)
+    if len(usable) < .63*len(angles):
+        return None
+
+    triples = np.random.default_rng(42).choice(usable, size=(1000, 3))
+    best = None
+    for triple in triples:
+        if len(set(triple//45)) < 3:
+            continue
+        cx, cy, radius = fit_circle(points[triple])
+        if not 3.2*px_mm <= radius <= 4.2*px_mm or np.hypot(cx-hx, cy-hy) > .6*px_mm:
+            continue
+        supported = valid & (np.abs(np.hypot(points[:,0]-cx, points[:,1]-cy)-radius) <= .15*px_mm)
+        if best is None or supported.sum() > best.sum():
+            best = supported
+    if best is None:
+        return None
+    for _ in range(3):
+        if best.mean() < .63:
+            return None
+        cx, cy, radius = fit_circle(points[best])
+        best = valid & (np.abs(np.hypot(points[:,0]-cx, points[:,1]-cy)-radius) <= .15*px_mm)
+    if best.mean() < .63 or sum(part.mean() >= .5 for part in np.array_split(best,12)) < 7:
+        return None
+    return {'circle':[float(cx+left), float(cy+top), float(radius)],
+            'points':(points[best]+[left,top]).tolist()}
+
+
 def persistent_material_boundary(image, cx, cy, radius, px_mm):
     # Keep already-confirmed masks exactly unchanged. If the first persistent
     # colour departure follows printing, try the measured edge near its robust
@@ -330,6 +463,15 @@ def _persistent_material_boundary(image, cx, cy, radius, px_mm, refine=False):
         if keep.mean() < .8:
             return None
     sectors = keep.reshape(12,60).mean(1)
+    if refine and keep.mean() >= .90 and sectors.min() < .5:
+        # A stronger outer shadow can win argmax. Test a second, persistent
+        # edge at the independently fitted ellipse without moving the fit.
+        dx, dy = x-ex, y-ey
+        err = np.abs(np.hypot((dx*np.cos(theta)+dy*np.sin(theta))/(da/2),
+                             (-dx*np.sin(theta)+dy*np.cos(theta))/(db/2))-1)*min(da,db)/2
+        alternate = (candidates & (err < .25*p) & (gradient >= 20)).any(1)
+        keep = keep | texture_near(.35*p) | alternate
+        sectors = keep.reshape(12,60).mean(1)
     if sectors.min() < .5 or max(da,db)/min(da,db) > 1.03:
         return None
     return float(ex),float(ey),float((da+db)/4),float(keep.mean())
@@ -367,13 +509,118 @@ def midpoint_edge_check(image, lx, ly, da, db, q, px_mm):
     return float(keep.mean()), (mx, my, ma, mb)
 
 
-def extract(path, dpi, material_only=False):
+def printed_edge_inside_shadow(image, ellipse, px_mm):
+    """Use the end of the printed texture if a cast shadow extends past the paper rim."""
+    lx, ly, da, db, q = ellipse
+    support = np.linspace(0, 2*np.pi, 720, endpoint=False)
+    dx, dy = np.cos(support), np.sin(support)
+    radius = 1 / np.hypot((dx*np.cos(q)+dy*np.sin(q))/(da/2),
+                          (-dx*np.sin(q)+dy*np.cos(q))/(db/2))
+    offsets = np.arange(-.9*px_mm, .65*px_mm, .5)
+    if len(offsets) < 30:
+        return None
+    x = (lx + dx[:, None] * (radius[:, None] + offsets)).astype(np.float32)
+    y = (ly + dy[:, None] * (radius[:, None] + offsets)).astype(np.float32)
+    if x.min() < 3 or y.min() < 3 or x.max() >= image.shape[1]-3 or y.max() >= image.shape[0]-3:
+        return None
+    left, top = int(x.min())-3, int(y.min())-3
+    right, bottom = int(np.ceil(x.max()))+4, int(np.ceil(y.max()))+4
+    gray = cv2.cvtColor(image[top:bottom, left:right], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    x -= left
+    y -= top
+    texture = np.abs(gray - cv2.GaussianBlur(gray, (0, 0), 1.3))
+    sampled = cv2.remap(texture, x, y, cv2.INTER_LINEAR)
+    sampled = cv2.blur(np.pad(sampled, ((4, 4), (0, 0)), mode='wrap'), (5, 9))[4:-4]
+    inner = sampled[:, offsets < -.35*px_mm].mean(axis=1)
+    outer = np.median(sampled[:, offsets > .35*px_mm], axis=1)
+    smooth = sampled <= outer[:, None] + .42*(inner[:, None]-outer[:, None])
+    stays_smooth = cv2.blur(smooth.astype(np.float32), (9, 1)) > .89
+    index = (stays_smooth & (offsets > -.65*px_mm)[None, :]).argmax(axis=1)
+    valid = (inner >= 4) & (outer <= .42*inner) & (index > 0) & (index < len(offsets)-12)
+    # Soft but consistent print on a smooth disc can lack the absolute
+    # contrast of dark ink. Require stronger angular support in that case.
+    low_contrast = valid.mean() < .75 or min(sec.mean() for sec in np.array_split(valid, 8)) < .30
+    if low_contrast:
+        valid = (inner >= 2.) & (outer <= .42*inner) & (index > 0) & (index < len(offsets)-12)
+        if valid.mean() < .88 or min(sec.mean() for sec in np.array_split(valid, 8)) < .65:
+            return None
+    angles = np.arange(len(support))
+    points = np.c_[x[angles, index]+left, y[angles, index]+top]
+    for _ in range(3):
+        if np.count_nonzero(valid) < .75*len(support) or min(sector.mean() for sector in np.array_split(valid, 8)) < .30:
+            return None
+        (cx, cy), (a, b), degrees = cv2.fitEllipse(points[valid])
+        angle = np.deg2rad(degrees)
+        u, v = (points - [cx, cy]).T
+        dist = np.hypot((u*np.cos(angle)+v*np.sin(angle))/(a/2), (-u*np.sin(angle)+v*np.cos(angle))/(b/2))
+        valid &= np.abs(dist-1)*min(a, b)/2 <= .12*px_mm
+    if valid.mean() < .75 or max(a, b)/min(a, b) > 1.03:
+        return None
+    # There must also be a darker strip just outside the textured paper that returns to the vinyl tone.
+    tones = cv2.remap(gray, x, y, cv2.INTER_LINEAR)
+    rim = np.median(tones[:, np.abs(offsets) <= .075*px_mm], axis=1)
+    vinyl = np.median(tones[:, offsets > .40*px_mm], axis=1)
+    shadow = valid & (offsets[index] < -.17*px_mm) & (vinyl-rim >= 8)
+    if low_contrast and (valid.mean() < .85 or shadow.mean() < .10):
+        return None
+    if shadow.mean() < .05 or np.hypot(cx-lx, cy-ly) > .5*px_mm or abs(a+b-da-db) > .7*px_mm:
+        return None
+    if low_contrast:
+        # Locate the dark trough relative to the end of print texture.
+        # Fit only a coherent crescent. Keep the opposite rim tangent.
+        direction = np.array([dx[shadow].mean(), dy[shadow].mean()])
+        strength = np.linalg.norm(direction)
+        steps = np.arange(-round(.8*px_mm), 1)
+        idx = index[shadow, None] + steps
+        if strength < .8 or idx.min() < 0:
+            return None
+        profile = np.median(tones[angles[shadow, None], idx], axis=0)
+        trough = int(profile.argmin())
+        if trough < 2 or profile[0]-profile[trough] < 10 or profile[-1]-profile[trough] < 5:
+            return None
+        inset = min(-.5 * steps[trough] + .04*px_mm, .23*px_mm)
+        cx, cy = np.array([cx, cy]) - direction * (.5 * inset / strength)
+        a, b = a - inset, b - inset
+    return cx, cy, a, b, angle
+
+
+def dark_paper_support(image, ellipse, px_mm):
+    """Confirm an existing ellipse from a sustained dark paper-to-vinyl step."""
+    x,y,a,b,q = ellipse
+    if not (5 <= px_mm <= 78 and 97 <= min(a,b)/px_mm and
+            max(a,b)/px_mm <= 103 and abs(a-b) <= .65*px_mm):
+        return 0.
+    # Pool adjacent rays to suppress isolated fibres. Check both materials
+    # well away from the boundary, then locate the last crossing independently.
+    t = np.arange(3600)*np.pi/1800
+    u = (a*np.cos(t)*np.cos(q)-b*np.sin(t)*np.sin(q))/2
+    v = (a*np.cos(t)*np.sin(q)+b*np.sin(t)*np.cos(q))/2
+    offsets = np.linspace(-1.35,1.35,65)
+    factor = 1 + offsets[None,:]*px_mm/np.hypot(u,v)[:,None]
+    xx,yy = x+u[:,None]*factor,y+v[:,None]*factor
+    if min(xx.min(),yy.min(),image.shape[1]-1-xx.max(),image.shape[0]-1-yy.max()) < 1:
+        return 0.
+    strip = cv2.remap(image,np.float32(xx),np.float32(yy),cv2.INTER_LINEAR)
+    values = np.median(cv2.cvtColor(strip,cv2.COLOR_BGR2GRAY).reshape(360,10,-1),axis=1)
+    inner = np.median(values[:,4:19],axis=1)
+    outer = np.median(values[:,-17:-4],axis=1)
+    paper = values > ((inner+outer)/2)[:,None]
+    shift = offsets[64-np.argmax(paper[:,::-1],axis=1)]
+    ok = ((outer < 36) & (inner-outer >= 7) & (abs(shift) <= .24)
+          & (paper[:,4:19].mean(axis=1) > .8) & (paper[:,-17:-4].mean(axis=1) < .2))
+    if (ok.mean() < .8 or ok.reshape(12,30).mean(axis=1).min() < .5
+            or abs(np.median(shift[ok])) > .10):
+        return 0.
+    return float(ok.mean())
+
+
+def extract(path, dpi, material_only=False, *, registered_spindle=None, trim_paper_shadow=False, vinyl=False, sorting=False):
     with open_srgb(path) as a:
         im = cv2.cvtColor(np.asarray(a), cv2.COLOR_RGB2BGR)
     preview_scale = min(1., 1800/max(im.shape[:2]))
     px_mm = dpi/25.4
     preview = cv2.resize(im, None, fx=preview_scale, fy=preview_scale, interpolation=cv2.INTER_AREA)
-    result = label_boundary(preview, px_mm*preview_scale)
+    result = label_boundary(preview, px_mm*preview_scale, vinyl=vinyl, sorting=sorting)
     if result is None:
         result = closeup_label(preview, px_mm*preview_scale)   # separate label scan (Fake It 2021, Scan 9)
     if result is None:
@@ -427,6 +674,7 @@ def extract(path, dpi, material_only=False):
     crop = im[top:bottom, left:right].copy()
     centre_radius = 3.6*px_mm
     hx, hy, strength = find_hole(crop, centre_radius, 1.7*px_mm)
+    hole_seed = (hx + left, hy + top)
     hole_note = None
     given = transparent_hole(path, left, top, crop.shape, px_mm)
     if given is not None:
@@ -454,6 +702,23 @@ def extract(path, dpi, material_only=False):
             break
         circle = fit_circle(points[mask])
     hx, hy, hole = circle
+    spindle_coverage = confirmed_spindle(crop,circle,points,px_mm,strength) if vinyl and given is None else None
+    if spindle_coverage is not None and not material_only:
+        refined = exposed_opening(crop, circle, px_mm)
+        if refined is not None:
+            hx, hy, hole = refined
+    if given is None and spindle_coverage is None and registered_spindle is not None:
+        measured = registered_label_spindle(registered_spindle, (cx, cy), px_mm)
+        if measured is not None:
+            sx, sy, hole, spindle_coverage = measured
+            hx, hy = sx-left, sy-top
+            hole_note = None
+    arc = None
+    if vinyl and given is None and spindle_coverage is None:
+        if strength >= .5:
+            arc = spindle_arc(im, hole_seed, px_mm)
+        if arc is None and coverage >= .8 and np.hypot(hole_seed[0]-cx, hole_seed[1]-cy) >= .25*px_mm:
+            arc = spindle_arc(im, (cx,cy), px_mm)
     # Re-measure the edge on the original pixels. Scanner stretch can make
     # a circle a slight ellipse; a preview-sized circle can include a light fringe.
     angles = np.linspace(0, 2*np.pi, 720, endpoint=False)[:, None]
@@ -511,6 +776,35 @@ def extract(path, dpi, material_only=False):
     edge = np.hypot((dx*np.cos(q)+dy*np.sin(q))/(da/2),
                     (-dx*np.sin(q)+dy*np.cos(q))/(db/2))
     outer = np.clip((1-edge)*min(da, db)/2 - .65, 0, 1)
+    shadow_removed = False
+    if trim_paper_shadow and given is None and coverage >= .8:
+        paper = printed_edge_inside_shadow(im, (lx, ly, da, db, q), px_mm)
+        if paper is not None:
+            cx, cy, a, b, angle = paper
+            ux, uy = xx-(cx-left), yy-(cy-top)
+            paper_edge = np.hypot((ux*np.cos(angle)+uy*np.sin(angle))/(a/2),
+                                  (-ux*np.sin(angle)+uy*np.cos(angle))/(b/2))
+            # Use antialiasing at the new edge and never add pixels outside the original cut.
+            paper_alpha = np.clip((1-paper_edge)*min(a, b)/2 - .65, 0, 1)
+            shadow_removed = bool(np.any(paper_alpha < outer))
+            outer = np.minimum(outer, paper_alpha)
+    if trim_paper_shadow and given is None and not material_only and coverage < .8:
+        # A weak local gradient can jump between fibres, ink and a narrow shadow.
+        # Keep the existing ellipse only when the independently measured
+        # material transition agrees in centre and size around the label.
+        material = persistent_material_boundary(im, lx, ly, (da+db)/4, px_mm)
+        if material is not None:
+            mx, my, mr, measured_coverage = material
+            if (np.hypot(mx-lx, my-ly) <= .15*px_mm
+                    and abs(2*mr-(da+db)/2) <= .20*px_mm
+                    and abs(da-db) <= .60*px_mm):
+                coverage = measured_coverage
+                confirmed_by = f'persistent paper-to-vinyl transition ({coverage:.0%} of the directions)'
+    if vinyl and trim_paper_shadow and not material_only and coverage < .8:
+        support = dark_paper_support(im, (lx,ly,da,db,q), px_mm)
+        if support >= .8:
+            coverage = support
+            confirmed_by = f'dark paper boundary confirmed in {support:.0%} of directions'
     inside = np.clip(np.hypot(xx-hx, yy-hy)-hole + .5, 0, 1)
     alpha = np.rint(255*np.minimum(outer, inside)).astype(np.uint8)
     out = np.dstack((crop, alpha))
@@ -519,9 +813,32 @@ def extract(path, dpi, material_only=False):
                  'why': ([] if coverage >= .8 else ['the printed label edge is weak in some directions']) + ([hole_note] if hole_note else []),
                  'edge_coverage': round(coverage, 3), 'diameter_mm': round((da+db)/2/px_mm, 2),
                  **({'edge_confirmed_by': confirmed_by} if confirmed_by else {}),
+                 **({'paper_shadow_trimmed': True} if shadow_removed else {}),
+                 **({'source_spindle': [float(hx+left),float(hy+top),float(hole),spindle_coverage]}
+                    if spindle_coverage is not None else {}),
+                 **({'spindle_arc': arc} if arc is not None else {}),
                  'hole_mm': round(2*hole/px_mm, 2),
                  'source_bounds': [left, top, left+crop.shape[1], top+crop.shape[0]],
                  'source_label_ellipse': [float(lx), float(ly), float(da), float(db), float(q)]}
+
+
+def exported_spindle_diameter(path, dpi):
+    """Measure the enclosed opening in the final PNG's alpha at native scale."""
+    reach = round(6.5*dpi/25.4)
+    Image.MAX_IMAGE_PIXELS = None
+    with Image.open(path) as image:
+        if 'A' not in image.getbands() or min(image.size) <= 2*reach:
+            return None
+        x, y = image.width//2, image.height//2
+        alpha = np.asarray(image.crop((x-reach,y-reach,x+reach+1,y+reach+1)).getchannel('A'))
+    _, shapes, stats, _ = cv2.connectedComponentsWithStats(np.uint8(alpha < 128), connectivity=8)
+    center = shapes[reach,reach]
+    if not center:
+        return None
+    left, top, width, height, area = stats[center]
+    if min(left,top) == 0 or max(left+width,top+height) >= len(alpha):
+        return None
+    return float(2*np.sqrt(area/np.pi)*25.4/dpi)
 
 
 def main():
@@ -558,7 +875,7 @@ def closeup_label(image, px_mm, any_size=False):
     return None
 
 
-def transparent_hole(path, left, top, shape, px_mm):
+def transparent_hole(path, left, top, shape, px_mm, *, alpha_threshold=1):
     """A hole already cut out in the source (alpha 0, about 5-9 mm round, within 15 mm of the centre of the crop).
     Returns the centre in crop pixels, or None."""
     try:
@@ -572,7 +889,7 @@ def transparent_hole(path, left, top, shape, px_mm):
     h, w = sub.shape
     zone = int(15 * px_mm)
     cy, cx = h // 2, w // 2
-    win = (sub[max(0, cy - zone):cy + zone, max(0, cx - zone):cx + zone] == 0).astype(np.uint8)
+    win = (sub[max(0, cy - zone):cy + zone, max(0, cx - zone):cx + zone] < alpha_threshold).astype(np.uint8)
     n, lab, st, cen = cv2.connectedComponentsWithStats(win)
     best = None
     for i in range(1, n):

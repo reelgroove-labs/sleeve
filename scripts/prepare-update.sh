@@ -23,7 +23,7 @@ trap '[[ ! -f "$key_dir/key" ]] || unlink "$key_dir/key"; rmdir "$key_dir"' EXIT
 signature=$("$signer" --ed-key-file "$key_dir/key" -p "$archive")
 "$signer" --ed-key-file "$key_dir/key" --verify "$archive" "$signature"
 unlink "$key_dir/key"
-python3 - "$destination" "$version" "$build" "$minimum" "$archive" "$signature" <<'PY'
+"$app/Contents/Resources/ImageRuntime/bin/python3.11" -IB - "$destination" "$version" "$build" "$minimum" "$archive" "$signature" <<'PY'
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path

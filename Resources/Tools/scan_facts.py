@@ -540,6 +540,52 @@ def supported_standard_hole(img, hx, hy, standard_radius, fitted_radius, px_mm, 
     return bool(np.mean(contrast>HOLE_EDGE_MIN)>=ON_CIRCLE)
 
 
+def registered_label_spindle(measurement, centre, px_mm, *, max_offset_mm=1.2):
+    """Accept a registered native label measurement at the actual disc centre."""
+    if measurement is None or not np.isfinite(measurement).all():
+        return None
+    x, y, radius, coverage = measurement
+    if (.72 <= coverage <= 1.0 and 6.4 <= 2*radius/px_mm <= 8.4
+            and math.hypot(x-centre[0],y-centre[1]) <= max_offset_mm*px_mm):
+        return x, y, radius, coverage
+    return None
+
+
+def corroborate_offset_spindle(measurement, centre, px_mm, crop, origin, scale):
+    """A slightly off-centre cut is safe when the stitched spindle independently agrees."""
+    candidate = registered_label_spindle(measurement, centre, px_mm*scale, max_offset_mm=2.)
+    if candidate is None:
+        return None
+    from scan_label import fit_circle
+    x, y, radius, _ = candidate
+    hx, hy, radius = x/scale-origin[0], y/scale-origin[1], radius/scale
+    reach = math.ceil(radius+1.5*px_mm)
+    left, top = int(hx)-reach, int(hy)-reach
+    section = crop[top:top+2*reach+1,left:left+2*reach+1]
+    hx, hy = hx-left, hy-top
+    _, _, coverage = find_hole(crop,radius,2.*px_mm)
+    if coverage < .72:
+        return None
+    points = hole_outline(section,hx,hy,radius,top=1.18)
+    use = np.abs(np.hypot(points[:,0]-hx,points[:,1]-hy)-radius) <= .32*px_mm
+    if use.mean() < .72 or min(sector.mean() for sector in np.array_split(use,4)) < .5:
+        return None
+    cx, cy, observed_radius = fit_circle(points[use])
+    if math.hypot(cx-hx,cy-hy) <= .35*px_mm and abs(observed_radius-radius) <= .25*px_mm:
+        return candidate
+    return None
+
+
+def cut_label_spindle(crop, x, y, radius):
+    """Apply the label's circle in this crop with a native one-pixel alpha edge."""
+    left, top = max(0,math.floor(x-radius-1)), max(0,math.floor(y-radius-1))
+    right, bottom = min(crop.shape[1],math.ceil(x+radius+2)), min(crop.shape[0],math.ceil(y+radius+2))
+    yy, xx = np.ogrid[top:bottom,left:right]
+    edge = np.uint8(np.rint(255*np.clip(np.hypot(xx-x,yy-y)-radius+.5,0,1)))
+    alpha = crop[top:bottom,left:right,3]
+    np.minimum(alpha,edge,out=alpha)
+
+
 def hole_outline(img, hx, hy, r, n=72, outermost=False, top=1.7):
     """The real hole as scanned (may be worn or not quite round): in n directions from the centre of the hole the
     strongest step between 0.7 and 1.6 times the standard radius. Returns the outline as points."""
@@ -1166,6 +1212,8 @@ def main():
     p.add_argument('--out', help='write the crop at full resolution')
     p.add_argument('--cut-circle', default='', help='record/CD: cut exactly this circle "X,Y,R" (full-resolution px), measured on another merge of the same record (option A: the edge from the scans with a sheet on top)')
     p.add_argument('--pixels', help='same canvas, other tones (seam levelling): edges are found on IMAGE, the pixels come from here')
+    p.add_argument('--vinyl-label-spindle', type=float, nargs=4, metavar=('X','Y','R','COVERAGE'),
+                   help='confirmed raw label spindle registered to the original stitched canvas')
     a = p.parse_args()
     meta = json.load(open(a.image + '.scans.json'))
     dpi = meta['dpi']
@@ -1373,76 +1421,93 @@ def main():
             inside = ring > 0
             cov = np.ones_like(inside); cov[inside] = crop[:, :, 3][inside] > 0
             missing_part(result, cov, px_mm)
-            hx, hy, hcov = find_hole(crop[:, :, :3], hole_mm / 2 * px_mm, 1.2 * px_mm)   # fact: the hole is (almost) in the centre
-            # Fact: the hole is round. In 72 directions from the centre of the hole the outermost clear step (where
-            # the disc starts, also past a light inner wall), a circle through it (stray points do not count), and cut
-            # out that circle.
-            def fit_hole(outer):
-                Pq = hole_outline(crop[:, :, :3], hx, hy, hole_mm / 2 * px_mm, outermost=outer, top=(1.7 if fmt.startswith('cd') else 2.2)).astype(np.float64)
-                use = np.ones(len(Pq), bool); cx_, cy_, r_ = hx, hy, 0.0
-                for _ in range(6):
-                    A_ = np.c_[Pq[use], np.ones(use.sum())]; D_, E_, F_ = np.linalg.lstsq(A_, -(Pq[use] ** 2).sum(1), rcond=None)[0]
-                    cx_, cy_ = -D_ / 2, -E_ / 2; r_ = math.sqrt(max(D_ * D_ / 4 + E_ * E_ / 4 - F_, 0))
-                    res = np.abs(np.hypot(Pq[:, 0] - cx_, Pq[:, 1] - cy_) - r_)
-                    new_use = res <= max(.4 * px_mm, np.median(res) * 2.5)
-                    if new_use.sum() < 12 or (new_use == use).all():
-                        break
-                    use = new_use
-                dist = np.hypot(Pq[use, 0] - cx_, Pq[use, 1] - cy_)
-                # remove the whole hole: up to the outside of the measured edge (90th percentile), not the mean
-                return cx_, cy_, float(np.percentile(dist, 90)) if len(dist) else r_, int(use.sum())
-            # fact: through the hole (and a transparent hub or a larger label hole) you see the lid
-            top = (1.62 if fmt.startswith('cd') else 2.1) * hole_mm / 2 * px_mm; low = 0.8 * hole_mm / 2 * px_mm
-            hcx = hcy = hr = None; hr_measured_ok = False
-            for outer in ((True, False) if fmt.startswith('cd') else (False, True)):
-                c_ = fit_hole(outer)
-                if low < c_[2] < top and c_[3] >= 24:
-                    hcx, hcy, hr = c_[0], c_[1], c_[2]; hr_measured_ok = True; break
-            if hr is None:
-                hcx, hcy, hr = hx, hy, hole_mm / 2 * px_mm
-                result.setdefault('why', []).append('centre hole: edge not clearly measured; cut at the standard size')
-            hr = max(hr, hole_mm / 2 * px_mm)               # fact: the hole is never smaller than the standard (7.24 mm / CD 15 mm)
-            # Fact: the hole is in the centre of the disc (a record or CD is ground round and drilled). A measured
-            # hole more than HOLE_CENTRE_MM from the centre is not the hole but the edge of the hub or a shadow (Feet
-            # On The Ground cd: 1.06 mm left; the hub is white because the lid shines through, so the real edge cannot
-            # be seen): then the standard size. The hole itself always goes in the centre.
-            off_c = math.hypot(hcx - n / 2, hcy - n / 2)
-            # Is the measured edge really an edge? On a white hub (Feet) it is an arbitrary circle without difference
-            # inside and outside; with a transparent hub on a coloured sheet (What Have You Done, purple) it is the
-            # edge of the print, with a clear difference.
-            def ring_edge(cx_, cy_, r_):
-                th = np.linspace(0, 2 * math.pi, 72, endpoint=False); dd = max(2.0, 0.3 * px_mm)
-                def at(rr):
-                    xs_ = (cx_ + rr * np.cos(th)).astype(int); ys_ = (cy_ + rr * np.sin(th)).astype(int)
-                    ok_ = (xs_ >= 0) & (xs_ < crop.shape[1]) & (ys_ >= 0) & (ys_ < crop.shape[0])
-                    return crop[ys_[ok_], xs_[ok_], :3].astype(np.float32).mean(0) if ok_.any() else np.zeros(3, np.float32)
-                return float(np.linalg.norm(at(r_ + dd) - at(r_ - dd)))
-            if (not fmt.startswith('cd')
-                    and supported_standard_hole(crop[:,:,:3],hx,hy,hole_mm/2*px_mm,hr,px_mm,hcov)):
-                result['rejected_hole_diameter_mm']=round(2*hr/px_mm,2)
-                result['hole_inner_edge_preferred']=True
-                hcx,hcy,hr=hx,hy,hole_mm/2*px_mm
-                off_c=math.hypot(hcx-n/2,hcy-n/2)
-                print('centre hole: the measured standard spindle edge is inside a separate printed ring; preserving the intervening label')
-            real_edge = hr_measured_ok and ring_edge(hcx, hcy, hr) > HOLE_EDGE_MIN
-            if fmt.startswith('cd') and off_c > HOLE_CENTRE_MM * px_mm and not real_edge:
-                hr = hole_mm / 2 * px_mm
-                result['hole_moved_mm'] = round(off_c / px_mm, 2)      # no doubt: the hole is right now (centre, standard size)
-                print(f'centre hole: the measured edge lay {off_c / px_mm:.2f} mm off the centre of the disc; the hole is always in the middle: cut at the standard size')
-            if fmt.startswith('cd') and not real_edge:
-                hcx = hcy = n / 2
-            outline = np.float32([[hcx + hr * math.cos(t), hcy + hr * math.sin(t)] for t in np.linspace(0, 2 * math.pi, 180, endpoint=False)])
-            hole = np.zeros((n, n), np.uint8)
-            cv2.circle(hole, (int(round(hcx * 16)), int(round(hcy * 16))), int(round((hr + .1 * px_mm) * 16)), 255, -1, cv2.LINE_AA, 4)
-            hole_small = hole.copy()
-            result['hole_diameter_mm'] = round(2 * math.sqrt(hole.sum() / 255 / math.pi) / px_mm, 2)
-            crop[:, :, 3][hole > 0] = 0
-            result['hole_offset_mm'] = [round((hx - n / 2) / px_mm, 2), round((hy - n / 2) / px_mm, 2)]
-            result['hole_edge_seen'] = round(hcov, 2)
-            print('centre hole: offset', result['hole_offset_mm'], 'mm from the disc centre; measured', result['hole_diameter_mm'], 'mm; edge seen', result['hole_edge_seen'])
-            if hcov < SEEN:
-                result['verdict'] = 'DOUBT'
-                result.setdefault('why', []).append('centre hole not clearly visible')
+            label_measurement = a.vinyl_label_spindle if fmt == 'vinyl' else None
+            label_spindle = registered_label_spindle(label_measurement,(X*F,Y*F),px_mm*F)
+            if label_measurement is not None and label_spindle is None:
+                label_spindle = corroborate_offset_spindle(label_measurement, (X*F,Y*F), px_mm,
+                                                           crop[:,:,:3], (x0f,y0f), F)
+            if label_spindle is not None:
+                x, y, radius, confidence = label_spindle
+                cut_label_spindle(crop,x/F-x0f,y/F-y0f,radius/F)
+                diameter = round(2*radius/(px_mm*F),2)
+                result['hole_diameter_mm'] = diameter
+                result['hole_offset_mm'] = [round((x/F-X)/px_mm,2),round((y/F-Y)/px_mm,2)]
+                result['hole_edge_seen'] = round(confidence,3)
+                result['vinyl_label_spindle'] = {'diameter_mm':diameter,'coverage':round(confidence,3)}
+                print(f'centre hole: {diameter:.2f} mm, registered from the measured raw label scan')
+            else:
+                if label_measurement is not None:
+                    result.setdefault('why', []).append('centre hole: the raw label measurement does not line up with the record')
+                hx, hy, hcov = find_hole(crop[:, :, :3], hole_mm / 2 * px_mm, 1.2 * px_mm)   # fact: the hole is (almost) in the centre
+                # Fact: the hole is round. In 72 directions from the centre of the hole the outermost clear step (where
+                # the disc starts, also past a light inner wall), a circle through it (stray points do not count), and cut
+                # out that circle.
+                def fit_hole(outer):
+                    Pq = hole_outline(crop[:, :, :3], hx, hy, hole_mm / 2 * px_mm, outermost=outer, top=(1.7 if fmt.startswith('cd') else 2.2)).astype(np.float64)
+                    use = np.ones(len(Pq), bool); cx_, cy_, r_ = hx, hy, 0.0
+                    for _ in range(6):
+                        A_ = np.c_[Pq[use], np.ones(use.sum())]; D_, E_, F_ = np.linalg.lstsq(A_, -(Pq[use] ** 2).sum(1), rcond=None)[0]
+                        cx_, cy_ = -D_ / 2, -E_ / 2; r_ = math.sqrt(max(D_ * D_ / 4 + E_ * E_ / 4 - F_, 0))
+                        res = np.abs(np.hypot(Pq[:, 0] - cx_, Pq[:, 1] - cy_) - r_)
+                        new_use = res <= max(.4 * px_mm, np.median(res) * 2.5)
+                        if new_use.sum() < 12 or (new_use == use).all():
+                            break
+                        use = new_use
+                    dist = np.hypot(Pq[use, 0] - cx_, Pq[use, 1] - cy_)
+                    # remove the whole hole: up to the outside of the measured edge (90th percentile), not the mean
+                    return cx_, cy_, float(np.percentile(dist, 90)) if len(dist) else r_, int(use.sum())
+                # fact: through the hole (and a transparent hub or a larger label hole) you see the lid
+                top = (1.62 if fmt.startswith('cd') else 2.1) * hole_mm / 2 * px_mm; low = 0.8 * hole_mm / 2 * px_mm
+                hcx = hcy = hr = None; hr_measured_ok = False
+                for outer in ((True, False) if fmt.startswith('cd') else (False, True)):
+                    c_ = fit_hole(outer)
+                    if low < c_[2] < top and c_[3] >= 24:
+                        hcx, hcy, hr = c_[0], c_[1], c_[2]; hr_measured_ok = True; break
+                if hr is None:
+                    hcx, hcy, hr = hx, hy, hole_mm / 2 * px_mm
+                    result.setdefault('why', []).append('centre hole: edge not clearly measured; cut at the standard size')
+                hr = max(hr, hole_mm / 2 * px_mm)               # fact: the hole is never smaller than the standard (7.24 mm / CD 15 mm)
+                # Fact: the hole is in the centre of the disc (a record or CD is ground round and drilled). A measured
+                # hole more than HOLE_CENTRE_MM from the centre is not the hole but the edge of the hub or a shadow (Feet
+                # On The Ground cd: 1.06 mm left; the hub is white because the lid shines through, so the real edge cannot
+                # be seen): then the standard size. The hole itself always goes in the centre.
+                off_c = math.hypot(hcx - n / 2, hcy - n / 2)
+                # Is the measured edge really an edge? On a white hub (Feet) it is an arbitrary circle without difference
+                # inside and outside; with a transparent hub on a coloured sheet (What Have You Done, purple) it is the
+                # edge of the print, with a clear difference.
+                def ring_edge(cx_, cy_, r_):
+                    th = np.linspace(0, 2 * math.pi, 72, endpoint=False); dd = max(2.0, 0.3 * px_mm)
+                    def at(rr):
+                        xs_ = (cx_ + rr * np.cos(th)).astype(int); ys_ = (cy_ + rr * np.sin(th)).astype(int)
+                        ok_ = (xs_ >= 0) & (xs_ < crop.shape[1]) & (ys_ >= 0) & (ys_ < crop.shape[0])
+                        return crop[ys_[ok_], xs_[ok_], :3].astype(np.float32).mean(0) if ok_.any() else np.zeros(3, np.float32)
+                    return float(np.linalg.norm(at(r_ + dd) - at(r_ - dd)))
+                if (not fmt.startswith('cd')
+                        and supported_standard_hole(crop[:,:,:3],hx,hy,hole_mm/2*px_mm,hr,px_mm,hcov)):
+                    result['rejected_hole_diameter_mm']=round(2*hr/px_mm,2)
+                    result['hole_inner_edge_preferred']=True
+                    hcx,hcy,hr=hx,hy,hole_mm/2*px_mm
+                    off_c=math.hypot(hcx-n/2,hcy-n/2)
+                    print('centre hole: the measured standard spindle edge is inside a separate printed ring; preserving the intervening label')
+                real_edge = hr_measured_ok and ring_edge(hcx, hcy, hr) > HOLE_EDGE_MIN
+                if fmt.startswith('cd') and off_c > HOLE_CENTRE_MM * px_mm and not real_edge:
+                    hr = hole_mm / 2 * px_mm
+                    result['hole_moved_mm'] = round(off_c / px_mm, 2)      # no doubt: the hole is right now (centre, standard size)
+                    print(f'centre hole: the measured edge lay {off_c / px_mm:.2f} mm off the centre of the disc; the hole is always in the middle: cut at the standard size')
+                if fmt.startswith('cd') and not real_edge:
+                    hcx = hcy = n / 2
+                outline = np.float32([[hcx + hr * math.cos(t), hcy + hr * math.sin(t)] for t in np.linspace(0, 2 * math.pi, 180, endpoint=False)])
+                hole = np.zeros((n, n), np.uint8)
+                cv2.circle(hole, (int(round(hcx * 16)), int(round(hcy * 16))), int(round((hr + .1 * px_mm) * 16)), 255, -1, cv2.LINE_AA, 4)
+                hole_small = hole.copy()
+                result['hole_diameter_mm'] = round(2 * math.sqrt(hole.sum() / 255 / math.pi) / px_mm, 2)
+                crop[:, :, 3][hole > 0] = 0
+                result['hole_offset_mm'] = [round((hx - n / 2) / px_mm, 2), round((hy - n / 2) / px_mm, 2)]
+                result['hole_edge_seen'] = round(hcov, 2)
+                print('centre hole: offset', result['hole_offset_mm'], 'mm from the disc centre; measured', result['hole_diameter_mm'], 'mm; edge seen', result['hole_edge_seen'])
+                if hcov < SEEN:
+                    result['verdict'] = 'DOUBT'
+                    result.setdefault('why', []).append('centre hole not clearly visible')
             print('final verdict:', result['verdict'], result.get('why', ''))
             if F > 1.0:
                 # cut out the same record and hole at full resolution
@@ -1454,10 +1519,13 @@ def main():
                 big[sy0 - y0g:sy1 - y0g, sx0 - x0g:sx1 - x0g] = src[sy0:sy1, sx0:sx1]
                 ring2 = soft_disc(n2, rf)
                 big[:, :, 3] = np.minimum(big[:, :, 3], ring2)
-                # same hole, scaled up to full resolution (soft edge)
-                Mh = np.float32([[F, 0, x0f * F - x0g], [0, F, y0f * F - y0g]])
-                hole2 = cv2.warpAffine(hole_small, Mh, (n2, n2), flags=cv2.INTER_LINEAR)
-                big[:, :, 3] = np.minimum(big[:, :, 3], 255 - hole2)
+                if label_spindle is not None:
+                    cut_label_spindle(big,x-x0g,y-y0g,radius)
+                else:
+                    # same hole, scaled up to full resolution (soft edge)
+                    Mh = np.float32([[F, 0, x0f * F - x0g], [0, F, y0f * F - y0g]])
+                    hole2 = cv2.warpAffine(hole_small, Mh, (n2, n2), flags=cv2.INTER_LINEAR)
+                    big[:, :, 3] = np.minimum(big[:, :, 3], 255 - hole2)
                 crop = big
         else:
             H, W = bgr.shape[:2]

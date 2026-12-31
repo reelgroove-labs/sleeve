@@ -81,11 +81,10 @@ def make(case, keep=None, sleeves_only=False):
         req = {'action': 'scan', 'inputs': rows, 'discogs': case.get('discogs', ''), 'variant': '', 'useNames': True,
                'format': case.get('format', 'auto'), 'packaging': case.get('packaging', 'auto'), 'year': '', 'output': str(out)}
         (work / 'request.json').write_text(json.dumps(req))
-        py = Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3'
         env = dict(os.environ)
         if CACHE_STITCH:
             env['SLEEVE_STITCH_CACHE'] = str(CACHE_STITCH)
-        p = subprocess.run([str(py) if py.exists() else sys.executable, str(ROOT / 'Resources/studio_bridge.py'), str(work / 'request.json')],
+        p = subprocess.run([sys.executable, str(ROOT / 'Resources/studio_bridge.py'), str(work / 'request.json')],
                            capture_output=True, text=True, timeout=3 * 3600, env=env)
         found = list(out.glob('*/Studio-processing.json'))
         if not found:

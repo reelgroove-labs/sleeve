@@ -13,7 +13,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REF = json.load(open(Path(__file__).with_name('reference.json')))
 SCANS = Path(os.environ.get('SLEEVE_TESTSCANS') or Path.home() / 'Desktop')
-PY = Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3'
 only = set(sys.argv[1:])
 total = {'GOOD': 0}; bad = 0
 for c in REF['cases']:
@@ -23,7 +22,7 @@ for c in REF['cases']:
     truth = {str(folder / f): (i, s['part']) for i, s in enumerate(c['slots']) for f in s['files']}
     if not all(Path(p).exists() for p in truth):
         print(f"{c['name']:26s} skipped (scans not on this Mac)"); continue
-    r = subprocess.run([str(PY if PY.exists() else sys.executable), str(ROOT / 'Resources/Tools/scan_slots.py'),
+    r = subprocess.run([sys.executable, str(ROOT / 'Resources/Tools/scan_slots.py'),
                         c.get('discogs', ''), c.get('format', ''), '', *truth], capture_output=True, text=True)
     try:
         groups = json.loads(r.stdout.strip().splitlines()[-1])['groups']

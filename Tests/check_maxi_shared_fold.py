@@ -80,7 +80,8 @@ with tempfile.TemporaryDirectory() as work:
     # Interrupted runs store separate copies of the provisional PNGs. The
     # final reconciliation cannot silently change these checkpoint pixels.
     jobs = [(r['part'], r['scans']) for r in records]
-    checkpoint = ScanCheckpoint(job, {})
+    settings = {'settings': {'format': 'cd-maxi'}}
+    checkpoint = ScanCheckpoint(job, settings)
     for i, record in enumerate(records):
         checkpoint.save(i, record)
     secondary = 'the photo did not confirm the orientation'
@@ -106,7 +107,7 @@ with tempfile.TemporaryDirectory() as work:
         assert records[0]['verdict'] == 'GOOD'
         assert records[1]['verdict'] == 'DOUBT' and records[1]['why'] == [secondary]
         assert shared.reconcile(records) == []
-        restored = ScanCheckpoint(resume, {}).recover(job, jobs)
+        restored = ScanCheckpoint(resume, settings).recover(job, jobs)
         assert len(restored) == 2
         for r in restored.values():
             assert np.array_equal(cv.imread(r['path'], -1), rasters[r['part']])

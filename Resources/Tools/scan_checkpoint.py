@@ -1,4 +1,5 @@
 """Keep finished scan components before release-wide finishing can change them."""
+import hashlib
 import copy
 import ctypes
 import json
@@ -78,11 +79,32 @@ def contained(root, path):
     return Path(path).resolve().relative_to(root.resolve())
 
 
+def booklet_proof(record, folder):
+    """Bind every saved vinyl page to its PNG and all original tiles."""
+    digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode())
+    for name in [folder / record['path'], *record['scans']]:
+        with open(name, 'rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
 class ScanCheckpoint:
     def __init__(self, output, settings):
         self.output = output
         self.folder = output / FOLDER
         self.settings = settings
+        self.verified_pages = set()
+
+    def booklet_page(self, result):
+        return (result.get('part') == 'insert' and result.get('path')
+                and (self.settings['settings'].get('format') == 'vinyl' or result.get('booklet_source_frames')))
+
+    def checked_booklet(self, result):
+        review = result.get('paper_border_audit') or {}
+        return (self.booklet_page(result) and review.get('status') == 'verified' and not review.get('unmeasured')
+                and not any(not f.get('within_tolerance') for f in review.get('findings', []))
+                and not result.get('booklet_stitch_work'))
 
     def save(self, index, result):
         if result.get('verdict') not in ('GOOD', 'DOUBT') or not (result.get('path') or result.get('panels')):
@@ -107,13 +129,17 @@ class ScanCheckpoint:
                 row[key] = str(relative)
                 if key == 'path':
                     fingerprints[str(relative)] = signature(part / relative)
-            (part / 'result.json').write_text(json.dumps({'result': record, 'files': fingerprints}), encoding='utf-8')
+            entry = {'result': record, 'files': fingerprints}
+            if self.booklet_page(record):
+                entry['booklet_proof'] = booklet_proof(record, part)
+            (part / 'result.json').write_text(json.dumps(entry), encoding='utf-8')
             part.replace(ready)
         finally:
             if part.exists():
                 shutil.rmtree(part, ignore_errors=True)
 
     def recover(self, previous, jobs, log=lambda message: None):
+        self.verified_pages.clear()
         previous = Path(previous).resolve()
         if previous.parent != self.output.parent.resolve():
             return {}
@@ -134,6 +160,11 @@ class ScanCheckpoint:
                     continue
                 if not result.get('path') and not result.get('panels'):
                     continue
+                # An incomplete OCR pass is retryable even if the border evidence is sound.
+                if (part == 'insert' and result.get('ocr_incomplete') and result.get('verdict') == 'DOUBT'
+                        and (result.get('upright') or {}).get('verdict') == 'DOUBT'
+                        and (self.settings['settings'].get('format') == 'vinyl' or result.get('booklet_source_frames'))):
+                    continue
                 copied = []
                 for row, key in artifacts(result):
                     relative = Path(row[key])
@@ -146,6 +177,9 @@ class ScanCheckpoint:
                     if not original.exists() or target.exists():
                         raise ValueError('Checkpoint artifact missing or colliding')
                     copied.append((row, key, original, target, relative))
+                if 'booklet_proof' in entry or self.booklet_page(result):
+                    if not self.booklet_page(result) or entry.get('booklet_proof') != booklet_proof(result, source):
+                        continue
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
             moved = []
@@ -176,4 +210,6 @@ class ScanCheckpoint:
             except (OSError, ValueError) as error:
                 log(f'{part}: reused the saved result, but could not save a new checkpoint: {error}')
             reused[index] = result
+            if self.checked_booklet(result):
+                self.verified_pages.add(index)
         return reused

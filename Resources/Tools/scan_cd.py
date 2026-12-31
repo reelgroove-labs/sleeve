@@ -123,8 +123,22 @@ def _digits_equal(a, b):
     return len(a) >= 8 and a == b
 
 
+def expected_barcodes(release):
+    # Discogs also accepts textual identifiers such as "none".
+    return [b for b in release.get('barcodes') or [] if b.isdigit() and len(b.lstrip('0')) >= 8]
+
+
 def has_barcode(s, release):
-    return any(_digits_equal(c, b) for c in s.codes for b in release.get('barcodes') or [])
+    return any(_digits_equal(c, b) for c in s.codes for b in expected_barcodes(release))
+
+
+def unambiguous_barcode(scan, release):
+    """A single check-digit-valid product code, consistent with any known edition."""
+    from scan_release_advice import barcode_key
+
+    keys = {barcode_key(code) for code in scan.codes} - {''}
+    expected = expected_barcodes(release)
+    return len(keys) == 1 and (not expected or any(barcode_key(b) in keys for b in expected))
 
 
 def codes_in(text):
@@ -282,10 +296,40 @@ def is_exact_panel_crop(spread_path, panel_path):
     return False
 
 
-def measured_maxi_groups(scans):
+def maxi_extra(scan, height):
+    return (not scan.sticker and not scan.round_print and scan.on_glass and not scan.compact_maxi
+            and 70 <= scan.short <= 106 and 100 <= scan.long <= 160 and scan.short <= height - 12)
+
+
+def insert_text(scan):
+    return scan.tracks >= 2 or scan.print_credits >= 3
+
+
+def measured_faces(scans):
+    """Require actual paper outlines when one of the opposite faces is absent."""
+    return all(s.on_glass and s.compact_maxi and s.maxi_mm and not s.opened for s in scans)
+
+
+def no_side_markers(scan):
+    """A repeated photo or track list cannot establish an inside or loose extra."""
+    return (scan.cover < COVER_MIN and not scan.whole_cover_match
+            and not scan.codes and not scan.print_credits and not scan.tracks)
+
+
+def measured_maxi_groups(scans, release):
     """Assign a measured flap, its facing insert and any confirmed reverse panels."""
     wide = [s for s in scans if s.compact_maxi == 'front']
     fronts = [s for s in wide if s.cover >= COVER_MIN and cover_fits_maxi_leaf(s)]
+    if len(fronts) > 1 and release.get('packaging') == 'maxi':
+        # Otherwise the generic same-size rule can turn a second exposure
+        # of the front into an insert, depending on import order.
+        return [(s, 'unknown', 'multiple wide panels match the front photo') for s in wide]
+    # The insert can repeat the artwork. A matching barcode on the
+    # notched, wider panel is independent evidence for the outer flap.
+    coded = [s for s in wide if has_barcode(s, release)]
+    if not fronts and len(coded) == 1 and not any(
+            s.compact_maxi == 'insert' and has_barcode(s, release) for s in scans):
+        fronts = coded
     if len(fronts) != 1:
         return []
     front = fronts[0]
@@ -297,32 +341,124 @@ def measured_maxi_groups(scans):
         # insert, but must have the same height as the measured flap.
         narrow = [s for s in scans if not s.compact_maxi and s.maxi_mm and s.tracks >= 2
                   and abs(s.maxi_mm[1] - height) <= 1.5]
+    wider_reverse = [s for s in wide if s is not front and s.cover < COVER_MIN
+                     and maxi_panels_match(s, front)]
+    credits = [s for s in narrow if insert_text(s)]
+    if not credits:
+        credits = [s for s in narrow if s.tracks > 0]
+    # A missing fourth face need not invalidate a measured pair. In the
+    # incomplete case the photo must identify the outside independently.
+    partial = (release.get('packaging') == 'maxi' and release.get('disc_count') in (None, 1)
+               and front.cover >= COVER_MIN and front.cover_mm is not None and cover_fits_maxi_leaf(front)
+               and (not front.codes or unambiguous_barcode(front, release))
+               and len(wide) + len(narrow) == 3 and len(scans) == 3
+               and measured_faces(scans)
+               and not any(s.codes or s.whole_cover_match or (s.cover >= COVER_MIN and cover_fits(s))
+                           for s in scans if s is not front))
+    reverse = []
     if len(narrow) == 1:
         insert = narrow[0]
-        reverse = []
+        # With both faces of the wide leaf present, the only narrow
+        # scan could be the inside. Shape alone cannot tell which face.
+        if partial and len(wider_reverse) == 1 and no_side_markers(wider_reverse[0]):
+            reverse.append((wider_reverse[0], 'inside_01', 'the matching wide panel is the reverse of the maxi front'))
+        if wider_reverse and not credits:
+            return [(front, 'front', 'the printed cover or barcode identifies the wide outer panel'),
+                    (insert, 'unknown', 'one narrow panel remains, but its printed side is not confirmed'),
+                    *(reverse or [(other, 'unknown', 'a second wide panel cannot be the narrow insert')
+                                  for other in wider_reverse])]
     elif len(narrow) == 2:
-        credits = [s for s in narrow if s.tracks >= 2 or s.print_credits >= 3]
-        if not credits:
-            credits = [s for s in narrow if s.tracks > 0]
-        wider_reverse = [s for s in wide if s is not front and s.cover < COVER_MIN
-                         and maxi_panels_match(s, front)]
-        if len(credits) != 1 or len(wider_reverse) != 1 or not maxi_panels_match(*narrow):
+        if len(credits) != 1 or not maxi_panels_match(*narrow):
             return []
         insert = credits[0]
-        reverse = [(wider_reverse[0], 'inside_01', 'the matching wide panel is the reverse of the maxi front'),
-                   (next(s for s in narrow if s is not insert), 'inside_02',
-                    'the matching narrow panel is the reverse of the maxi insert')]
+        other = next(s for s in narrow if s is not insert)
+        if len(wider_reverse) == 1:
+            reverse.append((wider_reverse[0], 'inside_01', 'the matching wide panel is the reverse of the maxi front'))
+        elif not (partial and insert_text(insert) and no_side_markers(other)):
+            return []
+        reverse.append((other, 'inside_02', 'the matching narrow panel is the reverse of the maxi insert'))
+    elif not narrow and len(wide) > 1 and release.get('packaging') == 'maxi':
+        # A second flap has the same size, but can never be the narrow insert.
+        return [(front, 'front', 'the printed cover or barcode identifies the wide outer panel'),
+                *((s, 'unknown', 'another wide panel cannot establish the insert')
+                  for s in wide if s is not front)]
     else:
         return []
     insert_reason = ('the measured notched panel of the same height identifies the maxi insert'
                      if insert.compact_maxi else 'the separate square track sheet matches the height of the maxi front')
-    if reverse:
+    if len(narrow) == 2:
         insert_reason = 'the production credits identify the insert among the two matching narrow maxi panels'
-    groups = [(front, 'front', 'the cover photo matches the measured maxi paper and its flap'),
+    front_reason = ('the release barcode matches the measured maxi flap' if front in coded
+                    else 'the cover photo matches the measured maxi paper and its flap')
+    groups = [(front, 'front', front_reason),
               (insert, 'insert', insert_reason), *reverse]
-    extras = [s for s in scans if not s.sticker and s.on_glass and not s.compact_maxi
-              and 70 <= s.short <= 106 and 100 <= s.long <= 160 and s.short <= height - 12]
+    extras = [s for s in scans if maxi_extra(s, height)]
     groups.extend((scan, 'extra', 'a separate piece of print, smaller than both measured maxi panels') for scan in extras)
+    return groups
+
+
+def padded_maxi_front(scan, release):
+    """A full-width registered sleeve inside a larger raster with a printed barcode."""
+    if (scan.compact_maxi or scan.opened or scan.on_glass or scan.sticker or scan.round_print
+            or not scan.frame_mm or not scan.cover_mm or scan.cover < 100
+            or not unambiguous_barcode(scan, release)):
+        return False
+    width, height = scan.cover_mm
+    # The registered picture must itself span a complete flap and face.
+    # A small inset printed on the back of a sleeve cannot establish this.
+    return (MAXI_FRONT[0][0] <= width <= MAXI_FRONT[0][1]
+            and MAXI_FRONT[1][0] <= height <= MAXI_FRONT[1][1]
+            and all(0 <= frame - paper <= 22 for frame, paper in zip(scan.frame_mm, scan.cover_mm)))
+
+
+def remaining_maxi_groups(scans, release, front):
+    """Use independent paper and print evidence after the normal paired checks."""
+    if not scans:
+        return []
+    if front:
+        if (front.compact_maxi == 'front' and front.maxi_mm and len(scans) == 1 and no_side_markers(scans[0])
+                and maxi_extra(scans[0], front.maxi_mm[1])):
+            return [(scans[0], 'extra', 'a measured loose sheet is smaller than the maxi front')]
+        return []
+
+    narrow = [s for s in scans if s.compact_maxi == 'insert']
+    if not measured_faces(narrow) or any(s.codes or s.whole_cover_match or
+                                         (s.cover >= COVER_MIN and cover_fits(s)) for s in narrow):
+        return []
+    # A padded front may be the only scan left, or it may be accompanied
+    # by its measured insert. Never substitute the frame for the paper.
+    if len(scans) == 1 + len(narrow) and len(narrow) <= 1:
+        candidate = next(s for s in scans if s.compact_maxi != 'insert')
+        if padded_maxi_front(candidate, release):
+            groups = [(candidate, 'front', 'the printed barcode and full-size maxi artwork identify the front')]
+            if narrow:
+                sheet = narrow[0]
+                if (abs(sheet.maxi_mm[1] - candidate.cover_mm[1]) > 1.5
+                        or candidate.cover < 2.5 * sheet.cover):
+                    return []
+                groups.append((sheet, 'insert', 'the notched insert matches the height of the registered maxi front'))
+            return groups
+
+    # With no front to pair against, the notch alone cannot distinguish
+    # the track sheet from its reverse. Require independent printed details.
+    printed = [s for s in narrow if insert_text(s)]
+    if len(printed) != 1 or len(narrow) > 2 or len(scans) > len(narrow) + 1:
+        return []
+    insert = printed[0]
+    groups = [(insert, 'insert', 'the notched outline and printed tracks or production credits identify the insert')]
+    if len(narrow) == 2:
+        other = next(s for s in narrow if s is not insert)
+        if not maxi_panels_match(insert, other) or not no_side_markers(other):
+            return []
+        groups.append((other, 'inside_02', 'the matching narrow panel is the reverse of the printed insert'))
+    for s in scans:
+        if s.compact_maxi == 'insert':
+            continue
+        if maxi_extra(s, insert.maxi_mm[1]) and no_side_markers(s):
+            groups.append((s, 'extra', 'a measured loose sheet is smaller than the maxi insert'))
+        elif not (len(narrow) == 2 and len(scans) == 3 and s.compact_maxi == 'front'
+                  and s.maxi_mm and abs(s.maxi_mm[1] - insert.maxi_mm[1]) <= 1.5):
+            return []
     return groups
 
 
@@ -414,6 +550,46 @@ def separate_digipak_panels(scans, release):
     ]
 
 
+def isolated_card_role(scan, release):
+    """Distinguish a lone front from the same artwork repeated on a rear panel."""
+    import scan_discogs as D, scan_slots as V
+    from scan_release_advice import printed_barcode
+
+    photo = release['cover']
+    with tempfile.TemporaryDirectory() as work:
+        image, _ = V.thumb(scan.path, work)
+    if image is not None:
+        for count, _, matrix, coverage in D.matches(image, [photo], with_coverage=True):
+            if count < COVER_MIN or not V.real(matrix):
+                continue
+            if whole_cover_matches(image, photo, matrix):
+                return 'front', 'the complete printed layout matches the cover photo'
+            # A broad match can fail registration on a clipped reference.
+            # Only a local patch plus a decoded barcode supports a back.
+            if coverage < .10:
+                code = printed_barcode([{'path': scan.path}])
+                expected = expected_barcodes(release)
+                if code and (not expected or any(_digits_equal(code, b) for b in expected)):
+                    return 'back', 'printed barcode and only a local repeat of the cover artwork'
+    return 'unknown', 'the full cover layout could not be confirmed on the single card'
+
+
+def paper_opening_confirmed(path):
+    """Verify a one-sided shadow from a paper opening on the original scan."""
+    import cv2, scan_dpi
+    from scan_round_print import round_print_opening, round_print_outline
+
+    dpi = scan_dpi.read(path)
+    if not dpi:
+        return False
+    source = cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if source is None:
+        return False
+    ppm = dpi / 25.4
+    outline = round_print_outline(source, ppm)
+    return outline is not None and round_print_opening(source, outline, ppm) is not None
+
+
 def classify(scans, release):
     """[part, [paths], reason] per slot, in scan order."""
     part, why = {}, {}
@@ -422,7 +598,19 @@ def classify(scans, release):
     def put(s, p, r):
         part[s.path], why[s.path] = p, r
 
+    packaging = release.get('packaging')
     discs = [s for s in scans if s.disc and not s.duplicate_of]
+    if packaging == 'cardsleeve' and release.get('disc_count') in (None, 1):
+        confirmed_discs = [s for s in discs if not s.round_print]
+        if len(confirmed_discs) == 1:
+            discs = confirmed_discs
+        elif not confirmed_discs:
+            # A round paper insert may also be 120 mm with a 15 mm hole.
+            # With no separate CD, require independent paper-edge evidence.
+            for s in scans:
+                if s.round_print and not s.duplicate_of and paper_opening_confirmed(s.path):
+                    put(s, 'extra', 'the round print has a paper opening with a one-sided shadow')
+            discs = [s for s in discs if s.path not in part]
     duplicates = {}
     for s in scans:
         if s.duplicate_of:
@@ -441,12 +629,17 @@ def classify(scans, release):
     for s in free():
         if s.opened == 'sticker':
             put(s, 'sticker', 'a closed round sticker over the cover, absent from the artwork')
+        elif s.sticker and s.shape == 'small':
+            # Separate stickers must not invalidate two-leaf measurements.
+            put(s, 'sticker', 'a small shape with rounded corners (a sticker)')
 
-    packaging = release.get('packaging')
-    if packaging in MAXI_CANDIDATE_PACKAGING:
+    if packaging in MAXI_CANDIDATE_PACKAGING or packaging == 'cardsleeve':
         for s in free():
             if s.round_print and len(discs) == 1 and release.get('disc_count') in (None, 1):
                 put(s, 'extra', 'a separate round piece of print with a measured outline')
+            elif (packaging == 'maxi' and not discs and s.round_print and not s.disc
+                  and release.get('disc_count') in (None, 1) and paper_opening_confirmed(s.path)):
+                put(s, 'extra', 'the round print has a paper opening with a one-sided shadow')
 
     if packaging in ('digipak', 'digisleeve'):
         spreads = [s for s in free() if s.on_glass and 268 <= s.long <= 290 and 122 <= s.short <= 128]
@@ -481,8 +674,8 @@ def classify(scans, release):
     # An opening can put an extra panel on the glass. Use the paired scans
     # only when they show opposite complete leaves of the same fold.
     front = None
-    if len(discs) == 1 and packaging in MAXI_CANDIDATE_PACKAGING:
-        for scan, role, evidence in measured_maxi_groups(free()):
+    if (len(discs) == 1 or (not discs and packaging == 'maxi')) and packaging in MAXI_CANDIDATE_PACKAGING:
+        for scan, role, evidence in measured_maxi_groups(free(), release):
             put(scan, role, evidence)
             if role == 'front':
                 front = scan
@@ -534,7 +727,10 @@ def classify(scans, release):
             for scan in (first, second):
                 put(scan, 'unknown', 'two maxi-sized scans, but opposite sides are not confirmed')
 
-    if not front and packaging in ('maxi', 'auto', 'unknown', None) and len(discs) == 1 and len(free()) == 2:
+    # The paper measurements are independent of whether the CD is in
+    # the import. Without a disc require the user-confirmed packaging.
+    if (not front and packaging in ('maxi', 'auto', 'unknown', None) and len(free()) == 2
+            and (len(discs) == 1 or (not discs and packaging == 'maxi'))):
         measured_pair = separate_maxi_pair(free(), release)
         if measured_pair is not None:
             front, insert = measured_pair
@@ -548,9 +744,18 @@ def classify(scans, release):
             put(front, 'front', 'the matching release artwork and barcode on the flap identify the compact maxi front')
             put(insert, 'insert', 'the narrower scan has the same height as the confirmed maxi front')
 
+    # A missing leaf must not turn a measured insert into a front, or
+    # the barcode on an isolated notched flap into a jewel-case back.
+    if not front and packaging == 'maxi':
+        flaps = [s for s in free() if s.compact_maxi == 'front']
+        if len(flaps) == 1 and has_barcode(flaps[0], release) and not any(
+                s.compact_maxi == 'insert' and has_barcode(s, release) for s in free()):
+            front = flaps[0]
+            put(front, 'front', 'the measured maxi flap carries the release barcode')
+
     # 2. front
     cover = max((s for s in free() if s.cover >= COVER_MIN and s.shape in ('square', 'back_card', 'cross', 'other')
-                 and cover_fits(s)), key=lambda s: s.cover, default=None)
+                 and s.compact_maxi != 'insert' and cover_fits(s)), key=lambda s: s.cover, default=None)
     if not front and not cover and any(s.shape == 'back_card' and has_barcode(s, release) for s in free()):
         # A cropped reference can repeat on an inside page. The entire registered picture,
         # including its blank areas, must agree on exactly one square card in this jewel set.
@@ -558,19 +763,38 @@ def classify(scans, release):
         if len(verified) == 1:
             front = verified[0]
             put(front, 'front', 'the complete printed layout matches the release cover photo')
-    if not front and cover:
+    if (not front and cover and packaging == 'cardsleeve' and len(free()) == 1
+            and release.get('cover') is not None):
+        role, evidence = isolated_card_role(cover, release)
+        put(cover, role, evidence)
+        if role == 'front':
+            front = cover
+    elif not front and cover:
         front = cover
         put(front, 'front', f'matches the Discogs cover photo ({front.cover} points)')
     if not front:
-        sq = [s for s in free() if s.shape == 'square']
-        for a in sq:
-            pair = [b for b in sq if b is not a and same_card(a, b)]
-            if len(pair) == 1 and not a.codes and pair[0].codes:
-                front = a
-                put(a, 'front', 'the other side of this card carries the release codes; a front carries none')
-                reverse_part = 'back' if release.get('packaging') == 'cardsleeve' else 'insert'
-                put(pair[0], reverse_part, 'the side of the front card with the release codes (ISRC/UPC/barcode)')
-                break
+        sq = [s for s in free() if s.shape == 'square' and not s.compact_maxi]
+        expected = expected_barcodes(release)
+        candidates = []
+        for reverse in sq:
+            pair = [s for s in sq if s is not reverse and same_card(s, reverse)]
+            if len(pair) != 1:
+                continue
+            other = pair[0]
+            if expected:
+                if has_barcode(reverse, release) and not has_barcode(other, release):
+                    candidates.append((other, reverse))
+            elif reverse.codes and not other.codes:
+                candidates.append((other, reverse))
+        if len(candidates) == 1:
+            front, reverse = candidates[0]
+            evidence = 'the matching release barcode' if expected else 'a printed code (ISRC/UPC/barcode)'
+            put(front, 'front', 'the other side of the measured card carries ' + evidence)
+            reverse_part = 'back' if packaging == 'cardsleeve' else 'insert'
+            put(reverse, reverse_part, 'this side of the measured card carries ' + evidence)
+        elif expected and packaging == 'cardsleeve' and len(sq) == 2 and same_card(*sq) and any(s.codes for s in sq):
+            for scan in sq:
+                put(scan, 'unknown', 'the release barcode does not identify a unique side of this card')
     if not front and release.get('packaging') == 'maxi' and len(discs) == 1 and len(free()) == 2:
         # The selected packaging and the two distinct measured sizes identify a complete folded maxi card.
         outside = [s for s in free() if MAXI_FRONT[0][0] <= s.long <= MAXI_FRONT[0][1]
@@ -627,7 +851,7 @@ def classify(scans, release):
             if len(outlines) == 1:
                 put(outlines[0], 'insert', 'the fold and notch outline match a maxi-single insert on the scanner glass')
     # 4. back card
-    cards = [s for s in free() if s.shape in ('back_card', 'cross')]
+    cards = [s for s in free() if s.shape in ('back_card', 'cross') and not s.compact_maxi]
     back = next((s for s in cards if has_barcode(s, release)), None)
     if back:
         put(back, 'back', 'the release barcode is on this card')
@@ -646,12 +870,49 @@ def classify(scans, release):
     # 6. booklet next to a front that was found
     if front:
         pages = [s for s in free() if s.shape in ('square', 'spread')]
+        # Number loose spreads in capture order when a unique scanner
+        # counter is available. Folder order (including a reversed import)
+        # says nothing about which of the two faces was scanned first.
+        counters = [re.search(r'(?:^|[_ -])(\d+)$', os.path.splitext(os.path.basename(s.path))[0])
+                    for s in pages]
+        if len(pages) > 1 and all(counters):
+            numbers = [int(m[1]) for m in counters]
+            if len(set(numbers)) == len(pages):
+                pages = [s for _, s in sorted(zip(numbers, pages))]
         for n, s in enumerate(pages, 1):
             put(s, f'booklet_{n:02d}', 'a further page of the booklet')
-    # 7. sticker
-    for s in free():
-        if s.sticker and s.shape == 'small':
-            put(s, 'sticker', 'a small shape with rounded corners (a sticker)')
+    # A slow Vision request can leave two measured sleeve sides unassigned.
+    # Decode the printed barcode independently before asking for a manual role.
+    if packaging == 'cardsleeve' and len(discs) == 1 and not front and not back:
+        remaining = free()
+        if len(remaining) == 1 and not discs[0].round_print and release.get('disc_count') in (None, 1):
+            card = remaining[0]
+            # A bare code or an ISRC is not sufficient on a lone scan.
+            # Require the selected edition or separate rear-print evidence.
+            if (card.shape == 'square' and card.on_glass and not card.whole_cover_match
+                    and not card.compact_maxi and not card.opened and not card.round_print
+                    and unambiguous_barcode(card, release)):
+                if expected_barcodes(release):
+                    put(card, 'back', 'the barcode on the measured card matches the selected release')
+                elif card.print_credits >= 3:
+                    put(card, 'back', 'a valid barcode and production credits identify the rear of the measured card')
+        if (len(remaining) == 2 and all(s.shape == 'square' and not s.codes for s in remaining)
+                and same_card(*remaining)):
+            from scan_release_advice import printed_barcode
+
+            decoded = [(s, printed_barcode([{'path': s.path}])) for s in remaining]
+            matches = [(s, code) for s, code in decoded if code]
+            if len(matches) == 1:
+                reverse, code = matches[0]
+                expected = expected_barcodes(release)
+                if not expected or any(_digits_equal(code, value) for value in expected):
+                    other = next(s for s in remaining if s is not reverse)
+                    put(reverse, 'back', 'a second barcode reader found the printed barcode on this side of the sleeve')
+                    put(other, 'front', 'the other side of the measured sleeve carries the barcode')
+    if (packaging == 'maxi' and len(discs) <= 1 and release.get('disc_count') in (None, 1)
+            and not any(p in ('insert', 'back', 'inside', 'outside', 'unknown') for p in part.values())):
+        for scan, role, evidence in remaining_maxi_groups(free(), release, front):
+            put(scan, role, evidence)
     out = []
     for s in scans:
         if s.path in inside[1:]:
@@ -1011,14 +1272,25 @@ def measure(path, work, release):
                 w, h = 120.0, 120.0
     if disc is None and release.get('packaging') == 'cardsleeve' and compact_cd_with_spindle(path):
         disc = 120.0
-    if disc:
-        # The measured disc gets its own slot. Any text on it is read later when setting it upright.
-        return Scan(path, round(w, 1), round(h, 1), disc=disc)
-    if th is not None and dpi and release.get('packaging') in MAXI_CANDIDATE_PACKAGING:
+    packaging = release.get('packaging')
+    can_be_round_print = ((not disc and packaging in MAXI_CANDIDATE_PACKAGING)
+                          or (packaging == 'cardsleeve' and release.get('disc_count') in (None, 1)))
+    if th is not None and dpi and can_be_round_print:
         from scan_round_print import round_print_outline
 
         if round_print_outline(th, dpi * scale / 25.4) is not None:
-            return Scan(path, round(w, 1), round(h, 1), round_print=True)
+            if not disc:
+                return Scan(path, round(w, 1), round(h, 1), round_print=True)
+            from scan_round_print import round_print_without_hub
+
+            # Keep the disc candidate until a separate CD is found in the set.
+            source = cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+            outline = round_print_outline(source, dpi / 25.4) if source is not None else None
+            if outline is not None and round_print_without_hub(source, outline, dpi):
+                return Scan(path, round(w, 1), round(h, 1), disc=disc, round_print=True)
+    if disc:
+        # Any text on the disc is read later when setting it upright.
+        return Scan(path, round(w, 1), round(h, 1), disc=disc)
     on_glass = open_panel = False
     compact_maxi = None
     dark_maxi = None

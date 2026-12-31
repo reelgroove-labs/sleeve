@@ -223,8 +223,6 @@ struct StudioDustSpotView:View {
         let result=directory.appendingPathComponent("preview.png")
         let request=directory.appendingPathComponent("request.json")
         let script=resources.appendingPathComponent("Tools/scan_cd_dust.py")
-        let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-            .appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
         do {
             try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
             try JSONSerialization.data(withJSONObject:["source":target.url.path,"preview":result.path,"strokes":marks]).write(to:request)
@@ -240,9 +238,9 @@ struct StudioDustSpotView:View {
                 let worker=Process()
                 let errors=Pipe()
                 worker.standardError=errors
-                worker.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3")
                 worker.arguments=[script.path,request.path]
                 do {
+                    try SleeveImageRuntime.configure(worker)
                     try worker.run()
                     let errorData=errors.fileHandleForReading.readDataToEndOfFile()
                     worker.waitUntilExit()

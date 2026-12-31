@@ -41,7 +41,7 @@ struct StudioArrangeView: View {
                 Spacer()
                 if model.suggesting {
                     Button("Stop Sorting"){model.stopSuggestion()}
-                } else if !model.unassignedInputs.isEmpty && model.mediaFormat != "auto" {
+                } else if !model.pendingAutomaticScans.isEmpty && model.mediaFormat != "auto" {
                     Button("Arrange Automatically"){model.suggestArrangement()}
                 }
                 Menu {
@@ -50,7 +50,7 @@ struct StudioArrangeView: View {
                 Button("Clear"){model.clearArrangement()}.disabled(model.arrangedCount==0 && model.emptySlots.isEmpty)
                 Button("Done"){model.panel=nil}.keyboardShortcut(.defaultAction)
             }.padding(18)
-            if model.suggestStatus.isEmpty && model.mediaFormat=="auto" && !model.unassignedInputs.isEmpty {
+            if model.suggestStatus.isEmpty && model.mediaFormat=="auto" && !model.pendingAutomaticScans.isEmpty {
                 Text("Choose CD or Vinyl in Settings to let Sleeve arrange your scans.").font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)
             }
             if model.suggesting || !model.suggestStatus.isEmpty {
@@ -58,7 +58,7 @@ struct StudioArrangeView: View {
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.bottom,8)
             }
             if !hasToken && !model.releaseConfirmed && model.discogs.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-                && !model.unassignedInputs.isEmpty {
+                && !model.pendingAutomaticScans.isEmpty {
                 DiscogsTokenNotice(message:"Automatic arrangement uses your scans and the chosen format. Add a token if you also want to search Discogs for the release.")
                     .padding(.horizontal,18).padding(.bottom,8)
             }

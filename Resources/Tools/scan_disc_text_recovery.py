@@ -7,7 +7,7 @@ import csv
 import io
 import math
 import re
-import shutil
+from cd_ocr.location import word_reader
 import subprocess
 from pathlib import Path
 import sys
@@ -171,9 +171,7 @@ def embedded_rows(image,timeout=8):
 
 
 def tesseract_rows(image,deadline=math.inf):
-    executable=shutil.which('tesseract')
-    if executable is None and Path('/opt/homebrew/bin/tesseract').is_file():
-        executable='/opt/homebrew/bin/tesseract'
+    executable = word_reader()
     if executable is None:
         remaining=deadline-time.monotonic()
         return embedded_rows(image,min(8,remaining)) if remaining>0 else []
@@ -423,6 +421,7 @@ def native_angle(image,angle,matches,basis,*,fine_headings=False):
         grey=(grey>>8).astype(np.uint8)
     h,w=grey.shape
     stronger=cv.createCLAHE(2.8,(18,18)).apply(grey)
+    lines_of_print = basis in ('gerichte trackregels', 'parallel printed credits')
     primary=[]
     secondary=[]
     for hit in matches:
@@ -430,7 +429,7 @@ def native_angle(image,angle,matches,basis,*,fine_headings=False):
         l,t=points.min(axis=0);r,b=points.max(axis=0)
         box=round(l*w),round(t*h),round(r*w),round(b*h)
         centre=(t+b)/2
-        if basis!='gerichte trackregels':
+        if not lines_of_print:
             slope=(heading_baseline(grey,stronger,box) if fine_headings
                    else heading_angle(grey,box))
             if slope is not None:
@@ -447,7 +446,7 @@ def native_angle(image,angle,matches,basis,*,fine_headings=False):
         if slope is not None:
             secondary.append((slope,centre))
     # Headings can be intentionally slanted. Their own glyphs must agree.
-    for evidence in ((primary,secondary) if basis=='gerichte trackregels' else (secondary,)):
+    for evidence in ((primary,secondary) if lines_of_print else (secondary,)):
         parallel=[tilt for i,(tilt,y) in enumerate(evidence)
                   if any(i!=j and abs(y-other_y)>.012 and abs(tilt-other)<=BASELINE_LIMIT
                          for j,(other,other_y) in enumerate(evidence))]
@@ -620,6 +619,53 @@ def refine_photo_track_angle(image,metadata,render):
     residual=abs(difference(final.angle,0))
     if residual<=.30 and abs(correction)-residual>=.20:
         return corrected,correction,residual
+    return None
+
+
+def refine_photo_credit_angle(image, render):
+    """Verify a larger photo tilt on parallel lines of production credits."""
+    deadline = time.monotonic() + 10
+    production = re.compile(r'\b(?:produc\w*|master\w*|record\w*|publish\w*)\b', re.I)
+    attribution = re.compile(r'\bby\s+.+\bfor\s+\w', re.I)
+
+    def measure(view, angle):
+        turned = analysis_rotation(view, angle) if angle else view
+        grey = cv.cvtColor(turned[:, :, :3], cv.COLOR_BGR2GRAY)
+        if grey.dtype == np.uint16:
+            grey = (grey >> 8).astype(np.uint8)
+        mask = stable_area(turned)
+        lines = read_region(grey, mask, FULL, 'light', deadline=deadline)
+        credits = [line for line in lines if re.search(r'\bby\s+\w', line.text, re.I)
+                   and len(normal(line.text)) >= 18 and line.box[2] - line.box[0] >= .14]
+        if len(credits) < 2:
+            return None
+        # Require a separate baseline beyond the two credit reads. The
+        # lettering must survive both the native fit and the final render.
+        matches = [Match(str(index), line, 1) for index, line in enumerate(lines) if len(normal(line.text)) >= 8]
+        fit = native_angle(view, angle, matches, 'parallel printed credits') if len(matches) >= 3 else None
+        if fit is None or fit.tracks < 3:
+            return None
+        return difference(fit.angle, 0), credits
+
+    if measure(image, 0) is not None:
+        return None
+    poses = [difference(angle, 0) for angle in geometry_angles(image)]
+    for angle in (pose for pose in poses if 8 <= abs(pose) <= 24):
+        first = measure(image, angle - 2) or measure(image, angle) or measure(image, angle + 2)
+        if first is None or abs(first[0] - angle) > 3 or not 8 <= abs(first[0]) <= 24:
+            continue
+        corrected = render(first[0])
+        if corrected is None or corrected.shape != image.shape:
+            continue
+        final = measure(corrected, 0)
+        if final is None or abs(final[0]) > .40 or time.monotonic() >= deadline:
+            continue
+        confirmed = sum(any(edit_score(normal(row.text), normal(other.text)) >= .63 for other in final[1])
+                        for row in first[1])
+        named_credits = (any(production.search(row.text) for row in first[1] + final[1]) or
+                         sum(bool(attribution.search(row.text)) for row in first[1]) >= 2)
+        if confirmed >= 2 and named_credits:
+            return corrected, first[0], abs(final[0])
     return None
 
 

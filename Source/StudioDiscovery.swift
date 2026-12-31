@@ -34,10 +34,9 @@ extension StudioModel {
             let request:[String:Any]=["action":"releaseAdvice","inputs":inputs.map{["path":$0.url.path,"part":$0.part,"reference":$0.reference]},"recognize":recognize,"artist":adviceArtist,"title":adviceTitle,"barcode":adviceBarcode,"catno":adviceCatalog,"format":adviceFormat]
             let path=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:request).write(to:path)
             let process=Process()
-            let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
-            process.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3")
             process.arguments=[resources.appendingPathComponent("studio_bridge.py").path,path.path]
-            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";process.environment=env
+            let env = StudioDiscogsCredential.environment()
+            try SleeveImageRuntime.configure(process, environment:env)
             let hasToken = !(env["SLEEVE_DISCOGS_TOKEN"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {

@@ -4,6 +4,29 @@ import UniformTypeIdentifiers
 import ImageIO
 import Combine
 
+// Every image task uses the interpreter shipped in this copy of Sleeve.
+// Child processes inherit the same isolated environment, including CD OCR.
+enum SleeveImageRuntime {
+    static func configure(_ process: Process, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        guard let python = Bundle.main.resourceURL?.appendingPathComponent("ImageRuntime/bin/python3.11"),
+              FileManager.default.isExecutableFile(atPath: python.path) else {
+            throw NSError(domain: "SleeveImageRuntime", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The image components are missing. Reinstall Sleeve from the complete download."
+            ])
+        }
+        var env = environment.filter { !$0.key.hasPrefix("PYTHON") && $0.key != "__PYVENV_LAUNCHER__" }
+        env["PYTHONNOUSERSITE"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["OPENBLAS_NUM_THREADS"] = "1"
+        env["OMP_NUM_THREADS"] = "2"
+        env["VECLIB_MAXIMUM_THREADS"] = "1"
+        env["SLEEVE_IMAGE_PYTHON"] = python.path
+        process.executableURL = python
+        process.environment = env
+    }
+}
+
 func durationText(_ interval:TimeInterval)->String {
     let seconds=max(0,Int(interval));let hours=seconds/3600
     return hours>0 ? String(format:"%d:%02d:%02d",hours,(seconds/60)%60,seconds%60) : String(format:"%d:%02d",seconds/60,seconds%60)
@@ -60,6 +83,8 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var seamDetails:String? = nil
     var upright: OrientationEvidence? = nil
     var assignmentEvidence: String? = nil
+    // Keep an Insert's original position even when a sibling page is absent.
+    var occurrence: Int? = nil
     var title: String { url.lastPathComponent }
 }
 struct NameProposal: Codable, Identifiable {
@@ -70,7 +95,7 @@ struct NameProposal: Codable, Identifiable {
     var mtime: Int64
     var id: String { source }
 }
-struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var upright:OrientationEvidence?; var assignmentEvidence:String?; var dustSource:String?; var replace:Bool?; var previousVersion:String? }
+struct BridgeFile: Decodable { var path: String; var source: String?; var title: String?; var partial: Bool?; var part: String?; var verdict:String?; var why:[String]?; var choices:[String]?; var scans:[String]?; var message:String?; var applied:String?; var seamDetails:String?; var upright:OrientationEvidence?; var assignmentEvidence:String?; var dustSource:String?; var replace:Bool?; var previousVersion:String?; var occurrence:Int? }
 struct BridgeEvent: Decodable {
     var event: String
     var message: String?
@@ -214,6 +239,8 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
     @Published var strength = 1.0
     @Published var colourLightness = 0.0   // colour panel: Brightness in L points (-10...+10)
     @Published var colourVividness = 1.0   // colour panel: Saturation as a factor (0.8...1.3)
+    @Published var reduceReflections = false
+    @Published var reflectionMaterial = "black"
     @Published var colourScope = "vinyl"
     @Published var colourBatch = false // Older saved projects.
     @Published var colourSelection:Set<UUID> = []
@@ -306,7 +333,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         guard !busy, inputCount > 0, (mode == .colour || outputFolder != nil) else { return false }
         switch mode {
         case .scans:return !suggesting
-        case .colour:return referenceURL != nil && !colourTargets.isEmpty
+        case .colour:return reflecting ? reflectionReady : referenceURL != nil && !colourTargets.isEmpty
         case .names:return !proposals.isEmpty
         }
     }
@@ -329,8 +356,8 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         }
         let preferredURL=selected?.url
         cancelReleaseAdvice(clear:true)
-        if newMode != mode && !outputs.isEmpty {inputs=mode == .colour ? mergedColourInputs : outputs.map{MediaItem(url:$0.url,part:$0.part)};outputs=[];proposals=[];stateText="Result images ready for the next step"}
-        mode=newMode;showResults=false;selectedID=inputs.first(where:{$0.url==preferredURL})?.id ?? inputs.first?.id;errorMessage=nil;zoom=1
+        if newMode != mode && !outputs.isEmpty {inputs=mode == .colour ? mergedColourInputs : outputs.map{MediaItem(url:$0.url,part:$0.part,occurrence:$0.occurrence)};outputs=[];proposals=[];stateText="Result images ready for the next step"}
+        reduceReflections=false;mode=newMode;showResults=false;selectedID=inputs.first(where:{$0.url==preferredURL})?.id ?? inputs.first?.id;errorMessage=nil;zoom=1
         if newMode == .colour {chooseColourKind(inputs.isEmpty || inputs.contains(where:{$0.part.hasPrefix("side")}) ? "vinyl" : "photo")}
     }
     @discardableResult
@@ -339,7 +366,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         cancelReleaseAdvice(clear:true);cancelReleaseLoading();cancelSuggestion()
         reviewBeforeColour=nil;restoringProject=true;defer{restoringProject=false}
         panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
-        errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;processCover=nil;processDisc=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
+        reduceReflections=false;errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;processCover=nil;processDisc=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
         strength=1;colourLightness=0;colourVividness=1   // the colour sliders belong to one record
         outputFolder=Self.chosenOutputFolder   // not the folder of the previous release
@@ -370,18 +397,21 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
             cancelSuggestion()
             suggestStatus=""
         }
-        for url in files where !inputs.contains(where:{$0.url==url}) {
-            var part=inferredPart(url.lastPathComponent)
-            var reference=false
-            var group:String?=nil
-            if let data=StudioLegacy.references(in:url.deletingLastPathComponent()),let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
-                reference=(json["reference_files"] as? [String] ?? []).contains(url.lastPathComponent)
-                for (index,saved) in (json["scan_groups"] as? [[String:Any]] ?? []).enumerated() where (saved["files"] as? [String] ?? []).contains(url.lastPathComponent) {
-                    if let name=saved["part"] as? String,partChoices.contains(name){part=name}
-                    group="saved-\(index)"     // arrangement of this folder saved before
-                }
-            }
-            inputs.append(MediaItem(url:url,part:part,reference:reference,group:group))
+        let added=files.filter{file in !inputs.contains(where:{$0.url==file})}
+        let folders=Dictionary(grouping:added,by:{$0.deletingLastPathComponent()})
+        var layouts:[URL:SavedScanLayout]=[:]
+        for (folder,urls) in folders {
+            let existing=inputs.filter{$0.url.deletingLastPathComponent()==folder}.map{$0.url.lastPathComponent}
+            layouts[folder]=SavedScanLayout(folder:folder,importing:Set(urls.map(\.lastPathComponent)+existing))
+        }
+        for url in added where !inputs.contains(where:{$0.url==url}) {
+            let part=inferredPart(url.lastPathComponent)
+            let layout=layouts[url.deletingLastPathComponent()]
+            inputs.append(layout?.item(url,inferredPart:part) ?? MediaItem(url:url,part:part))
+        }
+        if mode == .scans && mediaFormat != "cd" {
+            let saved = Set(inputs.compactMap{$0.group}.filter{$0.hasPrefix("saved-")})
+            orderInsertSlots(saved.sorted{$0.localizedStandardCompare($1) == .orderedAscending})
         }
         showResults=false;selectedID=inputs.first?.id;proposals=[];demo=false
         if outputFolder==nil {outputFolder=files[0].deletingLastPathComponent()}
@@ -407,6 +437,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
     func selectList(_ results:Bool) {showResults=results;selectedID=displayItems.first?.id;zoom=1}
     func updateSelectedPart(_ part:String) {
         guard !busy,let item=selectedInput,let i=inputs.firstIndex(where:{$0.id==item.id}) else{return}
+        if inputs[i].part != part {inputs[i].occurrence=nil}
         inputs[i].part=part;proposals=[]
     }
     func updateReference(_ value:Bool) {
@@ -504,10 +535,19 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Jobs/"+UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
-            var req: [String:Any] = ["action":action,"inputs":rows.map{["path":$0.url.path,"part":$0.part,"reference":$0.reference,"partial":$0.partial,"source":$0.source?.path ?? "","group":$0.group ?? ""]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"variant":variant,"useNames":useNames,"useColour":false,"strength":strength,"lightness":colourLightness,"vividness":colourVividness,"scope":colourScope,"format":mediaFormat,"year":releaseYear,"packaging":packaging]
+            let requestRows = rows.map { item -> [String:Any] in
+                var row:[String:Any] = ["path":item.url.path,"part":item.part,"reference":item.reference,"partial":item.partial,"source":item.source?.path ?? "","group":item.group ?? ""]
+                if item.part=="insert" { row["occurrence"]=item.occurrence }
+                return row
+            }
+            var req: [String:Any] = ["action":action,"inputs":requestRows,"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"variant":variant,"useNames":useNames,"useColour":false,"strength":strength,"lightness":colourLightness,"vividness":colourVividness,"scope":colourScope,"format":mediaFormat,"year":releaseYear,"packaging":packaging]
             req["labelExpandMM"] = enlargeLabel ? 1 : 0
             if let folder=outputFolder{req["output"]=folder.path}
-            if let ref=referenceURL{req["reference"]=ref.path}
+            if action=="colour" && reflecting {
+                guard reflectionReady else {errorMessage="Select matching vinyl sides A and B or C and D from the same folder.";return}
+                req["reflectionTreatment"]=reflectionMaterial
+                req["reflectionTargets"]=rows.map{$0.url.path}
+            } else if let ref=referenceURL{req["reference"]=ref.path}
             if action=="namesApply" {req["proposals"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(proposals))}
             for (key,value) in extra {req[key]=value}
             if action == "scan" {
@@ -526,8 +566,10 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
             busy=true;measuredProgress=nil;currentPart=nil;totalParts=nil;progressPhase="Preparing";phaseStartedAt=Date();lastProgressAt=Date();progressUnitsDone=nil;progressUnitsTotal=nil;completedParts=0;progressDetail="";cancelled=false;reportedError=false;receivedComplete=false;activeAction=action;activeLogFolder=cache;startedAt=Date();logText="";warnings=[];errorMessage=nil;stateText=action=="references" ? "Fetching Discogs photos…" : "Preparing…"
             if action=="colour" {activeColourSourcePaths=Set(rows.map{$0.url.path});activeColourOutputPaths=[]}
             else if ["scan","namesApply","manualCrop","cdDust","cdSpot"].contains(action) {outputs=[];showResults=false}
-            let p=Process();let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3");p.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3");p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
-            var env=StudioDiscogsCredential.environment();env["SLEEVE_APP_VERSION"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String;env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["OPENBLAS_NUM_THREADS"]="1";env["OMP_NUM_THREADS"]="2";env["VECLIB_MAXIMUM_THREADS"]="1";if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep";p.environment=env
+            let p=Process()
+            p.arguments=[resources.appendingPathComponent("studio_bridge.py").path,request.path]
+            var env=StudioDiscogsCredential.environment();env["SLEEVE_APP_VERSION"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String;if lightCorrection{env["SLEEVE_LIGHT_COLUMNS"]=resources.appendingPathComponent("Tools/scanner-light-columns.json").path}else{env.removeValue(forKey:"SLEEVE_LIGHT_COLUMNS")};let tpl=nameTemplate.trimmingCharacters(in:.whitespaces);if tpl.isEmpty || tpl==StudioModel.defaultNameTemplate{env.removeValue(forKey:"SLEEVE_NAME_TEMPLATE")}else{env["SLEEVE_NAME_TEMPLATE"]=tpl};env["SLEEVE_CD_STACK_RING"]=removeStackRing ? "remove" : "keep"
+            try SleeveImageRuntime.configure(p, environment:env)
             let token=UUID();currentToken=token
             let lineReader=PipeReader{[weak self] event in
                 DispatchQueue.main.async {guard let self,self.currentToken==token else{return};self.receive(event)}
@@ -544,16 +586,20 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         switch event.event {
         case "audit":
             for var audit in event.audits ?? [] {
+                if audit.centreOpen == false, let index=outputs.firstIndex(where:{$0.url.path==audit.path}), outputs[index].verdict == "GOOD" {
+                    outputs[index].verdict="DOUBT"
+                    outputs[index].why=(outputs[index].why ?? []) + ["No enclosed transparent CD centre detected."]
+                }
                 let item=outputs.first(where:{$0.url.path==audit.path})
                 if let source=item?.previousVersion ?? item?.source,
                    let previous=reviews[source.path],previous.signature==fileFingerprint(source) {
                     audit.colourApplied = audit.colourApplied || (previous.audit?.colourApplied ?? false)
-                    audit.namesApplied = audit.namesApplied || (previous.audit?.namesApplied ?? false)
+                    if activeAction != "scan" {audit.namesApplied = audit.namesApplied || (previous.audit?.namesApplied ?? false)}
                     audit.colourKnown = (audit.colourKnown == true) || (previous.audit?.colourKnown == true)
                 }
                 if var previous=reviews[audit.path],previous.signature==audit.signature,!previous.stale {
                     audit.colourApplied = audit.colourApplied || (previous.audit?.colourApplied ?? false)
-                    audit.namesApplied = audit.namesApplied || (previous.audit?.namesApplied ?? false)
+                    if activeAction != "scan" {audit.namesApplied = audit.namesApplied || (previous.audit?.namesApplied ?? false)}
                     audit.colourKnown = (audit.colourKnown == true) || (previous.audit?.colourKnown == true)
                     previous.audit=audit;reviews[audit.path]=previous
                 } else {reviews[audit.path]=ReviewRecord(signature:audit.signature,audit:audit)}
@@ -607,12 +653,13 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
                     let wasSelected=selectedID==item.id
                     item.id=UUID();item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails;item.upright=file.upright;item.assignmentEvidence=file.assignmentEvidence ?? item.assignmentEvidence
                     if let scans=file.scans {item.scans=scans}
+                    item.occurrence = item.occurrence ?? file.occurrence
                     outputs[i]=item
                     if wasSelected {selectedID=item.id}
                 } else if !outputs.contains(where:{$0.url==url}){
                     let source=file.source.flatMap{$0.isEmpty ? nil : URL(fileURLWithPath:$0)}
                     let part=file.part ?? inferredPart(url.lastPathComponent)
-                    var item=MediaItem(url:url,part:part,source:source,partial:file.partial ?? false)
+                    var item=MediaItem(url:url,part:part,source:source,partial:file.partial ?? false,occurrence:file.occurrence)
                     item.verdict=file.verdict;item.why=file.why;item.choices=file.choices;item.scans=file.scans;item.message=file.message;item.applied=file.applied;item.seamDetails=file.seamDetails;item.upright=file.upright;item.assignmentEvidence=file.assignmentEvidence ?? item.assignmentEvidence
                     item.dustSource=file.dustSource.map{URL(fileURLWithPath:$0)}
                     if activeAction=="colour" {mergeColourOutput(item)} else {outputs.append(item)}

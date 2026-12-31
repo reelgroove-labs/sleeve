@@ -401,7 +401,7 @@ def sticker_ellipse_distance(x, y, ellipse):
     return np.hypot((c * dx + s * dy) / (width / 2), (-s * dx + c * dy) / (height / 2))
 
 
-def refine_sticker_edge(scan, x, y, radius, ppm, *, opening=None):
+def refine_sticker_edge(scan, x, y, radius, ppm, *, opening=None, backing_chroma=None):
     """Measure the real edge at scan resolution and keep the crop inside it."""
     search = max(4, round(1.2 * ppm))
     half = max(2, round(.21 * ppm))
@@ -420,7 +420,14 @@ def refine_sticker_edge(scan, x, y, radius, ppm, *, opening=None):
     lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB).astype(np.float32)
     polar = cv2.remap(lab, xs, ys, cv2.INTER_LINEAR)
     polar = cv2.GaussianBlur(np.concatenate((polar[-6:], polar, polar[:6])), (5, 9), 1, 1.8)[6:-6]
-    strengths = np.linalg.norm(polar[:, 2 * half:] - polar[:, :-2 * half], axis=2)
+    if backing_chroma is None:
+        strengths = np.linalg.norm(polar[:, 2 * half:] - polar[:, :-2 * half], axis=2)
+    else:
+        # A printed highlight can be stronger than the physical edge. Here
+        # the outer samples must actually reach the measured scan backing.
+        distance = np.linalg.norm(polar[:, :, 1:] - backing_chroma, axis=2)
+        inside, outside = distance[:, :-2 * half], distance[:, 2 * half:]
+        strengths = np.where(outside <= 5, inside - outside, 0)
     xs, ys = xs[:, half:-half], ys[:, half:-half]
     rows = np.arange(len(angles))
 

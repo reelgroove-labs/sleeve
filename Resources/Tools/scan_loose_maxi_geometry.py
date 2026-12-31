@@ -835,7 +835,7 @@ def refit_recovered_notch(u, positions, recovered, measured, offsets, valid, sho
     return recovered + blend**2*(3.-2.*blend)*diff
 
 
-def refine_cut_to_paper(aligned, covered, turn, cut, info, pad, ppm, *, protect_print):
+def refine_cut_to_paper(aligned, covered, turn, cut, info, pad, ppm, *, protect_print, max_shift_mm=.67):
     """Use distributed raw evidence to recover clean paper or correct a misplaced line."""
     x, offsets, supported, peak_offsets, sharp = paper_face_offsets(aligned, covered, turn, cut, pad, ppm)
     length = len(cut)-2*pad
@@ -891,7 +891,7 @@ def refine_cut_to_paper(aligned, covered, turn, cut, info, pad, ppm, *, protect_
 
     on_page = corrected[pad:pad+length]
     main_shift = corrected[pad+seen]
-    if np.max(abs(on_page)) > .67*ppm:
+    if np.max(abs(on_page)) > max_shift_mm*ppm:
         return None
     if protect_print:
         if np.max(on_page) > .14*ppm or np.median(main_shift) > (-.04 if turn==2 else -.20)*ppm:

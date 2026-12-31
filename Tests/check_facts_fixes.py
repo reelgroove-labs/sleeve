@@ -70,7 +70,7 @@ assert 900 <= B.part_time_limit([str(root / 'Resources/Samples/Sample_sidea.png'
 assert B.release_format({'format': 'cd', 'packaging': 'slimjewel'}, ['front']) == 'cd-slimjewel'
 assert B.release_format({'format': 'auto', 'packaging': 'auto'}, ['front', 'cd']) == 'cd'
 assert B.release_format({'format': 'vinyl', 'packaging': 'digipak'}, ['front']) == 'vinyl'
-assert B.release_format({'format': 'auto'}, ['sidea']) == ''
+assert B.release_format({'format': 'auto'}, ['sidea']) == 'vinyl'
 run = work / 'run'; run.mkdir(exist_ok=True)
 assert B.run_facts(run) is None
 (run / 'Studio-processing.json').write_text(json.dumps({'action': 'scan', 'route': 'facts', 'format': 'cd-cardsleeve', 'release_dpi': 1200.0}))

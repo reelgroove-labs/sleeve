@@ -14,6 +14,19 @@ assert FR.discogs_orientation(img, 'https://www.discogs.com/release/1') is None,
 SD.matches = lambda small, photos, with_coverage=False: [(150, 0, np.float32([[0, -.5, 300], [.5, 0, 0]]), 0.6)]
 assert FR.discogs_orientation(img, 'https://www.discogs.com/release/1') == (90, 150)
 
+# Independent matches straddling 180 degrees agree. Every strong rival
+# matters, even when the first two photos point in the same direction.
+def photo(n, points, angle, coverage=.6):
+    a=np.deg2rad(angle)
+    return points,n,np.array([[np.cos(a),-np.sin(a),0],[np.sin(a),np.cos(a),0]]),coverage
+agree=[photo(0,100,179),photo(1,98,-179)]
+assert SD.matched_orientation(agree)==(180,100)
+assert SD.matched_orientation(agree+[photo(2,93,0)]) is None
+assert SD.matched_orientation(agree+[photo(2,93,0,.03)])==(180,100)
+hint=[photo(0,33,90)]
+assert SD.matched_orientation(hint,True) is None
+assert SD.matched_orientation(hint,True,allow_cd_hint=True)==(90,33)
+
 # 2. small light text on dark paper, turned a quarter, on a sheet of 3600 px
 sheet = np.full((3600, 3600, 3), 45, np.uint8)
 lines = ['Well have you ever met a girl like me before', 'So when I woke up there were three of us this morning',

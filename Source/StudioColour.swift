@@ -50,11 +50,22 @@ extension StudioModel {
     }}
     var mergedColourInputs:[MediaItem] {
         inputs.map{input in
-            if let updated=outputs.last(where:{!$0.partial && ($0.colourSource ?? $0.source).map{colourKey($0)}==colourKey(input.url)}) {return MediaItem(url:updated.url,part:updated.part)}
+            if let updated=outputs.last(where:{!$0.partial && ($0.colourSource ?? $0.source).map{colourKey($0)}==colourKey(input.url)}) {return MediaItem(url:updated.url,part:updated.part,occurrence:input.occurrence)}
             return input
         }
     }
+    var reflecting:Bool {mode == .colour && colourScope=="vinyl" && reduceReflections}
+    var reflectionReady:Bool {
+        let targets=colourTargets
+        guard !targets.isEmpty,targets.allSatisfy({!$0.partial && $0.url.pathExtension.lowercased()=="png"}) else{return false}
+        let groups=Dictionary(grouping:targets){$0.url.deletingLastPathComponent()}
+        return groups.values.allSatisfy { items in
+            let parts=Set(items.map(\.part))
+            return parts.count==items.count && (parts==["sidea","sideb"] || parts==["sidec","sided"] || parts==["sidea","sideb","sidec","sided"])
+        }
+    }
     var colourActionTitle:String {
+        if reflecting {return reflectionReady ? "Reduce Reflections" : "Select matching vinyl sides"}
         let count=colourTargets.count
         if count==0{return colourScope=="vinyl" ? "Check vinyl sides first" : "Choose a cover first"}
         if referenceURL==nil{return "Choose a reference photo first"}
@@ -62,7 +73,7 @@ extension StudioModel {
     }
     func chooseColourKind(_ kind:String) {
         guard !busy,["vinyl","photo"].contains(kind) else{return}
-        if kind != colourScope {referenceURL=nil}
+        if kind != colourScope {referenceURL=nil;reduceReflections=false}
         colourScope=kind;resetColourSelection()
     }
     func resetColourSelection() {

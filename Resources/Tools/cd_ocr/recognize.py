@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 import cv2 as cv
 
@@ -14,16 +15,18 @@ ROTATIONS = {
     180: cv.ROTATE_180,
     270: cv.ROTATE_90_COUNTERCLOCKWISE,
 }
-RUNTIME = Path(os.environ.get('SLEEVE_CD_OCR_DIR') or
-               Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/OCR-CD')
+if __package__:
+    from .location import RUNTIME
+else:
+    from location import RUNTIME
 
 
-def main():
-    source = sys.argv[1]
-    boxes = len(sys.argv) > 2
+def recognize(source, boxes, *, deadline=None):
+    """Run Node directly so a timed out reader cannot leave a worker behind."""
+    rows = []
     view = cv.imread(source, cv.IMREAD_COLOR)
     if view is None:
-        return 1
+        return None
     scale = min(1., 1800 / max(view.shape[:2]))
     if scale < 1:
         view = cv.resize(view, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
@@ -34,15 +37,18 @@ def main():
             rotated = cv.rotate(view, ROTATIONS[angle]) if angle else view
             path = str(Path(temp) / f'{angle}.png')
             if not cv.imwrite(path, rotated):
-                return 1
+                return None
             files.append(path)
         command = [str(RUNTIME / 'node'), str(RUNTIME / 'vision-compatible.cjs'), *files]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=12, check=True)
+            wait = 12 if deadline is None else min(12, deadline - time.monotonic())
+            if wait <= 0:
+                return None
+            result = subprocess.run(command, capture_output=True, text=True, timeout=wait, check=True)
             pages = [json.loads(line) for line in result.stdout.splitlines()]
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'Tesseract could not read this image: {error}', file=sys.stderr)
-            return 1
+            return None
     for angle, page in zip(angles, pages):
         for line in page['lines']:
             label = ' '.join(line['text'].split())
@@ -50,7 +56,7 @@ def main():
                 continue
             confidence = max(0., line['confidence'] / 100)
             if not boxes:
-                print(f'{angle}\t{confidence:.3f}\t{label}')
+                rows.append(f'{angle}\t{confidence:.3f}\t{label}')
                 continue
             box = line['bbox']
             baseline = line['baseline']
@@ -60,7 +66,15 @@ def main():
             height = y1 - y0
             corners = [(x0, left - height), (x1, right - height), (x1, right), (x0, left)]
             quad = ';'.join(f"{x / page['width']:.6f},{1 - y / page['height']:.6f}" for x, y in corners)
-            print(f'{confidence:.3f}\t{label}\t{quad}')
+            rows.append(f'{confidence:.3f}\t{label}\t{quad}')
+    return ''.join(row+'\n' for row in rows)
+
+
+def main():
+    out = recognize(sys.argv[1], len(sys.argv)>2)
+    if out is None:
+        return 1
+    sys.stdout.write(out)
     return 0
 
 

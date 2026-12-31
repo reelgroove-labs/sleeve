@@ -2,13 +2,21 @@
 """Local job adapter for Sleeve. JSON lines on stdout; no AI calls."""
 import atexit,contextlib,ctypes,threading,datetime,functools,io,json,os,re,shutil,signal,subprocess,sys,traceback,urllib.parse,uuid
 from pathlib import Path
+from copy import deepcopy
 TOOLS=Path(__file__).parent/'Tools'
 try:
  import numpy,cv2,PIL
 except ImportError:
- print(json.dumps({'event':'error','message':'The image components are missing. Quit Sleeve and first run Install image components.command from the download package.'}),flush=True)
+ print(json.dumps({'event':'error','message':'The image components are missing. Reinstall Sleeve from the complete download.'}),flush=True)
  raise SystemExit(1)
+os.environ['SLEEVE_IMAGE_PYTHON']=sys.executable
 sys.path.insert(0,str(TOOLS))
+from cd_ocr import location as text_runtime
+try:
+ text_runtime.initialize()
+except RuntimeError as error:
+ print(json.dumps({'event':'error','message':str(error)}),flush=True)
+ raise SystemExit(1)
 import scan_legacy
 PARTS={'front','back','inside','insert','insert_left','insert_right','inlay','sidea','sideb','sidec','sided','cd','cd1','cd2','sticker','labela','labelb','labelc','labeld'}
 EXTS={'.png','.jpg','.jpeg','.tif','.tiff','.bmp','.webp'}
@@ -42,7 +50,9 @@ def emit(event,**kwargs):
    try:
     if TAG_SRGB:import scan_icc;scan_icc.tag_srgb(file['path'])   # sRGB profile in every newly made PNG (archive)
    except Exception as error:JOB_WARNINGS.append(f"no color profile added to {os.path.basename(file.get('path',''))}: {error}")
-   JOB_OUTPUTS[file['path']]=file
+   # A final check may amend a list of reasons in place. Keep an actual
+   # snapshot of the file information that the app has received.
+   JOB_OUTPUTS[file['path']]=deepcopy(file)
  if event=='warning':JOB_WARNINGS.append(kwargs.get('message',''))
  if event=='complete' and CHECKING_AFTER_PROCESS:
   PENDING_COMPLETION=kwargs;return
@@ -187,27 +197,67 @@ def layout_from_groups(rows):
   if key and not row.get('reference'):groups.setdefault(key,[]).append(row)
  layout=[]
  for members in groups.values():
-  parts={m.get('part') for m in members if m.get('part') in PARTS}
-  layout.append({'part':parts.pop() if len(parts)==1 else '','files':[m['path'] for m in members]})
+  parts={m.get('part') for m in members}
+  layout.append({'part':parts.pop() if len(parts)==1 and parts<=PARTS else '','files':[m['path'] for m in members]})
  return layout
+
+def reference_stamp(path, saved_ns=None):
+ # Match the file identity checked by SavedScanLayout without reading a large TIFF again.
+ try:info=path.stat()
+ except OSError:return ''
+ if saved_ns is not None and max(info.st_mtime_ns,info.st_ctime_ns)>saved_ns:return ''
+ return f'{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}'
 
 def remember_layout(rows,layout):
  """Remember the arrangement per source folder (.sleeve-references.json), so the slots are filled right away next
  time. If writing fails (read-only), skip it."""
+ if any(group.get('part') not in PARTS for group in layout):return
  parent=Path(rows[0]['path']).parent
  if any(Path(row['path']).parent!=parent for row in rows):
   emit('log',message='Layout spans multiple source folders. Use a project to keep this arrangement.')
   return
  p=parent/'.sleeve-references.json'
  try:
-  data=scan_legacy.load(p) if os.path.exists(scan_legacy.find(p)) else {}
-  data['scan_groups']=[dict(group,files=[Path(path).name for path in group['files']]) for group in layout]
-  data['reference_files']=[Path(r['path']).name for r in rows if r.get('reference')]
-  p.write_text(json.dumps(data,ensure_ascii=False,indent=1))
+  source=Path(scan_legacy.find(p))
+  data=scan_legacy.load(p) if source.exists() else {}
+  selected={Path(row['path']).name for row in rows}
+  groups=[dict(group,files=[Path(path).name for path in group['files']]) for group in layout]
+  # A partial import must not split a saved multi-scan cover into two fronts.
+  # Keep the complete layout on disk; the current run still uses the selection.
+  previous=[g for g in data.get('scan_groups') or [] if g.get('part') in PARTS and g.get('files')]
+  if any(selected.intersection(g['files']) and not selected.issuperset(g['files']) for g in previous):
+   emit('log',message='Only part of a saved slot was selected. The full folder arrangement was kept.')
+   return
+  positions={name:i for i,g in enumerate(previous) for name in g['files']}
+  untouched=[g for g in previous if selected.isdisjoint(g['files'])]
+  if untouched:
+   groups.extend(untouched)
+   groups.sort(key=lambda g:min((positions.get(name,len(previous)) for name in g['files']),default=len(previous)))
+  data['scan_groups']=groups
+  data['reference_files']=[name for name in data.get('reference_files') or [] if name not in selected]
+  data['reference_files']+=[Path(r['path']).name for r in rows if r.get('reference')]
+  stamps=data.get('reference_stamps') or {}
+  keep={}
+  for name in data['reference_files']:
+   if name in selected:keep[name]=reference_stamp(parent/name)
+   elif name in stamps:keep[name]=stamps[name]
+   else:keep[name]=reference_stamp(parent/name,source.stat().st_mtime_ns)
+  data['reference_stamps']=keep
+  temporary=p.with_name(p.name+'.'+uuid.uuid4().hex)
+  try:
+   temporary.write_text(json.dumps(data,ensure_ascii=False,indent=1))
+   temporary.replace(p)
+  finally:temporary.unlink(missing_ok=True)
  except (OSError,ValueError):
   emit('log',message='Layout not remembered (folder not writable).')
 
-def report_outputs(folder,mapping=None,partial=False,part=None,parts=None):
+def order_booklet_pages(rows):
+ """Keep other components in place while restoring numbered pages to slot order."""
+ positions=[i for i,row in enumerate(rows) if row.get('part')=='insert' and row.get('occurrence')]
+ ordered=sorted((rows[i] for i in positions),key=lambda page:page['occurrence'])
+ for index,page in zip(positions,ordered):rows[index]=page
+
+def report_outputs(folder,mapping=None,partial=False,part=None,parts=None,occurrences=None):
  files=[];components={}
  try:components={r['name']:r for r in json.loads((folder/scan_legacy.PARTS_FILE).read_text()).get('files',[]) if isinstance(r,dict) and 'name' in r}
  except (OSError,ValueError,TypeError):pass
@@ -215,6 +265,9 @@ def report_outputs(folder,mapping=None,partial=False,part=None,parts=None):
   if p.is_file() and not p.name.startswith('.') and p.suffix.lower() in EXTS:
    match=re.search(r'_(side[abcd]|cd\d*|front|back|inside|insert|inlay|sticker)(?:'+scan_legacy.COLOUR_COPY+r')?(?:_\d+)?$',p.stem)
    files.append({'path':str(p),'source':(mapping or {}).get(str(p),components.get(p.name,{}).get('source','')),'partial':partial,'part':part or (parts or {}).get(p.name) or (match[1] if match else components.get(p.name,{}).get('part','unknown'))})
+   if files[-1]['part']=='insert' and (occurrences or {}).get(files[-1]['source']):
+    files[-1]['occurrence']=occurrences[files[-1]['source']]
+ if occurrences:order_booklet_pages(files)
  emit('outputs',files=files)
  return files
 
@@ -254,18 +307,29 @@ def release_packaging(req):
  return pk
 
 def release_format(req,parts):
- """Determine the format and the size family for CD parts."""
+ """Resolve unambiguous slots once for the crop route and the final checks."""
  fmt=req.get('format') if req.get('format') in ('cd','vinyl') else ('cd' if any(part.startswith('cd') for part in parts) else '')
  pk=release_packaging(req)
  if pk=='maxi' and fmt!='vinyl':fmt='cd-maxi'
  elif pk in ('slimjewel','superjewel','digipak','digisleeve','cardsleeve') and (fmt=='cd' or req.get('format')=='cd' or (not fmt and req.get('mediaKind')=='cd')):fmt='cd-'+pk
+ elif (not fmt and req.get('mediaKind')!='cd'
+       and (any(part.startswith(('side','label')) for part in parts)
+            or (parts and all(part=='insert' for part in parts) and pk in ('','auto','sleeve','gatefold')))
+       and not is_cd(req)):fmt='vinyl'
  return fmt
 
 def run_facts(output):
  """Format and resolution this folder was made with (for a later decision: same facts)."""
  try:
   data=scan_legacy.load(Path(output)/'Studio-processing.json')
-  if data.get('route')=='facts' and 'format' in data:return data['format'],float(data.get('release_dpi') or 0.0)
+  if data.get('route')=='facts' and 'format' in data:
+   fmt=data['format']
+   # Older Automatic runs saved a blank format even for a record and its label.
+   if not fmt:
+    parts=[row.get('part') or '' for row in data.get('results') or []]
+    if any(part.startswith(('side','label')) for part in parts) and not any(part in CD_DISC_PARTS for part in parts):
+     fmt='vinyl'
+   return fmt,float(data.get('release_dpi') or 0.0)
  except (OSError,ValueError,TypeError):pass
  return None
 
@@ -273,7 +337,13 @@ def earlier_facts(req):
  """One part again: what the run of the earlier version knew. The part on its own does not show that the release is a
  CD, and not which resolution the other scans have."""
  known=next((k for k in (run_facts(Path(p).parent) for p in req.get('earlier') or []) if k),None)
- if known and known[0].startswith('cd') and str(req.get('format') or 'auto')=='auto':req=dict(req,format='cd')
+ if known and known[0]=='vinyl' and (req.get('format') or 'auto')=='auto':
+  req=dict(req,format='vinyl')
+ if known and known[0].startswith('cd') and (req.get('format') or 'auto') in ('auto','cd'):
+  req=dict(req,format='cd')
+  family=known[0].removeprefix('cd-')
+  if family in ('maxi','cardsleeve') and (req.get('packaging') or 'auto')=='auto':
+   req['packaging']=family
  return req,(known[1] if known else 0.0)
 
 def previous_digipak_front(folders):
@@ -290,7 +360,12 @@ def previous_digipak_front(folders):
 def label_grown(side_result):
  """How many mm the label on this side was enlarged all around (retouch of the side), 0 if not. A separate label from
  that side gets its own size back (scan_facts_route --label-enlarged-mm)."""
- return 1.0 if 'paper label and printing enlarged 1 mm' in ((side_result or {}).get('applied') or '') else 0.0
+ applied=(side_result or {}).get('applied') or ''
+ return 1.0 if 'paper label and printing enlarged 1 mm' in applied or rim_only(side_result) else 0.0
+
+
+def rim_only(side_result):
+ return 'paper label rim enlarged 1 mm' in ((side_result or {}).get('applied') or '')
 
 def side_result_for(output,path):
  """The result of the part that made this file (Studio-processing.json in that folder), or None."""
@@ -298,6 +373,28 @@ def side_result_for(output,path):
   data=scan_legacy.load(Path(output)/'Studio-processing.json')
   return next((r for r in data.get('results',[]) if r.get('path') and Path(r['path'])==Path(path)),None)
  except (OSError,ValueError,TypeError):return None
+
+def label_parent(part,files):
+ """A retry can write to a different folder from the original merged side."""
+ if part not in ('labela','labelb','labelc','labeld') or len(files)!=1:return None
+ source=Path(files[0])
+ if source.suffix.lower()!='.png':return None
+ parent=side_result_for(source.parent,source)
+ if parent and parent.get('part')=='side'+part[-1]:return parent
+
+
+def label_options(parent):
+ """Use the same physical measurements on export, retry and rotation."""
+ if not parent:return {}
+ return dict(label_enlarged_mm=label_grown(parent),rim_enlarged=rim_only(parent),
+             parent_spindle=parent.get('vinyl_label_spindle'))
+
+
+def size_warning(item, first, second):
+ message=f'Record diameters differ ({first:g} and {second:g} mm). Automatic matching was not possible. Check both outer edges.'
+ incomplete_check(item,message)
+ emit('warning',message=message)
+
 
 def same_record_size(by_part):
  """Sleeve 0.5.58, fact: side A and B of one record are the same size. The outer edge of transparent vinyl is not seen
@@ -309,25 +406,33 @@ def same_record_size(by_part):
  out=[]
  for pa,pb in (('sidea','sideb'),('sidec','sided')):
   ra,rb=(by_part.get(pa) or [None])[0],(by_part.get(pb) or [None])[0]
-  if not(ra and rb and ra.get('size_mm') and rb.get('size_mm') and ra.get('dpi')):continue
+  if not(ra and rb and ra.get('size_mm') and rb.get('size_mm')):continue
   da,db=ra['size_mm'][0],rb['size_mm'][0]
-  if abs(da-db)<=0.3:continue
+  if abs(da-db)<=0.3+1e-8:continue
   big,small=(ra,rb) if da>db else (rb,ra)
   try:
    new_mm=FR_.trim_disc(big['path'],small['size_mm'][0],float(big['dpi']))
   except Exception as e:
-   emit('log',message=f'{big.get("part")}: could not be trimmed to the size of {small.get("part")}: {e}');continue
+   size_warning(big,da,db)
+   out.append(big)
+   emit('log',message=f'{big.get("part")}: could not be trimmed to the size of {small.get("part")}: {e}')
+   continue
   big['applied']=((big.get('applied') or '')+f' cut to the size of side {small.get("part")[4:].upper()} (same record: {max(da,db)} -> {new_mm} mm)').strip()
   big['size_mm']=[new_mm,new_mm];out.append(big)
  return out
 
-def orient_record_from_label(record, label):
- """Use a separately confirmed, upright label to orient the same record."""
+def orient_record_from_label(record, label, *, reverse=False):
+ """Transfer confirmed orientation between a record and its matching label."""
  import math
  from PIL import Image
  import scan_discogs as SD
- reasons=record.get('why') or []
- if (not record.get('path') or not label.get('path') or label.get('verdict')!='GOOD'
+ target,source=(label,record) if reverse else (record,label)
+ reasons=target.get('why') or []
+ if reverse:
+  evidence=record.get('upright') or {}
+  if evidence.get('verdict')!='GOOD' or not evidence.get('read_upright'):return False
+  if record.get('part','')[-1:]!=label.get('part','')[-1:]:return False
+ if (not record.get('path') or not label.get('path') or source.get('verdict')!='GOOD'
      or not any(reason.startswith('which way is up:') for reason in reasons)):
   return False
  path=Path(record['path'])
@@ -349,12 +454,25 @@ def orient_record_from_label(record, label):
   if not found:return False
   points,_,matrix,coverage=found[0]
   scale=math.hypot(*matrix[:,0])
-  if points<100 or coverage<.25 or not .72<scale<1.38:return False
+  spindle=record.get('vinyl_label_spindle') or {}
+  label_sources={Path(scan).name for scan in label.get('scans') or []}
+  # The plate preview includes a belt of vinyl, which counts against
+  # coverage even when the matched paper is the very same source label.
+  same_measured_label=(spindle.get('source') in label_sources
+                       and spindle.get('coverage',0.)>=.72
+                       and points>=500 and coverage>=.22)
+  if points<100 or (coverage<.25 and not same_measured_label) or not .72<scale<1.38:return False
   angle=math.degrees(math.atan2(matrix[1,0],matrix[0,0]))%360
+  if reverse:
+   angle=(-angle)%360
+   path=Path(label['path'])
+   dpi=ref_dpi
   exact=round(angle/90)*90%360
   if abs((angle-exact+180)%360-180)<.15:angle=exact
   if angle:
    center=None
+   if reverse:
+    with Image.open(path) as original:image=original.copy()
    output=path.with_name(f'.upright-{uuid.uuid4().hex}.png')
    try:
     if angle in (90,180,270):
@@ -365,13 +483,124 @@ def orient_record_from_label(record, label):
     output.replace(path)
    finally:
     output.unlink(missing_ok=True)
+ description='verified record centre' if reverse else 'separately verified label'
+ record=target
  record['why']=[reason for reason in reasons if not reason.startswith('which way is up:')]
  record['verdict']='DOUBT' if record['why'] else 'GOOD'
  record['choices']=[choice for choice in record.get('choices',[]) if not choice.startswith('rotate')] if record['why'] else []
  record['upright']={'verdict':'GOOD','rotate_clockwise':round(((record.get('upright') or {}).get('rotate_clockwise') or 0)+angle,2)%360,
-                    'read_upright':[f'separate upright label ({points} matching points)']}
- record['applied']=(record.get('applied','')+' upright from the separately verified label').strip()
+                    'read_upright':[f'{description} ({points} matching points)']}
+ record['applied']=(record.get('applied','')+' upright from the '+description).strip()
  return True
+
+
+def review_saved_vinyl(result):
+ """Also run on resumed files, after the last operation that can change pixels."""
+ from scan_vinyl_final import audit_export
+ try:
+  warning=audit_export(result)
+ except (OSError,ValueError,MemoryError,cv2.error,numpy.linalg.LinAlgError,KeyError,IndexError) as error:
+  result['vinyl_export_check']={'status':'unmeasured'}
+  warning=f'The final vinyl file could not be checked: {error}'
+ if warning:
+  incomplete_check(result,warning)
+  emit('warning',message=f'{result["part"]}: {warning}')
+  return
+ audit=result.get('vinyl_export_check') or {}
+ if audit.get('status')!='checked':return
+ notes=[audit.get('repair')]
+ cast=audit.get('corner_cast')
+ if cast:
+  notes.append(f"Faint backing colour at the {cast['corner']} corner ({cast['depth_px']} px). Paper preserved.")
+ for note in notes:
+  if note and note not in (result.get('applied') or ''):
+   result['applied']='; '.join(filter(None,[result.get('applied'),note]))
+   emit('log',message=f'{result["part"]}: {note}')
+
+
+def saved_opening(result, measurements=None):
+ """Reuse only unrounded measurements from this pass over the final files."""
+ from scan_label import exported_spindle_diameter
+ key=(result['path'],result['dpi'])
+ if measurements is not None and key in measurements:return measurements[key]
+ try:diameter=exported_spindle_diameter(*key)
+ except (OSError,ValueError,cv2.error):diameter=None
+ if measurements is not None:measurements[key]=diameter
+ return diameter
+
+
+def source_opening(result):
+ source=result.get('vinyl_label_spindle') or {}
+ native=result.get('source_spindle')
+ diameter=source.get('diameter_mm')
+ if not diameter and native:diameter=2*native[2]*25.4/result['dpi']
+ return diameter
+
+
+def verify_vinyl_spindle(result, *, measurements=None):
+ """Check the saved opening after levelling, size and colour adjustments."""
+ if (not result.get('path') or not result.get('dpi')
+     or (result.get('decision') or {}).get('crop') in ('keep','square')):return None
+ source=result.get('vinyl_label_spindle') or {}
+ expected=source_opening(result)
+ if not expected:return None
+ source_name=source.get('source') or result.get('spindle_source') or Path((result.get('scans') or [''])[0]).name
+ diameter=saved_opening(result,measurements)
+ result['vinyl_spindle_audit']={'source':source_name,'source_mm':round(expected,2),
+                               'png_mm':round(diameter,2) if diameter is not None else None}
+ if diameter is None:return 'Centre hole: the saved PNG has no measurable enclosed opening.'
+ if abs(diameter-expected) > max(.10, 2*25.4/result['dpi']):
+  return f'Centre hole: {diameter:.2f} mm in the saved PNG, {expected:.2f} mm in the raw scan.'
+ return None
+
+
+def check_record_and_label_openings(results, *, measurements=None):
+ """Keep a conflicting unverified opening visible in Final Check."""
+
+ parts={r['part']:r for r in results if r.get('path') and r.get('dpi')
+        and r.get('verdict') in ('GOOD','DOUBT') and not r.get('partial')
+        and (r.get('decision') or {}).get('crop') not in ('keep','square')}
+ for side in 'abcd':
+  record,label=parts.get('side'+side),parts.get('label'+side)
+  if not record or not label:continue
+  pair=(record,label)
+  measured=[]
+  confirmed=[]
+  for item in pair:
+   diameter=saved_opening(item,measurements)
+   expected=source_opening(item)
+   measured.append(diameter)
+   confirmed.append(bool(expected and diameter and
+                          abs(diameter-expected)<=max(.10,2*25.4/item['dpi'])+1e-8))
+   if diameter is None:
+    warning='Centre hole: the saved PNG has no measurable enclosed opening.'
+    if warning not in (item.get('why') or []):
+     incomplete_check(item,warning)
+     yield item,warning
+  if None in measured or abs(measured[0]-measured[1]) <= max(.25, 4*25.4/min(record['dpi'],label['dpi'])):
+   continue
+  # The independently supported member of the pair need not be rechecked.
+  suspect=label if confirmed[0] and not confirmed[1] else record
+  suspect['unconfirmed_spindle_difference']={'record_mm':round(measured[0],2),'label_mm':round(measured[1],2)}
+  warning=(f'Centre hole: {measured[0]:.2f} mm on the record and {measured[1]:.2f} mm on its loose label. '
+           'Check the difference against the original scans.')
+  incomplete_check(suspect,warning)
+  yield suspect,warning
+
+
+def verify_reprocessed_opening(result,parent):
+ """Only this new result is being returned. Do not edit the earlier record."""
+ measurements={}
+ warning=verify_vinyl_spindle(result,measurements=measurements)
+ if warning:incomplete_check(result,warning)
+ if parent:
+  for suspect,warning in check_record_and_label_openings([deepcopy(parent),result],measurements=measurements):
+   if suspect is not result:
+    if suspect.get('unconfirmed_spindle_difference'):
+     result['unconfirmed_spindle_difference']=suspect['unconfirmed_spindle_difference']
+    else:
+     warning='Centre hole: the saved record opening could not be measured for comparison.'
+    incomplete_check(result,warning)
 
 
 CD_DISC_PARTS={'cd','cd1','cd2'}
@@ -395,6 +624,13 @@ def waits_for_source_check(result):
  return waits_for_paper_check(result) or waits_for_disc_check(result)
 
 
+def incomplete_check(result, message):
+ if result.get('verdict')=='GOOD':result['verdict']='DOUBT'
+ reasons=result.setdefault('why',[])
+ if message not in reasons:reasons.append(message)
+ if 'keep' not in (result.get('choices') or []):result['choices']=['keep']+list(result.get('choices') or [])
+
+
 def verify_disc_file(result):
  from scan_disc_chroma_boundary import repair_printed_disc
  part=result['part']
@@ -404,8 +640,11 @@ def verify_disc_file(result):
  threads=cv2.getNumThreads()
  try:
   cv2.setNumThreads(2)
-  review=repair_printed_disc(result['path'],result['scans'][0],result['dpi'])
+  review=repair_printed_disc(result['path'],result['scans'][0],result['dpi'],
+                             rim_trim_px=result.get('light_outer_rim_trimmed_px',0))
  except (OSError,ValueError,MemoryError,cv2.error) as error:
+  result['printed_rim_audit']=dict(status='unmeasured',reason=str(error))
+  incomplete_check(result,'The printed CD rim could not be checked against the scan. Retry the check.')
   emit('log',message=f'{part}: printed circle check unavailable: {error}')
   return
  finally:
@@ -413,15 +652,53 @@ def verify_disc_file(result):
   emit('partFinished',partID=part_id)
  if review:
   result['printed_rim_audit']=review
+  if review['status']!='verified':
+   incomplete_check(result,review['reason'])
+   return
   result['size_mm']=review['size_mm']
   note='centred the crop on the measured printed circle'
   result['applied']='; '.join(filter(None,(result.get('applied'),note)))
   emit('log',message=f'{part}: {note}')
 
 
-def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True, straight_card=False):
+def paper_revision(path):
+ try:
+  info=Path(path).stat()
+  return info.st_ino,info.st_size,info.st_mtime_ns
+ except OSError:
+  return None
+
+
+def remeasure_cd_paper(path,scans,dpi,previous,*,card,part,printed_face,folded,excluded,check_text):
+ """Read the last saved export. No method in this pass may change its pixels."""
  from scan_paper_border_review import verify_and_repair
+ from scan_paper_face_confirmation import confirm_reported_paper_edges
  from scan_paper_text import verify_text_margin
+ back=card and part=='back'
+ options=dict(excluded=excluded,allow_repair=False)
+ review=verify_and_repair(path,scans,dpi,printed_face=printed_face,**options)
+ if printed_face:
+  review=confirm_reported_paper_edges(path,scans,dpi,review,card=card,folded_edge=folded,
+                                     maxi=printed_face=='cd-maxi' and part in ('front','insert'),card_back=back)
+ if card and part in ('front','back'):
+  from scan_card_print_band import check_remaining
+  from scan_card_transition import confirm_transition
+  review=check_remaining(path,scans,dpi,review,(*excluded,folded),can_extend=False)
+  for repair in previous.get('repaired',()):
+   if (repair.get('kind') in ('mixed print and shadow transition','opposite print transitions at a fold')
+       and repair['side'] not in (*excluded,folded)):
+    review=confirm_transition(path,scans,dpi,review,repair,back)
+ margin={}
+ if check_text:
+  margin=verify_text_margin(path,scans,dpi,**options,maxi=printed_face=='cd-maxi',
+                            card_back=back and folded!='bottom')
+ return review,margin
+
+
+def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True, straight_card=False, flat_cd=False,
+                      paper_format=''):
+ from scan_paper_border_review import repair_confirmed_card_step, recover_reported_print, verify_and_repair
+ from scan_paper_text import verified_tight_margin, verify_text_margin
  part=result['part']
  part_id=f'paper-check-{uuid.uuid4().hex[:8]}'
  emit('partStarted',part=part,partID=part_id)
@@ -430,21 +707,149 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
  try:
   cv2.setNumThreads(2)
   options=dict(excluded=excluded,allow_repair=allow_repair)
+  cd_paper=paper_format.startswith('cd')
+  before=paper_revision(result['path']) if cd_paper else None
+  printed_face=paper_format if paper_format in ('cd-maxi','cd-cardsleeve') else ''
   scans=result.get('scans') or []
   dpi=result.get('dpi')
   try:
-   review=verify_and_repair(result['path'],scans,dpi,straight_card=straight_card,**options)
+   trimmed_edge=result.get('paper_source_card_edge') if straight_card else None
+   if paper_format=='vinyl' and part=='insert' and len(scans)>1:
+    cv2.setRNGSeed(1)
+   review=verify_and_repair(result['path'],scans,dpi,straight_card=straight_card,flat_cd=flat_cd,
+                            trimmed_edge=trimmed_edge,printed_face=printed_face,front=part=='front',
+                            card_back=straight_card and part=='back',
+                            loose_sheet=bool(printed_face and part.startswith('booklet_')),**options)
   except (OSError,ValueError,MemoryError,cv2.error) as error:
    review=dict(status='unmeasured',reason='the raw-scan comparison could not be completed')
    emit('log',message=f'{part}: source border check failed: {error}')
+  booklet_stitch=result.pop('booklet_stitch_check',None)
+  if paper_format=='vinyl' and part=='insert' and not excluded and allow_repair and review['status']!='verified':
+   from scan_vinyl_booklet import verify_booklet_gaps
+   try:
+    review=verify_booklet_gaps(result['path'],scans,dpi,review,
+                              source_frames=result.get('booklet_source_frames'),stitch=booklet_stitch)
+   except (OSError,ValueError,MemoryError,numpy.linalg.LinAlgError,cv2.error) as error:
+    emit('log',message=f'{part}: additional booklet edge check unavailable: {error}')
+   source_frames=review.pop('booklet_source_frames',None)
+   if source_frames:
+    result['booklet_source_frames']=source_frames
+  if printed_face and allow_repair and review['status']!='verified':
+   try:
+    review=recover_reported_print(result['path'],scans,dpi,review,excluded=excluded,printed_face=printed_face,
+                                  card_back=straight_card and part=='back',trimmed_edge=trimmed_edge)
+   except (OSError,ValueError,MemoryError,cv2.error) as error:
+    emit('log',message=f'{part}: measured print recovery unavailable: {error}')
+  if straight_card and allow_repair:
+   try:
+    review=repair_confirmed_card_step(result['path'],scans,dpi,review,excluded=excluded,card_back=part=='back')
+   except (OSError,ValueError,MemoryError,cv2.error) as error:
+    emit('log',message=f'{part}: straight paper edge check unavailable: {error}')
   margin={}
   if check_text:
    emit('status',message=f'{part}: measuring printed text beside the cut…')
    try:
-    margin=verify_text_margin(result['path'],scans,dpi,**options)
+    margin=verify_text_margin(result['path'],scans,dpi,**options,maxi=printed_face=='cd-maxi',card_back=(
+        straight_card and part=='back' and (trimmed_edge or {}).get('side')!='bottom'))
    except (OSError,ValueError,MemoryError,cv2.error) as error:
-    margin=dict(status='unmeasured',findings=[])
+    margin=dict(status='unmeasured',findings=[],reason=str(error))
     emit('log',message=f'{part}: printed margin check failed: {error}')
+  if straight_card and part=='back' and allow_repair:
+   from scan_card_print_recovery import repair_verified_back_margin, trim_layered_card_lip
+   from scan_card_shadow_edge import trim_card_shadow
+   try:
+    audited=margin.get('border_after',review)
+    protected=tuple({item['side'] for item in margin.get('findings',())})
+    audited=repair_verified_back_margin(Path(result['path']),scans,dpi,audited,
+                                        excluded=(*excluded,*protected,(trimmed_edge or {}).get('side')))
+    audited=trim_layered_card_lip(Path(result['path']),scans,dpi,audited,
+                                 excluded=(*excluded,*protected,(trimmed_edge or {}).get('side')))
+    audited=trim_card_shadow(Path(result['path']),scans,dpi,audited,
+                             excluded=(*excluded,(trimmed_edge or {}).get('side')))
+    if 'border_after' in margin:margin['border_after']=audited
+    else:review=audited
+   except (OSError,ValueError,MemoryError,cv2.error) as error:
+    emit('log',message=f'{part}: source shadow check unavailable: {error}')
+  if printed_face:
+   from scan_paper_face_confirmation import confirm_reported_paper_edges
+   try:
+    confirmation=dict(card=straight_card,folded_edge=(trimmed_edge or {}).get('side'),
+                      maxi=printed_face=='cd-maxi' and part in ('front','insert'),
+                      card_back=straight_card and part=='back')
+    if margin.get('repaired'):
+     margin['border_after']=confirm_reported_paper_edges(result['path'],scans,dpi,margin['border_after'],
+                                                        **confirmation)
+    else:
+     review=confirm_reported_paper_edges(result['path'],scans,dpi,review,**confirmation)
+    if straight_card and allow_repair and part in ('front','back'):
+     from scan_card_print_band import check_remaining
+     current=margin.get('border_after',review)
+     checked=check_remaining(result['path'],scans,dpi,current,(*excluded,confirmation['folded_edge']),
+                             can_extend=not margin.get('repaired') and margin.get('status')=='checked'
+                                        and not margin.get('unread_rotations'))
+     if (checked.get('status')!='verified' and margin.get('status')=='checked'
+         and not margin.get('unread_rotations') and not margin.get('repaired')):
+      from scan_card_transition import finish_card
+      checked=finish_card(result['path'],scans,dpi,checked,(*excluded,confirmation['folded_edge']),
+                          back=part=='back')
+     if (part=='back' and not margin.get('repaired') and not margin.get('unread_rotations')
+         and not margin.get('reason') and checked.get('status')=='unmeasured'):
+      from scan_card_text_edge import recheck_lower_type
+      checked=recheck_lower_type(result['path'],scans,dpi,checked,margin.get('findings',()),
+                                 (*excluded,confirmation['folded_edge']))
+     if margin.get('repaired'):margin['border_after']=checked
+     else:review=checked
+   except (OSError,ValueError,MemoryError,cv2.error) as error:
+    emit('log',message=f'{part}: additional source edge check failed: {error}')
+  current=margin.get('border_after',review)
+  if cd_paper and (paper_revision(result['path'])!=before or margin.get('repaired')
+                   or current.get('repaired') or current.get('card_shadow_repair')):
+   final_version=paper_revision(result['path'])
+   emit('status',message=f'{part}: rechecking all edges and text on the corrected PNG…')
+   try:
+    final,letters=remeasure_cd_paper(result['path'],scans,dpi,current,card=straight_card,part=part,
+                                   printed_face=printed_face,folded=(trimmed_edge or {}).get('side'),
+                                   excluded=excluded,check_text=check_text)
+    if (margin.get('findings') and letters.get('status')=='unmeasured'
+        and not letters.get('reason')):
+     letters['reason']='previously detected edge lettering could not be read again'
+    if final_version is None or paper_revision(result['path'])!=final_version:
+     raise OSError('saved PNG missing or changed during review')
+   except (OSError,ValueError,MemoryError,cv2.error,numpy.linalg.LinAlgError) as error:
+    final=dict(status='unmeasured',reason='corrected PNG could not be verified')
+    letters=dict(status='unmeasured',reason=str(error),findings=[]) if check_text else {}
+    emit('log',message=f'{part}: final PNG check failed: {error}')
+   for key in ('repaired','size_mm','card_shadow_repair','notch_repair'):
+    if key in current:final[key]=current[key]
+   final['saved_png_recheck']=True
+   if margin.get('repaired'):
+    letters.update(repaired=margin['repaired'],size_mm=margin['size_mm'],border_after=final)
+   else:review=final
+   margin=letters
+   current=final
+  if (straight_card and paper_format=='cd-cardsleeve' and part in ('front','back')
+       and check_text and current.get('saved_png_recheck')):
+   from scan_card_final_evidence import confirm_saved_card
+   try:
+    current,margin=confirm_saved_card(result['path'],scans,dpi,current,margin,
+                                      (*excluded,(trimmed_edge or {}).get('side')))
+    if margin.get('repaired'):margin['border_after']=current
+    else:review=current
+   except (OSError,ValueError,MemoryError,cv2.error,numpy.linalg.LinAlgError) as error:
+    emit('log',message=f'{part}: card boundary evidence unavailable: {error}')
+  if (straight_card and part=='back' and current.get('status')=='verified' and margin.get('findings')
+        and not margin.get('unread_rotations') and not margin.get('reason')):
+   from scan_card_text_edge import intact_lower_type, intact_corner_type
+   try:
+    gaps=intact_lower_type(result['path'],scans,dpi,margin['findings'])
+    if gaps:
+     for mark,gap in zip(margin['findings'],gaps):
+      mark['verified_ink_clearance_px']=gap
+    elif current.get('saved_png_recheck'):
+     corner=intact_corner_type(result['path'],scans,dpi,margin['findings'])
+     if corner:margin['verified_terminal_stroke']=corner
+   except (OSError,ValueError,MemoryError,cv2.error) as error:
+    emit('log',message=f'{part}: lettering check unavailable: {error}')
  finally:
   cv2.setNumThreads(thread_count)
   emit('partFinished',partID=part_id)
@@ -455,7 +860,10 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
   note='retained more source paper beside confirmed printed text'
   result['applied']='; '.join(filter(None,(result.get('applied'),note)))
   emit('log',message=f'{part}: {note}')
-  if initial_repair:review.update(repaired=initial_repair,size_mm=margin['size_mm'])
+  if initial_repair:
+   later_repairs=review.get('repaired',())
+   review['repaired']=[*initial_repair,*(item for item in later_repairs if item not in initial_repair)]
+   review.setdefault('size_mm',margin['size_mm'])
  result['paper_border_audit']=review
  if margin:result['paper_text_audit']=margin
  if review.get('repaired'):
@@ -463,11 +871,75 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
   note='corrected the cut against the raw scan and checked it again'
   result['applied']='; '.join(filter(None,(result.get('applied'),note)))
   emit('log',message=f'{part}: {note}')
- if review['status']=='verified' and not margin.get('findings'):
-  return
- reasons=result.setdefault('why',[])
  dpi=dpi or 0
- for item in margin.get('findings',[])[:8]:
+ margin_issues=[]
+ if (printed_face or review.get('saved_png_recheck')) and check_text and (margin.get('reason') or margin.get('unread_rotations')
+       or (margin.get('status')=='unmeasured' and 'recognized_export_regions' not in margin)):
+  margin_issues.append('Printed margin check incomplete. Retry text recognition.')
+ margin_notes=[]
+ border_notes={
+  'shadow and panel transition':'The {side} cut follows the printed panel beside a dark scanner shadow.',
+  'printed raster at scanner shadow':'The print texture confirms the {side} edge through the scanner shadow.',
+  'mixed print and shadow transition':'The {side} edge follows the measured change from shadow to print.',
+  'opposite print transitions at a fold':'The {side} fold was confirmed across light and dark print.',
+  'card texture beside coloured backing':'The print texture in the scan confirms the {side} edge beside the backing.',
+  'visible panel at the fold':'The {side} cut follows the visible panel at the fold.',
+  'printed face beyond scanner shadow':'The printed face at the {side} cut was confirmed through scanner shadow.',
+  'straight sheet edge confirmed in the scan':'The straight {side} paper edge was confirmed in the source scan.',
+  'straight booklet edge confirmed in the original partial scans':'The original partial scans confirm the straight {side} booklet edge.',
+  'booklet margin confirmed as unprinted paper in the TIFF':'The {side} cut only trims an unprinted margin, confirmed in the TIFF.',
+  'booklet cut confirmed just inside the original paper edge':'The TIFF confirms that the {side} cut follows the paper face.',
+  'source print reaches the booklet cut':'The TIFF shows the printed surface at the {side} cut.',
+  'booklet printed raster measured at the finished cut':'The TIFF confirms that the printed raster reaches the finished {side} cut.',
+  'original printed raster visible in the first retained pixels':'The first retained {side} pixels show the original printed raster.',
+  'booklet ink and blank margin both confirmed in the TIFF':'The TIFF confirms both the printed section and the blank margin along the {side} cut.',
+  'booklet paper face and printed margin confirmed in the TIFFs':'The original scans confirm the paper face and printed margin at the {side} cut.',
+  'measured booklet trim lies within half a millimetre of the paper edge':'The {side} cut is within the measured paper margin.',
+  'unshadowed TIFF confirms the printed margin at the booklet cut':'An original scan without a shadow confirms the printed margin at the {side} cut.',
+  'native print trace confirms the booklet cut is inside the paper margin':'The original print texture confirms the {side} cut.',
+  'matched TIFF shows an unprinted white margin between measured edge sections':'The TIFF confirms an unprinted white margin at the {side} cut.',
+  'original scans confirm an unprinted booklet fold beside the cut':'The original scan confirms an unprinted booklet fold beside the {side} cut.',
+  'minute measured booklet corner within the cut tolerance':'The source scan confirms a minute corner mark within tolerance on the {side} edge.',
+  'overlapping TIFF confirms the booklet edge without the cast shadow':'The overlapping scan confirms the {side} booklet edge in a clear view of the paper.',
+  'lit white backing bounds the booklet print at the cut':'The original scan confirms the {side} booklet cut where the print meets the white scanner backing.',
+  'the TIFF shows only unprinted booklet stock under the shadow':'The original scan confirms a plain paper margin in the shadow along the {side} cut.',
+  'the raw scan confirms the booklet cut at the upper leaf':'The original scan confirms the {side} cut against the edge of the upper booklet page.',
+  'the original print dots identify the booklet face past the scanner shadow':'The original print dots confirm the {side} booklet edge through the scan shadow.',
+  'the light corner is textured paper fibre in the original TIFF':'The light corner at the {side} edge is paper wear visible in the original scan.',
+  'blank booklet margin corroborated on both sides of a short gap':'The {side} margin is blank around a short interruption in the source measurement.',
+  'card edge confirmed beside scanner shadow':'The straight {side} cut was confirmed beside the measured scanner shadow.',
+  'card edge confirmed by the paper face':'The source scan confirms the paper face at the {side} cut.',
+  'card edge confirmed by the outline and paper colour':'The paper outline and colour confirm the {side} cut.',
+  'pale frontmost fold confirmed in the scan':'The {side} cut follows the measured frontmost panel at the fold.',
+  'pale paper confirmed inside the measured outline':'The pale paper beside the {side} cut was confirmed from the measured outline.',
+  'print edge confirmed inside the measured scanner shadow':'The {side} cut follows the printed paper inside the measured scanner shadow.',
+  'paper face and print confirmed after correction':'The {side} cut was confirmed from the measured paper face and printed texture.',
+  'short paper section confirmed by print texture and both flanks':'The source scan confirms the {side} cut where the print meets the scanner shadow.',
+  'fold confirmed by two source print profiles':'The {side} cut follows the printed panel measured at the fold.',
+  'printed panel in front of a measured fold':'The {side} cut follows the visible printed panel at the fold.',
+ }
+ disputed=set()
+ if paper_format=='vinyl' and part=='insert':
+  # Verified spans may coexist with a conflict farther along the same edge.
+  # Do not present a partial confirmation as a verdict on that whole side.
+  disputed={entry['side'] for key in ('findings','unmeasured')
+            for entry in review.get(key,[]) if not entry.get('within_tolerance')}
+  if result.get('message'):
+   # Remove only our own earlier edge summaries on a resumed page.
+   message=result['message']
+   for template in border_notes.values():
+    for side in ('top','right','bottom','left'):
+     note=template.format(side=side)
+     if note in message:
+      message=' '.join(s.strip() for s in message.split(note) if s.strip())
+   result['message']=message
+ confirmed_notes=dict.fromkeys(border_notes[item['basis']].format(side=item['side'])
+                               for item in review.get('confirmed_sections',[])
+                               if item['basis'] in border_notes and item['side'] not in disputed)
+ if shadow:=review.get('card_shadow_repair'):
+  note=f"Removed a measured scanner shadow at the {shadow['side']} edge."
+  confirmed_notes[note]=None
+ for item in margin.get('findings',[]):
   side=item['side'];a,b=item['span_px']
   measure=f'{a*25.4/dpi:.1f}–{b*25.4/dpi:.1f} mm' if dpi else f'{a}–{b} px'
   start='left' if side in ('top','bottom') else 'top'
@@ -475,7 +947,38 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
   clearance=f'{gap:.2f} mm' if round(gap,2)<.30 else 'just under 0.30 mm'
   message=('printed characters may cross the cut' if item['kind']=='possible_clipped_print'
            else f'printed text has {clearance} clearance')
-  reasons.append(f'Printed margin check: {side}, {measure} from the {start}: {message}.')
+  detail=f'Printed margin check: {side}, {measure} from the {start}: {message}.'
+  if straight_card and margin.get('verified_terminal_stroke') and review['status']=='verified':
+   item['noted']=True
+   if item is margin['findings'][0]:
+    margin_notes.append('Text reaches the bottom-right corner. The last stroke is visible with a softened outer edge.')
+  elif straight_card and item.get('verified_ink_clearance_px',0)>0 and review['status']=='verified':
+   item['noted']=True
+   if item is margin['findings'][0]:
+    clearance_px=min(mark['verified_ink_clearance_px'] for mark in margin['findings'])
+    margin_notes.append(f"Text is close to the {side} edge. The scan confirms intact lettering (minimum clearance {clearance_px} px).")
+  elif (printed_face and verified_tight_margin(item,dpi)
+      and (review['status']=='verified' or item.get('source_glyphs_verified'))):
+   item['noted']=True
+   margin_notes.append(f'{detail} The same text is intact in the original scan.')
+  else:
+   margin_issues.append(detail)
+ if confirmed_notes or margin_notes:
+  result['message']=' '.join(filter(None,[result.get('message'),*confirmed_notes,*margin_notes[:8]]))
+ if margin_notes:
+  if not margin_issues:margin['status']='noted'
+ if paper_format=='vinyl' and part=='insert':
+  old=result.get('why') or []
+  current=[why for why in old if not why.startswith('Source border check: ')]
+  if len(current)!=len(old):
+   result['why']=current
+   if review['status']=='verified' and not current and not margin_issues and result.get('verdict')=='DOUBT':
+    result['verdict']='GOOD'
+    result['choices']=[c for c in result.get('choices',[]) if c!='keep']
+ if review['status']=='verified' and not margin_issues:
+  return
+ reasons=result.setdefault('why',[])
+ reasons.extend(margin_issues[:8])
  for key, wording in (('findings',{'retained_backing':'scan background remains',
                                   'missing_paper':'the cut may omit paper',
                                   'rounded_notch':'the cut rounds this notch more than the paper does'}),
@@ -496,44 +999,130 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
  if 'keep' not in result.get('choices',[]):result.setdefault('choices',[]).insert(0,'keep')
 
 
+def verify_vinyl_jacket(result):
+ if result.get('crop_backend')!='opencv_vinyl_jacket' or len(result.get('scans') or [])<2:return
+ from scan_vinyl_overlap import recover_jacket_overlaps
+ part=result['part']
+ part_id=f'paper-check-{uuid.uuid4().hex[:8]}'
+ emit('partStarted',part=part,partID=part_id)
+ emit('status',message=f'{part}: comparing the overlap at the jacket edge…')
+ thread_count=cv2.getNumThreads()
+ try:
+  cv2.setNumThreads(2)
+  repair='vinyl_overlap_audit' not in result
+  if not repair:return
+  coverage={}
+  repairs=recover_jacket_overlaps(result['path'],result['scans'],result['dpi'],coverage=coverage)
+  result['vinyl_overlap_coverage']=coverage
+  if coverage.get('read',0)<len(result['scans']) or coverage.get('registered',0)<2:
+   raise ValueError('not enough readable, aligned source scans')
+  result['vinyl_overlap_audit']=repairs
+  if repairs:
+   note='restored the jacket edge from agreeing original scans'
+   if any(mark.get('method')=='straight shadow trim' for mark in repairs):
+    from PIL import Image
+    with Image.open(result['path']) as corrected:
+     result.update(width=corrected.width,height=corrected.height,
+                   size_mm=[round(n*25.4/result["dpi"],2) for n in corrected.size])
+    note='trimmed a seam shadow along a plain jacket margin verified against the overlapping scan'
+   result['applied']='; '.join(filter(None,(result.get('applied'),note)))
+   emit('log',message=f'{part}: {note}')
+ except (OSError,ValueError,MemoryError,cv2.error,numpy.linalg.LinAlgError) as error:
+  message=f'Jacket edge overlap could not be verified: {error}'
+  incomplete_check(result,message)
+  emit('warning',message=f'{part}: {message}')
+ finally:
+  cv2.setNumThreads(thread_count)
+  emit('partFinished',partID=part_id)
+
+
+def check_saved_maxi(result):
+ # A fitted silhouette is a crop proposal, not the physical boundary.
+ # After repairs, measure the actual saved pixels against the original TIFF.
+ from scan_maxi_final import audit_saved_cut
+ previous=result.get('maxi_final_edge_audit',{})
+ try:
+  audit=audit_saved_cut(result['path'],result['scans'],result['dpi'])
+ except (OSError,ValueError,MemoryError,cv2.error,numpy.linalg.LinAlgError,KeyError) as error:
+  audit=dict(status='unmeasured',reason=str(error))
+ result['maxi_before_repair']=previous
+ result['maxi_final_edge_audit']=audit
+ if audit['status']!='verified':
+  incomplete_check(result,'Final maxi cut: '+audit.get('reason','the saved outline could not be confirmed.'))
+
+
+def panel_for_review(result,panel):
+ # A resumed panel already has its own verdict and reasons. Isolate
+ # its mutable lists from both the parent and the neighbouring panel.
+ item={**result,**panel}
+ for key in ('why','choices'):
+  item[key]=list(item.get(key) or [])
+ return item
+
+
 def verify_source_result(result, fmt):
  if STOPPED.is_set():return
- if waits_for_disc_check(result):verify_disc_file(result);return
+ if result['part'] in CD_DISC_PARTS:
+  if waits_for_disc_check(result):verify_disc_file(result)
+  if result.get('path') and result.get('verdict') in ('GOOD','DOUBT'):verify_cd_opening(result)
+  return
  if not waits_for_paper_check(result):return
+ if fmt=='vinyl' and result['part'] in ('front','back') and not result.get('panels'):
+  # The jacket crop evaluates its physical edges before export. Recover
+  # agreeing overlap pixels without imposing a second cut on the corners.
+  verify_vinyl_jacket(result)
+  return
  if result.get('panels'):
   for panel in result['panels']:
-   item=dict(result,**panel,why=list(result.get('why',[])),choices=list(result.get('choices',[])))
-   verify_paper_file(item,excluded=panel.get('paper_internal_edges',()),allow_repair=False,check_text=fmt.startswith('cd'))
-   for key in ('verdict','why','choices','paper_border_audit','paper_text_audit'):
+   item=panel_for_review(result,panel)
+   verify_paper_file(item,excluded=panel.get('paper_internal_edges',()),allow_repair=False,
+                     check_text=fmt.startswith('cd'),paper_format=fmt)
+   for key in ('verdict','why','choices','message','paper_border_audit','paper_text_audit'):
     if key in item:panel[key]=item[key]
   if any(panel['verdict']=='DOUBT' for panel in result['panels']):result['verdict']='DOUBT'
  else:
-  verify_paper_file(result,allow_repair=(result.get('decision') or {}).get('crop')!='square',
-                    check_text=fmt.startswith('cd'),straight_card=fmt=='cd-cardsleeve')
+  flat_cd=(fmt in ('cd','cd-slimjewel') and result['part'] in ('front','back')
+           and not result.get('maxi_final_edge_audit'))
+  booklet_work=result.pop('booklet_stitch_work',None)
+  try:
+   verify_paper_file(result,allow_repair=(result.get('decision') or {}).get('crop')!='square',
+                     check_text=fmt.startswith('cd'),straight_card=fmt=='cd-cardsleeve',flat_cd=flat_cd,paper_format=fmt)
+   if (fmt=='cd-maxi' and result['part'] in ('front','insert','inside','inside_01','inside_02')
+       and ((result.get('paper_border_audit') or {}).get('saved_png_recheck')
+            or (result.get('paper_border_audit') or {}).get('repaired')
+            or (result.get('paper_text_audit') or {}).get('repaired'))):
+    check_saved_maxi(result)
+  finally:
+   if booklet_work:
+    result.pop('booklet_stitch_check',None)
+    shutil.rmtree(booklet_work,ignore_errors=True)
 
 
 def paper_files(result):
  return [dict(facts_file(result),**panel) for panel in result['panels']] if result.get('panels') else [facts_file(result)]
 
-def cd_tesseract_available():
- runtime=Path(os.environ.get('SLEEVE_CD_OCR_DIR') or Path.home()/'Library/Application Support/com.repriselabs.Sleeve/OCR-CD')
- return ((TOOLS/'sleeve_ocr_vision').is_file() and os.access(runtime/'node',os.X_OK)
-         and (runtime/'vision-compatible.cjs').is_file()
-         and (runtime/'node_modules/tesseract.js/package.json').is_file()
-         and (runtime/'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz').is_file())
 
-def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0):
+def send_final_changes(files):
+ """Final Check and the processing report must describe the same outputs."""
+ changed=[file for file in files if JOB_OUTPUTS.get(file['path'])!=file]
+ if changed:emit('outputs',files=changed)
+
+
+def cd_tesseract_available():
+ return (TOOLS/'sleeve_ocr_vision').is_file() and text_runtime.available()
+
+
+def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,target=None,occurrence=1,label_enlarged_mm=0.0,spindle_scans=(),parent_spindle=None,rim_enlarged=False):
  """One part through the facts route (scan_facts_route.py); returns the result."""
  route=Path(tool('scan_facts_route.py',req))
- python=sys.executable
- if route.name=='scan_cd_route.py':
-  # The CD reference crops use OpenCV 5.0. Keep the vinyl runtime pinned separately.
-  cd_python=Path.home()/'Library/Application Support/com.repriselabs.Sleeve/Runtime-CD/bin/python3'
-  if os.access(cd_python,os.X_OK):python=str(cd_python)
- cmd=[python,str(route),'--part',part,'--out',str(output),'--work',str(work),*files]
+ cmd=[sys.executable,str(route),'--part',part,'--out',str(output),'--work',str(work),*files]
+ keep_booklet=(route.name=='scan_facts_route.py' and fmt=='vinyl' and part=='insert' and len(files)>1)
+ if keep_booklet:cmd+=['--keep-booklet-stitch']
  if req.get('discogs'):cmd+=['--discogs',release_url(req['discogs'])]
  if route.name=='scan_cd_route.py':
-  reference=req.get('processDisc' if part.startswith('cd') else 'processCover')
+  reference = req.get('processDisc') if part in CD_DISC_PARTS else None
+  if part in ('front', 'outside', 'slipcasefront', 'sticker'):
+   reference = req.get('processCover')
   if reference:cmd+=['--local-photo',cd_readable([reference])[reference]]
   if part=='back' and fmt in ('cd-digipak','cd-digisleeve') and req.get('digipakFront'):
    front=req['digipakFront']
@@ -551,6 +1140,9 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
  if target:cmd+=['--target',str(target)]
  if not target and (occurrence>1 or (part=='sticker' and route.name=='scan_cd_route.py')):cmd+=['--occurrence',str(occurrence)]
  if label_enlarged_mm:cmd+=['--label-enlarged-mm',str(label_enlarged_mm)]
+ if spindle_scans:cmd+=['--spindle-scans',*spindle_scans]
+ if rim_enlarged:cmd+=['--label-rim-only']
+ if parent_spindle:cmd+=['--parent-spindle',json.dumps(parent_spindle)]
  if req.get('seamLevel'):cmd+=['--seam-level']
  if req.get('levelVinyl'):cmd+=['--level-vinyl']
  if part=='front':
@@ -574,7 +1166,10 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
   env['SLEEVE_LABEL_EXPAND_MM']='1'
  else:
   env.pop('SLEEVE_LABEL_EXPAND_MM',None)
- if fmt=='vinyl':env.setdefault('SLEEVE_SEAM_DIAGNOSTICS_DIR',str((output/'Seam checks').resolve()))
+ vinyl_read=fmt=='vinyl' or (not fmt and part.startswith(('side','label')))
+ if vinyl_read:
+  env['SLEEVE_VINYL_READ_DIR']=str(work.resolve())
+  env.setdefault('SLEEVE_SEAM_DIAGNOSTICS_DIR',str((output/'Seam checks').resolve()))
  process=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,env=env)
  OCR_CHILDREN.add(process)
  if STOPPED.is_set():                                       # stopped while this part was just starting
@@ -593,15 +1188,41 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
   try:os.killpg(process.pid,signal.SIGKILL)               # the part and everything it started
   except (ProcessLookupError,PermissionError):pass
  timer=threading.Timer(limit,stop);timer.daemon=True;timer.start()
- try:out=process.stdout.read();process.wait();reader.join(10)
+ preserve_work=False
+ try:
+  out=process.stdout.read();process.wait();reader.join(10)
+  if timed_out.is_set():
+   return {'part':part,'scans':files,'verdict':'FAILED','why':[f'stopped after {limit/60:.0f} minutes without a result (it hung). The other parts went on; process this part again.']}
+  err=''.join(err_lines)
+  for line in err.splitlines()[-5:]:emit('log',message=line)
+  try:result=json.loads(out.strip().splitlines()[-1])
+  except (ValueError,IndexError):return {'part':part,'scans':files,'verdict':'FAILED','why':[err.strip().splitlines()[-1] if err.strip() else 'no result']}
+  if fmt=='vinyl' and part=='insert':result['occurrence']=occurrence
+  if vinyl_read:
+   if (work/'ocr-fallback').exists():
+    result.pop('ocr_fast_only',None)
+    result['ocr_fallback']='Tesseract' if (work/'ocr-used-local').exists() else 'unavailable'
+    if result['ocr_fallback']=='Tesseract':
+     result['applied']=' '.join(filter(None,[result.get('applied'),'Local Tesseract used for text recognition.']))
+   if part=='insert' and 'two booklet text regions' in ((result.get('upright') or {}).get('read_upright') or []):
+    emit('log',message='Booklet orientation confirmed by two text regions after the full-page read timed out.')
+   elif (work/'ocr-expired').exists() or (work/'ocr-failed').exists() or (work/'ocr-booklet-incomplete').exists():
+    reason='Text recognition time limit reached.' if (work/'ocr-expired').exists() else 'Local text reader unavailable.'
+    if (work/'ocr-booklet-incomplete').exists():reason='Booklet text reading was interrupted.'
+    result['ocr_incomplete']=reason
+    emit('warning',message=f'{part}: {reason}')
+    if result.get('path') and part.startswith(('side','label')) and not decision:
+     incomplete_check(result,'which way is up: '+reason)
+  stitch=result.get('booklet_stitch_check') if keep_booklet else None
+  if stitch and waits_for_paper_check(result) and Path(stitch['path']).is_file():
+   atexit.register(shutil.rmtree,work,ignore_errors=True)
+   result['booklet_stitch_work']=str(work)
+   preserve_work=True
+  elif stitch:
+   result.pop('booklet_stitch_check',None)
  finally:
-  timer.cancel();OCR_CHILDREN.discard(process);shutil.rmtree(work,ignore_errors=True)
- if timed_out.is_set():
-  return {'part':part,'scans':files,'verdict':'FAILED','why':[f'stopped after {limit/60:.0f} minutes without a result (it hung). The other parts went on; process this part again.']}
- err=''.join(err_lines)
- for line in (err or '').splitlines()[-5:]:emit('log',message=line)
- try:result=json.loads(out.strip().splitlines()[-1])
- except (ValueError,IndexError):return {'part':part,'scans':files,'verdict':'FAILED','why':[(err or 'no result').strip().splitlines()[-1] if (err or '').strip() else 'no result']}
+  timer.cancel();OCR_CHILDREN.discard(process)
+  if not preserve_work:shutil.rmtree(work,ignore_errors=True)
  if packaging and isinstance(result,dict):result['packaging']=packaging
  # Sleeve 0.5.52: a stitched or marked file (EXIF Software: PTGui, Microsoft ICE, ...) is not a scan; a part that
  # contains one is never simply GOOD (For Bitter Or Worse 2009 side A: watermark 'www.ptgui.com' got GOOD).
@@ -620,6 +1241,8 @@ def facts_file(result):
          'verdict':result.get('verdict'),'why':result.get('why',[]),'choices':result.get('choices',[]),'scans':result.get('scans',[]),
          'message':result.get('message'),'applied':result.get('applied'),'seamDetails':result.get('seamDetails'),
          'upright':result.get('upright'),'assignmentEvidence':result.get('assignmentEvidence')}
+ facts['namesApplied']=bool(result.get('namesApplied'))
+ if result.get('part')=='insert' and result.get('occurrence'):facts['occurrence']=result['occurrence']
  if 'maxi_final_edge_audit' in result:facts['maxi_final_edge_audit']=result['maxi_final_edge_audit']
  if 'paper_border_audit' in result:facts['paper_border_audit']=result['paper_border_audit']
  if 'paper_text_audit' in result:facts['paper_text_audit']=result['paper_text_audit']
@@ -704,7 +1327,7 @@ def add_foldout_panels(req, layout, results):
     emit('log',message='Insert: straightened the lower edge where the raw paper boundary continues across the step.')
    for panel in panels:
     is_left=(panel['part']=='front')==split['front_left']
-    item=dict(result,**panel,why=list(result.get('why',[])),choices=list(result.get('choices',[])))
+    item=panel_for_review(result,panel)
     verify_paper_file(item,excluded=('right' if is_left else 'left',),allow_repair=False)
     for key in ('verdict','why','choices','paper_border_audit','paper_text_audit'):panel[key]=item[key]
     for reason in item['why']:emit('warning',message=f"{panel['part']}: {reason}")
@@ -737,7 +1360,9 @@ def facts_scan(req,rows,layout,work):
   matching=by_path.get(files[0],{}) if files else {}
   if matching.get('group') in by_group:
    assignment[tuple(files)]=str(by_group[matching['group']])
- if not (all(part in CD_DISC_PARTS for part,_ in jobs) and cd_tesseract_available()):
+ fmt=release_format(req,[part for part,_ in jobs])
+ if fmt=='vinyl':req=dict(req,format=fmt)
+ if fmt!='vinyl' and not (all(part in CD_DISC_PARTS for part,_ in jobs) and cd_tesseract_available()):
   warm_up_text_recognition(work)
  # Fact (Discogs): which record sides the release has (tracklist A1, B1 …). If a side is missing in your slots, report
  # it; guess nothing.
@@ -761,22 +1386,47 @@ def facts_scan(req,rows,layout,work):
   req=dict(req,digipakFront=fronts[0])
  output=job_folder(req,'Scans')
  checkpoint=ScanCheckpoint(output,recipe(req,jobs))
+ # The number belongs to the slot, regardless of worker or recovery order.
+ occ={};seen={}
+ for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
+ def is_page(result):
+  return fmt=='vinyl' and result.get('part')=='insert'
+ def save_part(index,result):
+  if is_page(result):
+   result['occurrence']=occ[index]
+   # Check while the stitch is available. The next page may need all of
+   # its temporary space, and an interruption must not discard this page.
+   if waits_for_source_check(result):
+    verify_source_result(result,fmt)
+    checked_pages.add(id(result))
+  try:checkpoint.save(index,result)
+  except (OSError,ValueError) as error:emit('warning',message=f'{result["part"]}: could not save a resume checkpoint: {error}')
+
  reused=checkpoint.recover(req['resumeFrom'],jobs,lambda message:emit('log',message=message)) if req.get('resumeFrom') else {}
  emit('destination',path=str(output))
  if req.get('resumeFrom'):
   if reused:emit('log',message=f'Resuming with {len(reused)} saved scan parts.')
   else:emit('warning',message='No compatible saved scan parts were found. Processing this scan set from the start.')
  part_names=[part for part,_ in jobs]
+ # A/B and C/D can exchange names and sources. Publish those files only
+ # once the label readings have been reconciled, including recovered parts.
+ defer_sides=fmt=='vinyl' and sum(part in OTHER_SIDE for part in part_names)>1
+ def waits_for_sides(r):
+  return defer_sides and r.get('part') in OTHER_SIDE
  paired=part_names.count('front')==1 and part_names.count('insert')==1
  def waits_for_fold(r):
   return paired and r.get('part') in ('front','insert') and any(
     note.get('kind')=='panel_fold' and note.get('status')=='unmeasured' for note in r.get('maxi_source_geometry',[]))
+ checked_pages={id(reused[i]) for i in checkpoint.verified_pages if i in reused}
  done=len(reused);results=list(reused.values())
- for result in results:
+ for index,result in reused.items():
   evidence=assignment.get(tuple(result.get('scans') or []))
   if evidence:result['assignmentEvidence']=evidence
   else:result.pop('assignmentEvidence',None)
-  if not (waits_for_fold(result) or waits_for_source_check(result)):
+  if is_page(result):
+   result['occurrence']=occ[index]
+   continue
+  if id(result) in checked_pages or not (waits_for_sides(result) or waits_for_fold(result) or waits_for_source_check(result)):
    emit('outputs',files=paper_files(result))
  emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
  # 1200 dpi: one part at a time (memory and temporary disk space); otherwise two
@@ -784,26 +1434,29 @@ def facts_scan(req,rows,layout,work):
  if unknown and release_dpi:emit('log',message=f'Some scans have no reliable resolution stored; using {release_dpi:.0f} dpi from the other scans of this release.')
  workers=1 if (release_dpi or 300)>=900 else 2
  with CF.ThreadPoolExecutor(max_workers=workers) as pool:
-  fmt=release_format(req,[part for part,_ in jobs])
   run_format=fmt
-  # Sleeve 0.5.53: the rank of this part among those with this name, in the order of the slots (= scan order): fixed
-  # numbering
-  occ={};seen={}
-  for i,(part,_) in enumerate(jobs):seen[part]=seen.get(part,0)+1;occ[i]=seen[part]
-  futures={pool.submit(timed_facts_part,req,part,files,output,work/f'part{i}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,None,occ[i]):i
-           for i,(part,files) in enumerate(jobs) if i not in reused}
-  for future in CF.as_completed(futures):
-   index=futures[future];part,files=jobs[index]
-   result=future.result();done+=1;results.append(result)
+  def completed_parts():
+   # A page remains a full-size job until the source check frees its stitch.
+   # Limit submissions as well as running threads while processing pages.
+   todo=[i for i in range(len(jobs)) if i not in reused]
+   limit=workers if fmt=='vinyl' and 'insert' in part_names else len(jobs)
+   for start in range(0,len(todo),limit):
+    futures={pool.submit(timed_facts_part,req,*jobs[i],output,work/f'part{i}-{uuid.uuid4().hex[:8]}',
+                         None,fmt,release_dpi,None,occ[i]):i for i in todo[start:start+limit]}
+    for future in CF.as_completed(futures):
+     yield futures[future],future.result()
+  for index,result in completed_parts():
+   part,files=jobs[index]
+   done+=1;results.append(result)
    if tuple(files) in assignment:result['assignmentEvidence']=assignment[tuple(files)]
-   try:checkpoint.save(index,result)
-   except (OSError,ValueError) as error:emit('warning',message=f'{part}: could not save a resume checkpoint: {error}')
-   waiting=waits_for_fold(result) or waits_for_source_check(result)
+   save_part(index,result)
+   waiting=waits_for_fold(result) or (waits_for_source_check(result) and id(result) not in checked_pages)
    status='waiting for the raw-scan check' if waiting else verdict_word(result)
+   if waits_for_sides(result):status='comparing side labels'
    emit('status',message=f'{part}: {status} ({done} of {len(jobs)})')
    if result.get('applied'):emit('log',message=f'{part}: {result["applied"]}')   # what was applied (such as light correction) in the log
    emit('progress',fraction=done/len(jobs),index=None,total=len(jobs),phase='Processing parts',scope='preparation',completedParts=done,activeParts=min(2,len(jobs)-done))
-   if not waiting:
+   if not is_page(result) and not waiting and not waits_for_sides(result):
     if result.get('path') or result.get('panels'):emit('outputs',files=paper_files(result))
     for why in result.get('why',[]):emit('warning',message=f'{part}: {why}')
  # a part that had too little memory during parallel processing (Deena & Jim white, inside: 'needs more memory than
@@ -819,11 +1472,13 @@ def facts_scan(req,rows,layout,work):
    saved_index=next((i for i,(p,f) in enumerate(jobs) if p==part_ and f==again.get('scans')),None)
    if saved_index is not None:
     if tuple(jobs[saved_index][1]) in assignment:again['assignmentEvidence']=assignment[tuple(jobs[saved_index][1])]
-    try:checkpoint.save(saved_index,again)
-    except (OSError,ValueError) as error:emit('warning',message=f'{part_}: could not save a resume checkpoint: {error}')
-   if not (waits_for_fold(again) or waits_for_source_check(again)):
+    save_part(saved_index,again)
+   if not (is_page(again) or waits_for_sides(again) or waits_for_fold(again) or waits_for_source_check(again)):
     if again.get('path') or again.get('panels'):emit('outputs',files=paper_files(again))
     for why in again.get('why',[]):emit('warning',message=f'{part_}: {why}')
+ # Final Check, the report and subsequent renaming must all see the same
+ # page order, even when only some of the pages came from a checkpoint.
+ if fmt=='vinyl':order_booklet_pages(results)
  pending=[r for r in results if waits_for_fold(r)]
  if pending:
   import cv2 as cv_fold
@@ -833,11 +1488,16 @@ def facts_scan(req,rows,layout,work):
   try:reconcile(pair)
   except (OSError,ValueError,cv_fold.error) as error:emit('log',message=f'Shared panel fold could not be verified: {error}')
  for r in results:
-  if not (waits_for_source_check(r) or any(r is item for item in pending)):continue
-  verify_source_result(r,fmt)
+  if is_page(r):
+   if not r.get('path'):continue
+   if id(r) not in checked_pages and waits_for_source_check(r):verify_source_result(r,fmt)
+  elif waits_for_source_check(r) or any(r is item for item in pending):
+   verify_source_result(r,fmt)
+  else:continue
   final_files=paper_files(r)
   emit('outputs',files=final_files)
-  emit('status',message=f"{r['part']}: {verdict_word(r)} after the raw-scan check")
+  if waits_for_source_check(r) or not is_page(r):
+   emit('status',message=f"{r['part']}: {verdict_word(r)} after the raw-scan check")
   for item in final_files:
    for why in item['why']:emit('warning',message=f"{item['part']}: {why}")
  # The sides were sorted by scan order, but after processing each label reads another side and together exactly the
@@ -851,7 +1511,12 @@ def facts_scan(req,rows,layout,work):
    moves=[]
    for p,r in side_res.items():
     if ren[p]==p or not r.get('path'):continue
-    old=Path(r['path']);new=old.with_name(old.name.replace('_'+p,'_'+ren[p]))
+    old=Path(r['path'])
+    other=side_res[ren[p]]
+    if r.get('namesApplied') and other.get('namesApplied') and other.get('path'):
+     new=Path(other['path'])  # A custom Discogs template can put the part anywhere.
+    else:
+     new=old.with_name(re.sub(r'_'+p+r'(?=(_\d+)?$)','_'+ren[p],old.stem)+old.suffix)
     tmp=old.with_name('.wissel-'+old.name);old.rename(tmp);moves.append((tmp,new,r))
    for tmp,new,r in moves:
     tmp.rename(new);r['path']=str(new)
@@ -864,7 +1529,11 @@ def facts_scan(req,rows,layout,work):
     if not r['why'] and r.get('verdict')=='DOUBT':r['verdict']='GOOD'
    jobs=[(ren.get(part,part),files_) for part,files_ in jobs]
    emit('log',message='sides swapped to what the labels read: '+', '.join(f'{p[-1].upper()} -> {ren[p][-1].upper()}' for p in sorted(ren) if ren[p]!=p))
-   emit('outputs',files=[facts_file(r) for r in side_res.values() if r.get('path')])
+  if defer_sides:
+   sides=[facts_file(r) for r in side_res.values() if r.get('path')]
+   if sides:emit('outputs',files=sides)
+   for r in side_res.values():
+    for why in r.get('why') or []:emit('warning',message=f"{r['part']}: {why}")
  # A scan explicitly marked as a label is also exported separately. Keep it
  # in the original side job so the sharp label pixels can still be used there.
  if fmt == 'vinyl':
@@ -887,7 +1556,7 @@ def facts_scan(req,rows,layout,work):
     except Exception as e:emit('log',message=f'{label}: choosing the sharpest label failed: {e}')
    if label in existing or len(explicit)!=1:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()}')
-   result=timed_facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
+   result=timed_facts_part(req,label,explicit,output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,spindle_scans=files_)
    result['assignmentEvidence']=f'Exported from a separate label scan in the side {part[-1].upper()} slot.'
    results.append(result)
    existing.add(label)
@@ -902,8 +1571,7 @@ def facts_scan(req,rows,layout,work):
    side_r=next((r for r in results if r.get('part')==part and r.get('path')),None)
    if any(r.get('part')==label and r.get('path') for r in results) or not side_r:continue
    emit('status',message=f'Exporting the separate label for side {part[-1].upper()} from the merged side (no scan shows the whole label)')
-   grown=label_grown(side_r)
-   result=timed_facts_part(req,label,[side_r['path']],output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,label_enlarged_mm=grown)
+   result=timed_facts_part(req,label,[side_r['path']],output,work/f'{label}-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,**label_options(side_r))
    if not result.get('path'):
     emit('log',message=f'{label}: no separate label from the merged side ({"; ".join(result.get("why") or [])})');continue
    result['applied']=(result.get('applied','')+' cut from the merged side (no scan shows the whole label)').strip()
@@ -921,6 +1589,9 @@ def facts_scan(req,rows,layout,work):
     if orient_record_from_label(record,label):
      emit('status',message=f'{side}: upright from its separate label')
      emit('outputs',files=[facts_file(record)])
+    elif orient_record_from_label(record,label,reverse=True):
+     emit('status',message=f'{label["part"]}: upright from its verified record centre')
+     emit('outputs',files=[facts_file(label)])
    except (OSError,ValueError,cv2.error) as error:
     emit('log',message=f'{side}: separate label orientation unavailable: {error}')
  # Fact: front and back are the same sleeve, so the same size; the inserts of one release are the same print, so the
@@ -964,11 +1635,26 @@ def facts_scan(req,rows,layout,work):
     for line in (cp.stdout+cp.stderr).splitlines()[-3:]:emit('log',message=line)
    except subprocess.TimeoutExpired:
     emit('warning',message=f'{x} and {y}: matching the colour took too long and was skipped; both sides are kept as scanned.')
+ if fmt=='vinyl':
+  openings={}
+  for result in results:
+   if STOPPED.is_set():return
+   review_saved_vinyl(result)
+   if result['part'] not in ('sidea','sideb','sidec','sided','labela','labelb','labelc','labeld'):continue
+   warning=verify_vinyl_spindle(result,measurements=openings)
+   if warning:
+    incomplete_check(result,warning)
+    emit('warning',message=f'{result["part"]}: {warning}')
+  for result,warning in check_record_and_label_openings(results,measurements=openings):
+   emit('warning',message=f'{result["part"]}: {warning}')
  add_foldout_panels(req,layout,results)
  files=[]
  for r in results:
   if r.get('panels'):files+=paper_files(r)
   elif r.get('path'):files.append(facts_file(r))
+ # Earlier events precede the final repairs and record/label comparisons.
+ # A warning alone doesn't update the verdict on an existing preview.
+ send_final_changes(files)
  fast=[r.get('part') for r in results if r.get('ocr_fast_only')]
  if fast:
   parts=', '.join(p for p in fast if p)
@@ -981,7 +1667,9 @@ def facts_scan(req,rows,layout,work):
  # A part that could not be made has no file and so is not in the final check: report it here clearly, with the reason
  # (never let it vanish silently).
  failed=[r for r in results if not r.get('path') and not r.get('panels')]
- good=sum(r.get('verdict')=='GOOD' for r in results);doubt=len(results)-good-len(failed)
+ good=sum(r.get('verdict')=='GOOD' and bool(r.get('path') or r.get('panels'))
+          and all(p.get('verdict','GOOD')=='GOOD' for p in r.get('panels') or []) for r in results)
+ doubt=len(results)-good-len(failed)
  note=(' Missing according to Discogs: side '+', '.join(x.upper() for x in missing)+'.') if missing else ''
  fail_note=''.join(f" NOT MADE: {r.get('part')} – {'; '.join(r.get('why') or ['no reason given'])}." for r in failed)
  for r in failed:emit('warning',message=f"NOT MADE: {r.get('part')} – {'; '.join(r.get('why') or ['no reason given'])}")
@@ -1074,8 +1762,8 @@ def facts_decide(req,work):
  if part=='back' and fmt in ('cd-digipak','cd-digisleeve'):
   front=previous_digipak_front([output])
   if front:req=dict(req,digipakFront=front)
- grown=label_grown(side_result_for(output,files[0])) if part.startswith('label') and len(files)==1 else 0.0   # label from the side
- result=facts_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,label_enlarged_mm=grown)
+ parent_side=label_parent(part,files) if fmt=='vinyl' else None
+ result=facts_part(req,part,files,output,work/f'decide-{uuid.uuid4().hex[:8]}',decision,fmt,release_dpi,target=old if old and old.suffix.lower()=='.png' else None,**label_options(parent_side))
  if old and result.get('path') and Path(result['path'])!=old and old.exists():
   shutil.move(result['path'],old);result['path']=str(old)
  # Fact: side A and B (C and D) are the same record. A side that is made again gets the colour of its other side again
@@ -1084,8 +1772,23 @@ def facts_decide(req,work):
   mate=other_side_file(part,result['path'])
   if mate:match_other_side(part,result['path'],mate)
  verify_source_result(result,fmt)
+ if fmt=='vinyl':review_saved_vinyl(result)
+ if fmt=='vinyl' and part.startswith(('side','label')):
+  verify_reprocessed_opening(result,parent_side)
  if result.get('path'):emit('outputs',files=[dict(item,replace=True) for item in paper_files(result)])
  emit('complete',message=f'{part}: {verdict_word(result)}'+(f' ({result.get("applied")})' if result.get('applied') else ''))
+
+
+def booklet_occurrence(earlier):
+ for filename in earlier:
+  path=Path(filename)
+  previous=side_result_for(path.parent,path)
+  if previous and previous.get('part')=='insert':
+   n=previous.get('occurrence')
+   if isinstance(n,int) and n>0:return n
+   match=re.search(r'_insert_([1-9][0-9]*)$',path.stem)
+   if match:return int(match[1])
+ return 1
 
 
 def scan(req,rows,work):
@@ -1099,33 +1802,54 @@ def scan(req,rows,work):
   if any(row.get('reference') for row in rows):raise ValueError('Choose only the source images for this part.')
   output=job_folder(req,'Scans');emit('destination',path=str(output))
   # the same resolution as in the full run: a scan without one takes it from the other scans of the release
-  release_dpi=earlier_facts(req)[1] or release_resolution(req.get('releaseScans') or [row['path'] for row in rows])[0]
+  req,previous_dpi=earlier_facts(req)
+  release_dpi=previous_dpi or release_resolution(req.get('releaseScans') or [row['path'] for row in rows])[0]
   fmt=release_format(req,[part])
   if part=='back' and fmt in ('cd-digipak','cd-digisleeve'):
    front=previous_digipak_front(Path(path).parent for path in req.get('earlier') or [])
    if front:req=dict(req,digipakFront=front)
-  result=facts_part(req,part,[row['path'] for row in rows],output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi)
+  sources=[row['path'] for row in rows]
+  parent_side=label_parent(part,sources) if fmt=='vinyl' else None
+  options=label_options(parent_side)
+  if fmt=='vinyl' and part=='insert':
+   # A colour or renamed copy may no longer be next to the original run report.
+   page=rows[0].get('occurrence')
+   options['occurrence']=page if isinstance(page,int) and page>0 else booklet_occurrence(req.get('earlier') or [])
+  result=facts_part(req,part,sources,output,work/f'rerun-{uuid.uuid4().hex[:8]}',None,fmt,release_dpi,**options)
   if not result.get('path'):raise ValueError('This part could not be made: '+'; '.join(result.get('why',[])))
   # Fact: side A and B (C and D) are the same record, so the same size and colour, as in the full run. The other side
   # itself stays as it is.
   mate=earlier_other_side(part,req.get('earlier') or []) if part in OTHER_SIDE else None
   if mate:
    there=side_result_for(mate.parent,mate)
-   if there and there.get('size_mm') and (result.get('size_mm') or [0])[0]>there['size_mm'][0]:same_record_size({part:[result],OTHER_SIDE[part]:[there]})
+   if there and there.get('size_mm') and result.get('size_mm'):
+    size,prior=result['size_mm'][0],there['size_mm'][0]
+    if size>prior:same_record_size({part:[result],OTHER_SIDE[part]:[there]})
+    elif prior-size>.3+1e-8:size_warning(result,size,prior)
    match_other_side(part,result['path'],mate)
   verify_source_result(result,fmt)
+  if fmt=='vinyl':review_saved_vinyl(result)
+  if fmt=='vinyl' and part in (*OTHER_SIDE,'labela','labelb','labelc','labeld'):
+   verify_reprocessed_opening(result,parent_side)
   files=paper_files(result)
   emit('outputs',files=files)
-  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':release_format(req,[part]),'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':[result],'other_side':str(mate or ''),'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
+  (output/'Studio-processing.json').write_text(json.dumps({'action':'scan','route':'facts','format':fmt,'release_dpi':release_dpi,'inputs':rows,'outputs':files,'results':[result],'other_side':str(mate or ''),'discogs':req.get('discogs','')},ensure_ascii=False,indent=2))
   emit('complete',message=f'{part}: {verdict_word(result)}',path=str(output));return
  layout=layout_from_groups(rows)
+ if any(group['part'] not in PARTS for group in layout):
+  raise ValueError('Give every slot its part (Front, Back, Side A …) before processing.')
+ # Keep a confirmed detail scan in the saved layout, even when processed with the main front.
+ saved_layout=layout
  # Two 'front' slots, one of which is a single scan with a complete rectangular window: that is the detail scan of the
  # window (US white EYES), not a second front. It goes to the front as windowDetail.
  fronts=[g for g in layout if g['part']=='front']
  if len(fronts)==2 and not req.get('windowDetail'):
   import scan_window_detail as WD
   single=[g for g in fronts if len(g['files'])==1 and WD.has_window(g['files'][0])]
-  if len(single)==1:
+  if len(single)==1 and not is_cd(req):
+   # Bind this exception to the confirmed window and its exact front stack.
+   # A single file in one of two front slots is not proof of a window.
+   single[0]['window_detail_stamps']={Path(path).name:reference_stamp(Path(path)) for front in fronts for path in front['files']}
    req['windowDetail']=single[0]['files'][0];layout=[g for g in layout if g is not single[0]]
    emit('log',message=f"front: {single[0]['files'][0]} is a detail scan of the window; used for the window")
  # A release can carry several distinct stickers. Each CD sticker has its
@@ -1160,8 +1884,9 @@ def scan(req,rows,work):
  if not layout:
   raise ValueError('Put the scans in slots first (Arrange Scans…). Sleeve works only from your slots and the facts; it doesn’t guess which scans belong together.')
  loose=[Path(r['path']).name for r in rows if not r.get('reference') and not str(r.get('group') or '').strip()]
- if loose:emit('warning',message=f'Not in a slot, so not used: '+', '.join(loose))
- remember_layout(rows,layout)
+ if loose:
+  raise ValueError('Unassigned scans: '+', '.join(loose)+'. Assign each scan in Arrange Scans or mark it as reference only.')
+ remember_layout(rows,saved_layout or layout)
  facts_scan(req,rows,layout,work)
 
 
@@ -1191,6 +1916,9 @@ def readable_reference(ref,work):
  return out
 
 def colour(req,rows,work):
+ if req.get('reflectionTreatment','off')!='off':
+  reduce_vinyl_reflections(req,rows)
+  return
  import scan_colour as C
  ref=Path(req.get('reference','')).expanduser()
  if not ref.is_file():raise ValueError('First choose your own photo or a Discogs reference photo.')
@@ -1221,6 +1949,89 @@ def colour(req,rows,work):
  if not files:raise ValueError('No color suggestions were made. Choose a source image too.')
  colour_metadata(ref,strength,scope,rows,files,lightness=lightness,vividness=vividness)
  emit('complete',message=f"{len(files)} new color cop{'ies' if len(files)!=1 else 'y'} saved. See New Colors; the originals are kept.",path=str(output))
+
+def reduce_vinyl_reflections(req,rows):
+ import tempfile
+ from PIL import Image
+ from scan_cutout import already_cut
+ from scan_vinyl_glare import correct_shared_exports
+
+ mode=req.get('reflectionTreatment')
+ if req.get('scope')!='vinyl' or mode not in ('black','clear','colored'):
+  raise ValueError('Choose a vinyl type to reduce reflections.')
+ wanted={Path(path).resolve() for path in req.get('reflectionTargets',[])}
+ refine={Path(path).resolve() for path in req.get('reflectionRefineTargets',[])} & wanted
+ rows=[row for row in rows if not row.get('reference') and not row.get('partial')]
+ sides=('sidea','sideb','sidec','sided')
+ available={Path(row['path']):row['part'] for row in rows if row['part'] in sides}
+ if not wanted or not wanted.issubset(available):
+  raise ValueError('First check the cut-out vinyl sides you want to adjust.')
+
+ pairs=[]
+ for folder in dict.fromkeys(path.parent for path in available if path in wanted):
+  for parts in (sides[:2],sides[2:]):
+   candidates=[[path for path,part in available.items() if part==side and path.parent==folder] for side in parts]
+   if not any(path in wanted for group in candidates for path in group):continue
+   if any(len(group)!=1 for group in candidates):
+    raise ValueError('Add both matching sides of one record from the same folder.')
+   pair=[group[0] for group in candidates]
+   names=[re.match(r'(.+)_side[abcd](?:'+scan_legacy.COLOUR_COPY+r')?(?:_\d+)?$',path.stem,re.I) for path in pair]
+   if all(names) and names[0][1].casefold()!=names[1][1].casefold():
+    raise ValueError('These filenames indicate two different records. Choose matching sides.')
+   pairs.append((folder,pair))
+
+ files=[]
+ for folder,pair in pairs:
+  if STOPPED.is_set():break
+  dpis=[];label_radii=[]
+  for path in pair:
+   if path.suffix.lower()!='.png':raise ValueError('Use the cut-out PNGs from Process Scans.')
+   with Image.open(path) as image:
+    if image.mode!='RGBA':raise ValueError('Use the cut-out PNGs from Process Scans.')
+    dpi=image.info.get('dpi',())
+    if len(dpi)!=2 or not (72<dpi[0]<=4800 and abs(dpi[0]-dpi[1])<.1):
+     raise ValueError('The PNG must have a valid scan resolution.')
+    alpha=image.getchannel('A');alpha.thumbnail((1400,1400))
+    if already_cut(alpha) is None:raise ValueError('The vinyl sides need a round, transparent cutout.')
+    dpis.append(round(dpi[0]) if abs(dpi[0]-round(dpi[0]))<.05 else dpi[0])
+   label=path.with_name(path.stem+'_label.png')
+   if label.is_file():
+    with Image.open(label) as image:
+     label_dpi=image.info.get('dpi',())
+     if len(label_dpi)==2 and label_dpi[0]>72 and max(image.size)/min(image.size)<1.02:
+      label_radii.append(max(image.size)*25.4/(2*label_dpi[0]))
+  selected=[index for index,path in enumerate(pair) if path in wanted]
+  refined=[index for index,path in enumerate(pair) if path in refine]
+  emit('status',message='Comparing reflections on both sides…')
+  emit('progress',fraction=None,phase='Measuring reflections')
+  with tempfile.TemporaryDirectory(prefix='.sleeve-reflections-',dir=folder) as spool:
+   staged=[Path(spool)/path.name for path in pair]
+   for source,copy in zip(pair,staged):shutil.copyfile(source,copy)
+   evidence=correct_shared_exports(staged,dpis,label_radii=label_radii,
+                                  dark_mode='reconstruct' if mode=='black' else None,
+                                  refine=selected if mode=='clear' else refined,
+                                  refine_inner=refined if mode=='clear' else (),
+                                  colored=mode=='colored')
+   if not evidence:
+    emit('warning',message=f'{pair[0].name} and {pair[1].name}: no matching reflection could be confirmed.')
+    continue
+   if STOPPED.is_set():break
+   for index in selected:
+    source=pair[index];destination=next_colour_path(source,folder)
+    staged[index].replace(destination)
+    item={'path':str(destination),'source':str(source),'part':available[source],'partial':False,
+          'applied':'Reduced reflections','vinyl_glare':evidence[index]}
+    files.append(item)
+    emit('outputs',files=[item])
+ if files:
+  for folder in {Path(item['source']).parent for item in files}:
+   output=[item for item in files if Path(item['source']).parent==folder]
+   metadata=folder/'.sleeve'/'colour'/uuid.uuid4().hex
+   metadata.mkdir(parents=True)
+   (metadata/'Studio-processing.json').write_text(json.dumps({'action':'colour','reflectionTreatment':mode,'outputs':output},indent=2))
+ else:
+  emit('complete',message='No reflection correction was confirmed.');return
+ emit('complete',message=f'{len(files)} reflection-adjusted copies saved.',path=str(Path(files[0]['path']).parent))
 
 def same_pixels(a,b):
  from PIL import Image,ImageChops
@@ -1278,7 +2089,10 @@ def names_preview(req,rows):
   # a separate label is called '…_sidea_label' during processing; renaming gives the same name
   side_part=re.fullmatch(r'label([abcd])',part)
   name=(N.release_name(url,'side'+side_part[1],req.get('variant',''),req.get('year',''))+'_label' if side_part else N.release_name(url,part,req.get('variant',''),req.get('year','')))+p.suffix.lower()
-  base=Path(name);i=2
+  base=Path(name)
+  occurrence=row.get('occurrence') if part=='insert' else None
+  if isinstance(occurrence,int) and occurrence>1:name=base.stem+'_'+str(occurrence)+base.suffix
+  i=2
   while name.casefold() in used:name=base.stem+'_'+str(i)+base.suffix;i+=1
   used.add(name.casefold());st=p.stat();proposals.append({'source':str(p),'newName':name,'part':part,'size':st.st_size,'mtime':st.st_mtime_ns})
  emit('names',rows=proposals);emit('complete',message='Names fetched. Check the suggestion before saving.')
@@ -1305,7 +2119,10 @@ def names_apply(req,rows):
  output=job_folder(req,'New Names');emit('destination',path=str(output));mapping={}
  for src,name in checked:
   dst=output/name;temporary=output/('.copy-'+uuid.uuid4().hex+dst.suffix);independent_copy(src,temporary);os.replace(temporary,dst);mapping[str(dst)]=str(src)
- files=report_outputs(output,mapping,parts={row['newName']:row['part'] for row in proposals if row.get('part') in PARTS})
+ occurrences={row['path']:row['occurrence'] for row in rows if row.get('part')=='insert'
+              and isinstance(row.get('occurrence'),int) and row['occurrence']>0}
+ files=report_outputs(output,mapping,parts={row['newName']:row['part'] for row in proposals if row.get('part') in PARTS},
+                      occurrences=occurrences)
  (output/'Name-changes.json').write_text(json.dumps(proposals,ensure_ascii=False,indent=2))
  emit('complete',message=f'{len(files)} copies saved with new names.',path=str(output))
 
@@ -1321,6 +2138,40 @@ def component_quality(path):
     return [str(note) for note in record.get('quality',[]) if note]
  return []
 
+def disc_outline(image):
+ image.thumbnail((1400,1400));mask=numpy.asarray(image.getchannel('A'))>128
+ contours,_=cv2.findContours(mask.astype(numpy.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_NONE)
+ if not contours:raise ValueError('No visible disc in the transparency mask.')
+ contour=max(contours,key=cv2.contourArea)
+ if len(contour)<5:raise ValueError('The round edge couldn’t be measured.')
+ (cx,cy),(a,b),angle=cv2.fitEllipse(contour)
+ return mask,(cx,cy),(a,b)
+
+
+def verify_cd_opening(result):
+ from PIL import Image
+ try:
+  with Image.open(result['path']) as image:
+   if 'A' in image.getbands():
+    mask,(x,y),(a,b)=disc_outline(image)
+    if cd_centre_open(mask,x,y,(a+b)/4):return
+ except (OSError,ValueError,cv2.error):
+  incomplete_check(result,'The CD centre could not be measured in the saved file.')
+  return
+ incomplete_check(result,'No enclosed transparent CD centre detected.')
+
+
+def cd_centre_open(mask,cx,cy,radius):
+ # Flood only the transparent component containing the fitted centre.
+ x,y=round(cx),round(cy)
+ h,w=mask.shape
+ if radius<=0 or not (0<=x<w and 0<=y<h) or mask[y,x]:return False
+ transparent=(~mask).astype(numpy.uint8)
+ area,_,_,(left,top,width,height)=cv2.floodFill(transparent,None,(x,y),2)
+ return bool(left>0 and top>0 and left+width<w and top+height<h
+             and min(width,height)>=.10*radius and area>=.008*radius**2)
+
+
 def audit_files(req,files,action):
  from PIL import Image
  import numpy as np,cv2
@@ -1334,29 +2185,39 @@ def audit_files(req,files,action):
   emit('progress',fraction=None,index=i+1,total=len(files),phase='Final check')
   emit('status',message=f'File check {i+1} of {len(files)}: {p.name}')
   result={'path':str(p),'readable':False,'part':part,'round':None,'missingInteriorPercent':None,
-          'namesApplied':action=='namesApply' or (action=='scan' and bool(req.get('discogs')) and req.get('useNames',True) and not any('name via Discogs failed' in w for w in JOB_WARNINGS)),
+          'namesApplied':action=='namesApply' or (action=='scan' and bool(file.get('namesApplied'))),
           'colourApplied':action=='colour','colourKnown':action in ('scan','colour'),'message':''}
   try:
    before=p.stat()
    result['signature']=f'{before.st_size}:{before.st_mtime_ns//10**9}:{before.st_mtime_ns%10**9}'
-   with Image.open(p) as image:result.update(width=image.width,height=image.height);image.verify()
-   if part.startswith('side') or part.startswith('cd'):
-    with Image.open(p) as image:
+   with Image.open(p) as image:
+    result.update(width=image.width,height=image.height)
+    image.verify()
+   # Container checks alone miss truncated TIFF/JPEG pixel data.
+   with Image.open(p) as image:
+    for frame in range(getattr(image,'n_frames',1)):
+     image.seek(frame)
+     image.load()
+    if part.startswith('side') or part.startswith('cd'):
+     if image.tell():image.seek(0)
      if 'A' in image.getbands():
-      image.thumbnail((1400,1400));mask=np.asarray(image.getchannel('A'))>128
-      contours,_=cv2.findContours(mask.astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_NONE)
-      if not contours:raise ValueError('No visible disc in the transparency mask.')
-      contour=max(contours,key=cv2.contourArea)
-      if len(contour)<5:raise ValueError('The round edge couldn’t be measured.')
-      (cx,cy),(a,b),angle=cv2.fitEllipse(contour)
+      mask,(cx,cy),(a,b)=disc_outline(image)
       result['round']=bool(min(a,b)>0 and max(a,b)/min(a,b)<1.005)
       yy,xx=np.ogrid[:mask.shape[0],:mask.shape[1]];radius=(a+b)/4;distance=np.hypot(xx-cx,yy-cy)
+      if part in CD_DISC_PARTS:
+       # Require a central opening separated from the background by the disc.
+       result['centreOpen']=cd_centre_open(mask,cx,cy,radius)
       annulus=(distance>.32*radius)&(distance<.97*radius)
       missing=float(100*(annulus&~mask).sum()/max(1,annulus.sum()))
       result['missingInteriorPercent']=round(missing,4)
       if missing>=.2:result['message']=f'About {missing:.1f}% is missing inside the disc; check the source image.'
       elif not result['round']:result['message']='The outer edge wasn’t measured as reliably round.'
      else:result['message']='Roundness can’t be measured automatically without a transparent crop.'
+   if action=='scan' and req.get('discogs') and req.get('useNames',True) and not result['namesApplied']:
+    emit('warning',message=f'{p.name}: Discogs file name not confirmed. Check the saved name.')
+   if part in CD_DISC_PARTS and not result.get('centreOpen'):
+    result['centreOpen']=False
+    result['message']=' '.join(filter(None,[result['message'],'No enclosed transparent CD centre detected.']))
    after=p.stat()
    if before.st_size!=after.st_size or before.st_mtime_ns!=after.st_mtime_ns:raise ValueError('The file changed during the check.')
    result['signature']=f'{after.st_size}:{after.st_mtime_ns//10**9}:{after.st_mtime_ns%10**9}'
@@ -1486,7 +2347,7 @@ def main():
  req=json.loads(Path(sys.argv[1]).read_text());work=Path(sys.argv[1]).parent
  import cv2,PIL,numpy
  action=req.get('action')
- global TAG_SRGB;TAG_SRGB=action in ('scan','colour')
+ global TAG_SRGB;TAG_SRGB=action in ('scan','colour') and req.get('reflectionTreatment','off')=='off'
  if action=='releaseAdvice':
   import scan_release_advice as A
   def recognize_command(command):

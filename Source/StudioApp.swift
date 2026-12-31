@@ -375,7 +375,7 @@ struct StudioView: View {
     }
     var saveControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            sectionTitle(model.mode == .colour ? "03" : "04",model.mode == .colour ? "Save New Color" : "Save")
+            sectionTitle(model.mode == .colour ? "03" : "04",model.mode == .colour ? (model.reflecting ? "Save Copies" : "Save New Color") : "Save")
             if model.mode == .colour {
                 Label("Next to the source images",systemImage:"folder")
             } else {

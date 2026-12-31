@@ -18,6 +18,10 @@ rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
 "$sleeve_swiftc" -sdk "$sleeve_sdk" -plugin-path "$sleeve_plugins" -module-cache-path "$sleeve_module_cache" -target arm64-apple-macosx14.0 -O Resources/Tools/sleeve_ocr.swift -o "$APP/Contents/Resources/Tools/sleeve_ocr_vision" -framework Vision -framework AppKit
 /bin/cp Resources/Tools/cd_ocr/dispatch "$APP/Contents/Resources/Tools/sleeve_ocr"
 /bin/chmod 755 "$APP/Contents/Resources/Tools/sleeve_ocr"
+runtime="$APP/Contents/Resources/ImageRuntime"
+zsh scripts/bundle-runtime.sh "$runtime" >&2
+text_runtime="$APP/Contents/Resources/TextRuntime"
+zsh scripts/bundle-text-runtime.sh "$text_runtime" >&2
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,8 +34,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>UTExportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>com.repriselabs.sleeve-project</string><key>UTTypeDescription</key><string>Sleeve project</string><key>UTTypeConformsTo</key><array><string>com.apple.package</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>sleeveproject</string></array></dict></dict></array>
 <key>UTImportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>nl.anoukmusic.scan-project</string><key>UTTypeDescription</key><string>Legacy scan project</string><key>UTTypeConformsTo</key><array><string>com.apple.package</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>anoukproject</string></array></dict></dict></array>
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Sleeve-project</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSItemContentTypes</key><array><string>com.repriselabs.sleeve-project</string><string>nl.anoukmusic.scan-project</string></array><key>LSTypeIsPackage</key><true/></dict></array>
-<key>CFBundleVersion</key><string>110</string>
-<key>CFBundleShortVersionString</key><string>0.5.101</string>
+<key>CFBundleVersion</key><string>116</string>
+<key>CFBundleShortVersionString</key><string>0.5.102</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -48,8 +52,14 @@ PLIST
 sleeve_keychain="$HOME/Library/Keychains/sleeve-signing.keychain-db"
 if [[ -f "$sleeve_keychain" ]]; then
   /usr/bin/security unlock-keychain -p "" "$sleeve_keychain"
+  zsh scripts/sign-runtime.sh "$runtime" --keychain "$sleeve_keychain" --sign "Sleeve Signing"
   /usr/bin/codesign --force --deep --keychain "$sleeve_keychain" --sign "Sleeve Signing" "$APP"
 else
+  zsh scripts/sign-runtime.sh "$runtime" --sign -
   /usr/bin/codesign --force --deep --sign - "$APP"
 fi
+/usr/bin/codesign --verify --deep --strict "$APP"
+"$runtime/bin/python3.11" -IB scripts/verify-runtime.py >&2
+"$runtime/bin/python3.11" -IB scripts/verify-text-runtime.py "$text_runtime" >&2
+/usr/bin/codesign --verify --deep --strict "$APP"
 printf '%s\n' "$APP"

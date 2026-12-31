@@ -52,6 +52,24 @@ def fetch(url):
     return scan_net.fetch(url)
 
 
+_PRINT_COLOUR = re.compile(
+    r'\b(?:' + '|'.join(map(re.escape, COLOURS)) +
+    r')[\s-]+(?:foil[\s-]+)?(?:text|lettering|typography|typeface|printing|print|ink|letters)\b',
+    re.I)
+
+
+def vinyl_description(text):
+    """Exclude ink colours from the medium description, preserving Discogs display text."""
+    return _PRINT_COLOUR.sub('', text or '').strip(' ,/;')
+
+
+def vinyl_colour(fm):
+    fields = [*(fm.get('descriptions') or []), fm.get('text')]
+    words = {token for field in fields for token in
+             re.split(r'[\s,/;]+', vinyl_description(field).lower())}
+    return next((k for k in COLOURS if k in words), 'black')
+
+
 def release_name(url, part, extra='', year=''):
     m = re.search(r'/release/(\d+)', url)
     if not m:
@@ -85,8 +103,8 @@ def release_name(url, part, extra='', year=''):
         label = 'goldilox'                              # Anouk on Universal = own label Goldilox
     country = '' if fmt == 'vinyl' else (COUNTRIES.get(r.get('country') or '', slug(r.get('country'))) or 'netherlands')   # empty = netherlands
     colour = next((k for k in COLOURS if k in desc), '')
-    if fmt == 'vinyl' and not colour:
-        colour = 'black'
+    if fmt == 'vinyl':
+        colour = vinyl_colour(fm)
     promo = 'promo' in desc
     if promo and fmt in ('cd', 'cdsingle', 'maxicd', 'cdr'):
         fmt, promo = 'promocd', False               # as in the existing names

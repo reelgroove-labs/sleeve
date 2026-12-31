@@ -148,7 +148,7 @@ def overlaps(a,b,slack):
     return a[0]<=b[1]+slack and b[0]<=a[1]+slack
 
 
-def combine_marks(output, source, ppm, pad):
+def combine_marks(output, source, ppm, pad, *, local_edge=False):
     for mark in source:
         mark['span_px']=[int(x)-pad for x in mark['span_px']]
         mark['point_px']=[int(v)-pad for v in mark['point_px']]
@@ -160,17 +160,68 @@ def combine_marks(output, source, ppm, pad):
             continue
         matching=[m for m in source if m['side']==side and overlaps(m['span_px'],span,1.35*ppm)
                   and SequenceMatcher(None,normalize(mark['text']),normalize(m['text'])).ratio()>=.42]
+        if local_edge:
+            # At a sloped corner, the first opaque pixel on a row may be
+            # halfway along the neighbouring side. Keep the export warning
+            # but never use such a distant pixel to certify or extend it.
+            axis = 0 if side in ('left','right') else 1
+            matching = [m for m in matching
+                        if abs(m['point_px'][axis]-mark['point_px'][axis]) <= 1.5*ppm]
         if matching:
             raw=min(matching,key=lambda m:m['gap_mm'])
             mark['source_glyph_gap_mm']=raw['gap_mm']
             mark['kind']='possible_clipped_print' if raw['gap_mm']<-.09 else 'tight_margin'
             mark['source_point_px']=raw['point_px']
+            mark['same_source_text']=normalize(raw['text'])==normalize(mark['text'])
         else:
             mark['kind']='tight_margin'
         checked.append(mark)
     # Do not infer truncated text from an unmatched OCR line in scanner
     # surround, a seam, or a differently oriented line on a neighboring panel.
     return checked
+
+
+def verified_tight_margin(mark, dpi):
+    """Keep a small margin as a note when the same ink is clear in both views."""
+    if (mark['kind'] != 'tight_margin' or not dpi
+            or not (mark.get('same_source_text') or mark.get('source_glyphs_verified'))):
+        return False
+    gap = mark['gap_mm']
+    raw = mark['source_glyph_gap_mm']
+    minimum = max(.10, 2.5 * 25.4 / dpi)
+    return min(gap, raw) >= minimum and abs(gap - raw) <= .12
+
+
+def plain_print_raster(mark, edges, source, ppm, *, maxi=False):
+    """Reject an unmatched miniature OCR region on demonstrably uniform halftone."""
+    if mark['kind'] != 'tight_margin' or 'source_glyph_gap_mm' in mark:
+        return False
+    low, high = mark['span_px']
+    if high-low > (5 if maxi else 1.65)*ppm:
+        return False
+    turn = SIDES.index(mark['side'])
+    depth = edges[turn].depth
+    if turn in (2, 3):
+        low, high = len(depth)-1-high, len(depth)-1-low
+    guard = round(1.05*ppm)
+    if low < guard or high >= len(depth)-guard:
+        return False
+    columns = np.arange(low-guard, high+guard+1)
+    normal = np.arange(max(1,round(.04*ppm)), round(1.12*ppm))
+    raw, covered, pad = source
+    rows = (depth[columns]+pad)[None, :]+normal[:, None]
+    columns = columns[None, :]+pad
+    if not np.rot90(covered,turn)[rows,columns].all():
+        return False
+    patch = cv.cvtColor(np.rot90(raw,turn)[rows,columns],cv.COLOR_BGR2LAB).astype('float32')
+    smooth = cv.GaussianBlur(patch, (0,0), max(1.1,.10*ppm))
+    texture = np.linalg.norm(patch-smooth, axis=2)
+    variation = np.linalg.norm(smooth-np.median(smooth, axis=(0,1)),axis=2)
+    if high-low > 1.65*ppm:
+        # A long spurious OCR box needs strong raster on every part of it.
+        if any(np.median(tile) < 10 for tile in np.array_split(texture, 6, axis=1)):
+            return False
+    return bool(np.median(texture) >= 7 and np.quantile(variation,.98) <= 16 and variation.max() <= 20)
 
 
 def side_changes(image, edges, source, marks, ppm, excluded):
@@ -218,13 +269,13 @@ def clearance_at_ink(mask, findings, side, origin, ppm):
     return min(clearance) if clearance else None
 
 
-def verify_text_margin(path, scans, dpi, *, excluded=(), allow_repair=True, ocr=OCR):
+def verify_text_margin(path, scans, dpi, *, excluded=(), allow_repair=True, ocr=OCR, card_back=False, maxi=False):
     from scan_paper_border_review import assessment, observations, save
     ppm=(dpi or 0.)/25.4
     image=cv.imread(str(path),cv.IMREAD_UNCHANGED)
     if (image is None or image.ndim!=3 or image.shape[2] not in (3,4)
             or image.dtype not in (np.uint8,np.uint16) or not 5<=ppm<=78 or not Path(ocr).is_file()):
-        return dict(status='unmeasured',findings=[])
+        return dict(status='unmeasured',findings=[],reason='Image, resolution or OCR unavailable')
     repair_ok=allow_repair and image.dtype==np.uint8 and image.shape[0]*image.shape[1]<=35_000_000
     if image.dtype==np.uint16:
         image=np.uint8(image>>8)
@@ -241,25 +292,28 @@ def verify_text_margin(path, scans, dpi, *, excluded=(), allow_repair=True, ocr=
     # Source OCR is only used to corroborate a close glyph found in the PNG.
     # A line that exists only on an adjacent panel or on the scanner cannot
     # justify changing this export.
-    edges,data=observations(image,scans,ppm,revision=True) if output and len(scans)==1 else (None,None)
+    frames=[] if card_back else None
+    edges,data=observations(image,scans,ppm,revision=True,registration=frames) if output and len(scans)==1 else (None,None)
     pad=0
     if data is not None:
         raw,covered,pad=data
         source_outline=np.pad(mask,pad)
         raw_marks,source_lines,source_failed=find_marks(cv.cvtColor(raw,cv.COLOR_BGR2GRAY),covered,
                                                         source_outline,ppm,ocr,deadline,source=True,excluded=excluded)
-    findings=combine_marks(output,raw_marks,ppm,pad)
+    findings=combine_marks(output,raw_marks,ppm,pad,local_edge=card_back)
+    if data is not None and not (failed or source_failed):
+        findings=[mark for mark in findings if not plain_print_raster(mark,edges,data,ppm,maxi=maxi)]
     report=dict(status='doubt' if findings else ('checked' if lines or source_lines else 'unmeasured'),
                 findings=findings,recognized_export_regions=lines,recognized_source_regions=source_lines,
                 unread_rotations=failed+source_failed)
-    if not findings or not repair_ok or data is None or time.monotonic()>=deadline:
+    if failed or source_failed or not findings or not repair_ok or data is None or time.monotonic()>=deadline:
         return report
     if not any('source_glyph_gap_mm' in mark for mark in findings):
         return report
     for fixed,origin,side,shift,previous_types in side_changes(image,edges,data,findings,ppm,excluded):
         if not any(m['side']==side and 'source_glyph_gap_mm' in m for m in findings):
             continue
-        measures,_=observations(fixed,scans,ppm)
+        measures,new_source=observations(fixed,scans,ppm,revision=True)
         if measures is None:
             continue
         edge_check=assessment(measures,ppm,excluded)
@@ -271,7 +325,14 @@ def verify_text_margin(path, scans, dpi, *, excluded=(), allow_repair=True, ocr=
             continue
         new_mask=fixed[:,:,3]>=128
         observed,_,failures=find_marks(grey_export(fixed),new_mask,new_mask,ppm,ocr,time.monotonic()+8.,excluded=excluded)
-        final=combine_marks(observed,[],ppm,0)
+        new_raw_marks=[]
+        new_pad=0
+        if observed and new_source is not None:
+            raw,covered,new_pad=new_source
+            new_raw_marks,_,source_failures=find_marks(cv.cvtColor(raw,cv.COLOR_BGR2GRAY),covered,np.pad(new_mask,new_pad),
+                                         ppm,ocr,time.monotonic()+8.,source=True,excluded=excluded)
+            if source_failures:continue
+        final=combine_marks(observed,new_raw_marks,ppm,new_pad,local_edge=card_back)
         old_gap=min(m['gap_mm'] for m in findings if m['side']==side)
         verified_gap=clearance_at_ink(new_mask,findings,side,origin,ppm)
         if verified_gap is None:
@@ -292,4 +353,35 @@ def verify_text_margin(path, scans, dpi, *, excluded=(), allow_repair=True, ocr=
                       repaired=dict(side=side,restored_mm=shift,previous_gap_mm=old_gap,current_gap_at_least_mm=round(new_gap,3)),
                       size_mm=[round(pixels/ppm,1) for pixels in fixed.shape[1::-1]], border_after=edge_check)
         return report
+    if frames and 'bottom' not in excluded:
+        from scan_card_text_edge import recover_bottom_text
+
+        measured=recover_bottom_text(image,edges,data,frames[0],scans,findings,ppm,excluded)
+        if measured is not None:
+            fixed,edge_check,repair,ink=measured
+            mask=fixed[:,:,3]>=128
+            observed,_,failures=find_marks(grey_export(fixed),mask,mask,ppm,ocr,time.monotonic()+8.,excluded=excluded)
+            final=combine_marks(observed,[],ppm,0)
+            unaffected=[m for m in findings if m['side']!='bottom']
+            if not failures and all(m['side']=='bottom' or any(m['side']==n['side'] for n in unaffected) for m in final):
+                # The OCR box may include halftone or shadow at the edge.
+                # Report the registered glyphs where they cover that same line.
+                columns,distances=ink
+                bottom=mask.shape[0]-1-mask[::-1].argmax(axis=0)
+                for mark in final:
+                    if mark['side']!='bottom':
+                        continue
+                    left,right=mark['span_px']
+                    within=np.flatnonzero((columns>=left)&(columns<=right))
+                    if within.size<40 or np.ptp(columns[within])<min(.6*ppm,.40*(right-left)):
+                        continue
+                    index=within[np.argmin(distances[within])]
+                    x=int(columns[index])
+                    gap=round(float(distances[index])/ppm,3)
+                    mark.update(gap_mm=gap,source_glyph_gap_mm=gap,source_glyphs_verified=True,
+                                point_px=[x,int(round(bottom[x]-distances[index]))])
+                save(Path(path),fixed,opaque)
+                remaining=unaffected+[m for m in final if m['side']=='bottom' and m['gap_mm']<MIN_MM]
+                report.update(status='doubt' if remaining else 'checked',findings=remaining,repaired=repair,
+                              size_mm=[round(pixels/ppm,1) for pixels in fixed.shape[1::-1]],border_after=edge_check)
     return report

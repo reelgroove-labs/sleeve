@@ -1,9 +1,11 @@
 """A failed part is retried and completed output is recovered before final adjustments."""
+import io
 import json
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
 import sys
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources'))
 import studio_bridge as bridge
@@ -100,3 +102,58 @@ with tempfile.TemporaryDirectory() as temporary:
     assert (Path(recovered['seamDetails']) / 'seam.png').read_bytes() == b'seam evidence'
 
 print('Scan resume: completed parts reused, failed parts retried, changed inputs rejected; evidence preserved.')
+
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    rows = []
+    for number in (1, 2):
+        source = root / f'booklet-{number}.tif'
+        Image.new('RGB',(160,160),'white').save(source, dpi=(600,600))
+        rows.append({'path': str(source), 'group': '1', 'part': 'insert'})
+    events = []
+    atlases = []
+    checked = io.BytesIO()
+    Image.new('RGB', (160, 160), 'white').save(checked, format='PNG', dpi=(600, 600))
+    checked_png = checked.getvalue()
+
+    def booklet_worker(req, part, files, output, work, *args):
+        work.mkdir(parents=True)
+        stitch = work / 'stitched.png'
+        stitch.write_bytes(b'stitched source')
+        atlases.append(stitch)
+        destination = output / 'insert.png'
+        destination.write_bytes(b'first crop')
+        return {'part': part, 'scans': files, 'path': str(destination), 'verdict': 'GOOD', 'dpi': 600,
+                'upright': {'verdict': 'GOOD', 'rotate_clockwise': 0},
+                'booklet_stitch_work': str(work), 'booklet_stitch_check': {'path': str(stitch)}}
+
+    def verify_booklet(result, **options):
+        stitch = Path(result['booklet_stitch_check']['path'])
+        image = Path(result['path'])
+        assert stitch.read_bytes() == b'stitched source'
+        assert not (image.parent / FOLDER / '0').exists()
+        image.write_bytes(checked_png)
+        result['paper_border_audit'] = {'status': 'verified'}
+
+    with patch.object(bridge, 'facts_part', booklet_worker), patch.object(bridge, 'verify_paper_file', verify_booklet), \
+         patch.object(bridge, 'warm_up_text_recognition'), patch.object(bridge, 'release_resolution', return_value=(600, False)), \
+         patch.object(bridge, 'emit', side_effect=lambda event, **values: events.append((event, values))):
+        bridge.scan({'format': 'vinyl', 'output': str(root)},rows,root / 'work')
+    destination = Path(next(values['path'] for event, values in events if event == 'destination'))
+    pending = destination / FOLDER / '0'
+    assert (pending / 'insert.png').read_bytes() == checked_png
+    assert 'booklet_stitch' not in (pending / 'result.json').read_text()
+    assert not atlases[0].parent.exists()
+    events.clear()
+    with patch.object(bridge, 'facts_part', side_effect=AssertionError('unexpected fresh crop')), \
+         patch.object(bridge, 'verify_paper_file', side_effect=AssertionError('lost overlap evidence')), \
+         patch.object(bridge, 'release_resolution', return_value=(600, False)), \
+         patch.object(bridge, 'emit', side_effect=lambda event, **values: events.append((event, values))):
+        bridge.scan(dict(format='vinyl', output=str(root), resumeFrom=str(destination)), rows, root / 'again')
+    resumed = Path(next(values['path'] for event, values in events if event == 'destination'))
+    saved = json.loads((resumed / 'Studio-processing.json').read_text())['results'][0]
+    assert saved['verdict'] == 'GOOD' and saved['paper_border_audit']['status'] == 'verified'
+    assert saved['vinyl_export_check']['status'] == 'checked'
+    assert (resumed / 'insert.png').read_bytes() == checked_png
+    assert any(event == 'outputs' for event, _ in events)
+    print('Booklet stitch available during final source check, then removed; resume uses checked PNG.')

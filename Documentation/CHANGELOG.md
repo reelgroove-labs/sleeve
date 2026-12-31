@@ -1,3 +1,14 @@
+# 0.5.102 — Source checks for sleeves and labels
+
+- Use the same built-in image components and offline text reader for CD and vinyl scans on every Mac, including after updates.
+- Keep fine printed artwork at a maxi sleeve edge when the scan confirms the surrounding paper.
+- Check the printed CD rim at the transparency boundary to avoid rounding errors on small scans.
+- Use printed side information to group vinyl scans when several releases are processed at once.
+- Check cardboard sleeve cuts against the scan and retain tight printed margins.
+- Distinguish round printed extras from CDs and isolate stickers from cover artwork.
+- Confirm CD orientation from printed credits when the reference photo is tilted.
+- Keep the confirmed spindle opening when exporting a label from the assembled vinyl side.
+
 # 0.5.101 — Source checks for CD artwork
 
 - Check cover cuts against the source, recover proven paper and warn about tight text margins.

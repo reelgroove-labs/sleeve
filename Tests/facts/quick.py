@@ -14,7 +14,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REF = json.loads(Path(__file__).with_name('reference.json').read_text())
 SCANS = Path(os.environ.get('SLEEVE_TESTSCANS') or Path.home() / 'Desktop')
-PY = Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3'
 CACHE = Path.home() / 'Library/Caches/com.repriselabs.Sleeve/reference/choice'
 STITCH_FILES = ('scan_stitch.py', 'scan_blend.py', 'scan_fields.py', 'scan_memory.py', 'scan_progress.py', 'scan_dpi.py', 'scan_edges.py', 'scan_cutout.py')
 HOOK = """        if os.environ.get('STITCH_CHOICE_ONLY'):
@@ -65,7 +64,7 @@ def choice_map(tools, chash, name, tag, part, files):
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='sleeve-quick-'))
     try:
-        cmd = [str(PY if PY.exists() else sys.executable), str(Path(tools) / 'scan_stitch.py'), str(work / 'x.png'), *files, '--shape', 'raw', '--small']
+        cmd = [sys.executable, str(Path(tools) / 'scan_stitch.py'), str(work / 'x.png'), *files, '--shape', 'raw', '--small']
         if part in DISC:
             cmd.append('--record-part')
         r = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, STITCH_CHOICE_ONLY=str(out)), timeout=3600)

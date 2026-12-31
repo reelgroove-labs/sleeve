@@ -2,7 +2,7 @@
 import csv
 import io
 import os
-import shutil
+from cd_ocr.location import word_reader
 import subprocess
 import sys
 
@@ -101,7 +101,7 @@ def upright_score(image):
     ok,encoded = cv.imencode('.png',image)
     if not ok:
         raise ValueError('De oriëntatiepreview kon niet worden gemaakt.')
-    executable = shutil.which('tesseract', path=os.defpath+':/opt/homebrew/bin:/usr/local/bin')
+    executable = word_reader()
     if executable is None:
         return 0.
     recognized = subprocess.run([executable, 'stdin', 'stdout', '--psm', '11', 'tsv'],

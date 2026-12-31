@@ -132,13 +132,11 @@ struct StudioPixelReview: View {
         guard let tool = Bundle.main.resourceURL?.appendingPathComponent("Tools/scan_review_tiles.py") else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let runtime = support.appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
         var sources = item.scans ?? []
         if sources.isEmpty, let source = item.source { sources = [source.path] }
         let round = ["cd", "cd1", "cd2"].contains(item.part) || item.part.hasPrefix("side") || item.part.hasPrefix("label")
         let process = Process()
-        process.executableURL = fm.isExecutableFile(atPath: runtime.path) ? runtime : URL(fileURLWithPath: "/usr/bin/python3")
+        try SleeveImageRuntime.configure(process)
         let options = (round ? ["--round"] : []) + (item.seamDetails.map { ["--seams", $0] } ?? [])
         process.arguments = [tool.path] + options + [item.url.path, folder.path] + sources
         process.standardOutput = FileHandle.nullDevice

@@ -82,10 +82,8 @@ extension StudioModel {
             let request:[String:Any]=["action":"releaseInfo","discogs":link,"inputs":[]]
             let path=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:request).write(to:path)
             let process=Process()
-            let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
-            process.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3")
             process.arguments=[resources.appendingPathComponent("studio_bridge.py").path,path.path]
-            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";process.environment=env
+            try SleeveImageRuntime.configure(process, environment:StudioDiscogsCredential.environment())
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
                 guard let self,self.releaseProcess===process else{return}
@@ -138,7 +136,7 @@ extension StudioModel {
             let others=savedReleases().filter{Set($0.files ?? []).isDisjoint(with:Set(files))}
             try? JSONEncoder().encode(others+[saved]).write(to:url)
         }
-        if !unassignedInputs.isEmpty {   // Sleeve fills in by facts what is certain; you drag the rest
+        if !pendingAutomaticScans.isEmpty {   // Sleeve fills in by facts what is certain; you drag the rest
             suggestArrangement()
             DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {[weak self] in if self?.panel==nil {self?.panel = .arrange}}
         }

@@ -581,3 +581,104 @@ def numbered_print_turn(image, tracks, *, unknown_direction=False):
             if result is not None:
                 return result
     return None
+
+
+def parallel_rule_angle(image, *, horizontal=False):
+    """Undirected inclination of at least three separate straight printed rules."""
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if gray.dtype == np.uint16:
+        gray = (gray >> 8).astype(np.uint8)
+    width = min(gray.shape)
+    lines = cv2.createLineSegmentDetector(cv2.LSD_REFINE_NONE).detect(gray)[0]
+    if lines is None:
+        return None
+    segments = lines.reshape(-1, 2, 2) / width
+    centers = segments.mean(1) - .5
+    delta = segments[:, 1] - segments[:, 0]
+    lengths = np.linalg.norm(delta, axis=1)
+    angles = np.degrees(np.arctan2(delta[:, 1], delta[:, 0])).astype(float)
+    radius = np.linalg.norm(centers, axis=1)
+    valid = (lengths >= .064) & (radius < .405) & (radius > .10)
+    votes = []
+    if horizontal:
+        valid &= np.abs((angles+90) % 180-90) < 1.0
+    for seed in angles[valid]:
+        distances = (angles - seed + 90) % 180 - 90
+        indices = np.flatnonzero(valid & (np.abs(distances) < .24))
+        if len(indices) < 3:
+            continue
+        theta = math.radians(seed)
+        offsets = centers @ np.array([-math.sin(theta), math.cos(theta)])
+        rows = []
+        for i in sorted(indices, key=lambda idx: -lengths[idx]):
+            if all(abs(offsets[i]-offsets[j]) > .006 for j in rows):
+                rows.append(i)
+        if len(rows) < 3 or np.ptp(offsets[rows]) < .033:
+            continue
+        angle = (seed + np.median(distances[rows]) + 90) % 180 - 90
+        votes.append((len(rows), float(angle)))
+    if not votes:
+        return None
+    count, slope = max(votes)
+    if any(n >= count-1 and abs((other-slope+90) % 180-90) > .35 for n, other in votes):
+        return None
+    return slope, count
+
+
+def recover_rule_turn(image, render, *, check_photo=False):
+    """Use OCR only to resolve the 180-degree ambiguity, never to set the slope."""
+    import time
+    from scan_disc_text_recovery import tesseract_rows
+
+    reading = parallel_rule_angle(image)
+    if reading is None and check_photo and min(image.shape[:2]) > 1600:
+        # Fine halftone dots split thin rules. Only estimate the axis at a
+        # lower resolution. Recheck the rendered result at native size.
+        reading = parallel_rule_angle(cv2.resize(image, None, fx=.75, fy=.75,
+                                                  interpolation=cv2.INTER_AREA))
+    if reading is None:
+        return None
+    slope, count = reading
+    # A vertical logo or a small difference is not a reason to override a photo.
+    if check_photo and (count < 4 or not 3 < abs(slope) < 87):
+        return None
+    size = 1500
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if gray.dtype == np.uint16:
+        gray = (gray >> 8).astype(np.uint8)
+    h, w = gray.shape
+    matrix = cv2.getRotationMatrix2D((w/2, h/2), slope, size / min(h, w))
+    matrix[:, 2] += ((size-w)/2, (size-h)/2)
+    if check_photo:
+        # Isolate contrasting ink even when its luminance matches the silver substrate.
+        colors = image[:, :, :3]
+        if colors.dtype == np.uint16:
+            colors = (colors >> 8).astype(np.uint8)
+        sample = cv2.cvtColor(cv2.warpAffine(colors, matrix, (size, size)), cv2.COLOR_BGR2LAB)[:, :, 2].copy()
+    else:
+        sample = cv2.warpAffine(gray, matrix, (size, size))
+    y, x = np.ogrid[:size, :size]
+    sample[(x-size/2)**2+(y-size/2)**2 > (.45*size)**2] = 128 if check_photo else 255
+    sample = cv2.adaptiveThreshold(sample, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                  cv2.THRESH_BINARY, 51, 7 if check_photo else 13)
+    deadline = time.monotonic() + 6
+    def support(view):
+        rows = tesseract_rows(view, deadline=deadline)
+        scores = [float(fields[0]) for fields in (row.split('\t') for row in rows)
+                  if len(fields) >= 2 and len(normal(fields[1])) >= 4]
+        strong = sum(score >= .80 for score in scores)
+        if check_photo and strong == 2 and sum(score >= .90 for score in scores) == 2:
+            return sum(score >= .60 for score in scores)
+        return strong
+    up = support(sample)
+    down = support(cv2.rotate(sample, cv2.ROTATE_180))
+    if time.monotonic() >= deadline or max(up, down) < (3 if check_photo else 2) or abs(up-down) < 2:
+        return None
+    correction = round(((180 if down > up else 0) - slope + 180) % 360 - 180, 3)
+    candidate = render(correction) if abs(correction) >= .15 else image
+    if candidate is None:
+        return None
+    final = parallel_rule_angle(candidate, horizontal=True)
+    if final is None or abs(final[0]) > .18:
+        return None
+    return candidate, correction, count, abs(final[0]), max(up, down)

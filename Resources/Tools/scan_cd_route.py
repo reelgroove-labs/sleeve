@@ -303,6 +303,11 @@ def inset_vinyl(img, dpi, diameter_mm):
     return trimmed
 
 
+def confirmed_card_reading(image):
+    from scan_print_readback import card_turn
+    return card_turn(image)
+
+
 def face_orientation(img):
     """Orientation from faces (Apple Vision): a face is upright. Only if there is a large face (the subject, at least
     15% of the width or height), clearly recognised, tilted within 20 degrees of a quarter turn, and all large
@@ -379,32 +384,8 @@ def orient_by_photos(img, photos, disc=False, *, allow_cd_hint=False):
     import scan_discogs as SD
     if not photos:
         return None
-    base = img[:, :, :3] if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    if img.ndim == 3 and img.shape[2] == 4:
-        a_ = img[:, :, 3:4] / 255.0
-        base = (img[:, :, :3] * a_ + 255 * (1 - a_)).astype(np.uint8)
-    k = 1200 / max(base.shape[:2])
-    small = cv2.resize(base, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else base
-    found = SD.matches(small, photos, with_coverage=True)
-    # Sleeve 0.5.53, fact: a match with scale 0 is degenerate (all points on one point), not an orientation.
-    found = [f for f in found if float(np.hypot(f[2][0, 0], f[2][1, 0])) > .05]
-    if not found:
-        return None
-    inliers, _, M, cover = found[0]
-    # A photo that covers only a small piece does not contradict a photo that covers the whole sleeve.
-    rivals = [f for f in found[1:] if not (cover >= .1 and f[3] < .25 * cover)]
-    if inliers < 40 and not (disc and allow_cd_hint and inliers >= 30 and cover >= .15):
-        return None
-    if rivals and rivals[0][0] > .8 * inliers and abs(
-            math.degrees(math.atan2(rivals[0][2][1, 0], rivals[0][2][0, 0])) - math.degrees(math.atan2(M[1, 0], M[0, 0]))) > 10:
-        return None                                        # two photos that disagree
-    ang = math.degrees(math.atan2(M[1, 0], M[0, 0])) % 360  # rotation ours -> photo (clockwise)
-    if not disc:
-        q = round(ang / 90) * 90 % 360
-        if abs(((ang - q + 180) % 360) - 180) > 12:
-            return None                                    # sleeve not on a quarter turn: do not trust it
-        ang = q
-    return ang, inliers
+    found = SD.matches(_small_for_match(img), photos, with_coverage=True)
+    return SD.matched_orientation(found, disc, allow_cd_hint=allow_cd_hint)
 
 
 def vote_orientation(found, min_each=20, min_total=50):
@@ -412,20 +393,13 @@ def vote_orientation(found, min_each=20, min_total=50):
     [(points, photo, transform, coverage)]. At least two different photos with min_each points each on the same
     quarter turn, min_total together, and no photo with min_each points on another quarter turn. Returns degrees or
     None."""
-    best = {}
-    for inl, n_, M, cov in found:
-        if float(np.hypot(M[0, 0], M[1, 0])) <= .05 or inl < min_each:
-            continue
-        if n_ not in best or inl > best[n_][0]:
-            best[n_] = (inl, M)
-    votes = {}
-    for inl, M in best.values():
-        q = round((math.degrees(math.atan2(M[1, 0], M[0, 0])) % 360) / 90) * 90 % 360
-        votes.setdefault(q, []).append(inl)
-    if len(votes) != 1:
+    import scan_discogs as SD
+    votes = [match for match in SD.orientation_matches(found) if match[0] >= min_each]
+    # Voting can only make up for too few points. It must never revive a
+    # rejected strong match or hide disagreement by rounding to 90 degrees.
+    if len(votes) < 2 or votes[0][0] >= 40 or sum(row[0] for row in votes) < min_total:
         return None
-    (q, inls), = votes.items()
-    return q if len(inls) >= 2 and sum(inls) >= min_total else None
+    return SD.agreed_photo_angle(votes)
 
 
 def _small_for_match(img):
@@ -481,11 +455,27 @@ def discogs_orientation(img, discogs, disc=False, *, same_release_only=False, al
     """Orientation from the photos of this release; if those say nothing clear, from the photos of other CD versions
     of the same album (owner's idea, 29 Nov: GF CDX only has photos of 250 px). Returns (degrees, points, source),
     a ConfirmedCDPhoto when its print corroborates a tentative match, or None."""
-    same = orient_by_photos(img, release_photos(discogs), disc, allow_cd_hint=allow_cd_hint)
+    import scan_discogs as SD
+    small = None
+
+    def compare(photos):
+        nonlocal small
+        if not photos:
+            return []
+        if small is None:
+            small = _small_for_match(img)
+        return SD.orientation_matches(SD.matches(small, photos, with_coverage=True))
+
+    release = compare(release_photos(discogs))
+    same = SD.matched_orientation(release, disc, allow_cd_hint=allow_cd_hint)
     if same and same[1] >= 40:
         return same[0], same[1], 'this release'
-    vp = [] if same_release_only else version_photos(discogs)
-    got = orient_by_photos(img, vp, disc)
+    if release and release[0][0] >= 40:
+        # Strong but conflicting evidence on this pressing rules out using
+        # another pressing to choose the direction.
+        return None
+    versions = [] if same_release_only else compare(version_photos(discogs))
+    got = SD.matched_orientation(versions, disc)
     if got:
         return got[0], got[1], 'other versions'
     if same:
@@ -496,12 +486,10 @@ def discogs_orientation(img, discogs, disc=False, *, same_release_only=False, al
             verified = None
         if verified is not None:
             return verified
-    if not disc and vp:
-        import scan_discogs as SD
-        found = SD.matches(_small_for_match(img), vp, with_coverage=True)
-        q = vote_orientation(found)
+    if not disc and versions:
+        q = vote_orientation(versions)
         if q is not None:
-            return q, sum(f[0] for f in found if f[0] >= 20), 'several photos of other versions agree'
+            return q, sum(row[0] for row in versions if row[0] >= 20), 'several photos of other versions agree'
     return None
 
 
@@ -791,21 +779,29 @@ def sticker_route(a, decision, *, round_print=None):
     fitted = None
     if round_print is not None:
         from scan_cd_sheet import refine_sticker_edge
-        from scan_round_print import round_print_opening
+        from scan_round_print import round_print_backing_chroma, round_print_opening
 
         source, outline = round_print
         ppm = dpi / 25.4
         opening = round_print_opening(source, outline, ppm)
         fitted = refine_sticker_edge(source, *outline, ppm, opening=opening)
         if fitted is None:
+            backing = round_print_backing_chroma(source, ppm)
+            if backing is not None:
+                fitted = refine_sticker_edge(source, *outline, ppm, opening=opening, backing_chroma=backing)
+        if fitted is None:
             result.update(verdict='FAILED', why=['the edge of the round print could not be verified at scan resolution'])
             print(json.dumps(result, ensure_ascii=False))
             return
         if opening is not None:
             result['opening_mm'] = round(2 * opening[2] / ppm, 1)
-    elif dpi and a.format.startswith('cd') and a.discogs:
+    elif dpi and a.format.startswith('cd') and (a.local_photo or a.discogs):
         from scan_cd_sheet import crop_round_sticker
-        photos = release_photos(a.discogs)
+
+        # Register the clean cover to locate a sticker laid over the print.
+        # The cover photo cannot establish the sticker's reading direction.
+        local_cover = cv2.imread(a.local_photo, cv2.IMREAD_COLOR) if a.local_photo else None
+        photos = [local_cover] if local_cover is not None else release_photos(a.discogs) if a.discogs else []
         if photos:
             try:
                 fitted = crop_round_sticker(a.scans[0], photos[0], dpi)
@@ -844,6 +840,8 @@ def sticker_route(a, decision, *, round_print=None):
         else:
             result.update(verdict='FAILED', why=st.get('why', ['sticker not found'])); print(json.dumps(result, ensure_ascii=False)); return
     result['why'] += st.get('why', []); result['shape'] = st.get('shape')
+    if 'rim_seen_native' in st:
+        result.update(crop_backend='sticker edge measured at scan resolution', edge_support=st['rim_seen_native'])
     img = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
     words_note = None
     try:
@@ -852,7 +850,7 @@ def sticker_route(a, decision, *, round_print=None):
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
     circle = st.get('shape') == 'circle'
     scheduled = None
-    if fitted is not None and round_print is None and decision.get('rotate') is None:
+    if (fitted is not None or 'rim_seen_native' in st) and round_print is None and decision.get('rotate') is None:
         from scan_cd_sheet import sticker_schedule_turn
         scheduled = sticker_schedule_turn(img)
     if decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
@@ -902,7 +900,17 @@ def sticker_route(a, decision, *, round_print=None):
             dark = dark_sticker_upright(crop, os.path.join(a.work, 'words.json'), a.work)
             if dark:
                 result['upright'] = {k: dark.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
-        if dark:
+        recovered = None
+        if round_print is not None and upright.get('verdict') not in ('GOOD', 'READABLE'):
+            from scan_print_readback import round_turn
+            recovered = round_turn(img, upright.get('rotate_clockwise'))
+        if recovered is not None:
+            from scan_cd_opencv import rotate_disc
+            angle, evidence = recovered
+            img = rotate_disc(img, angle) if angle else img
+            result['upright'] = dict(rotate_clockwise=angle, verdict='GOOD', read_upright=evidence)
+            result['applied'] = 'upright from parallel printed rows confirmed after rotation'
+        elif dark:
             if dark['rotate_clockwise'] in ROTATE:
                 img = cv2.rotate(img, ROTATE[dark['rotate_clockwise']])
             result['applied'] = 'upright from ' + ('known text of the release' if dark['verdict'] == 'GOOD' else 'readable text') + ' (read in black and white)'
@@ -932,6 +940,7 @@ def sticker_route(a, decision, *, round_print=None):
             name = N.release_name(a.discogs, a.part, a.variant, a.year)
         except Exception as e:
             result['name_note'] = str(e)
+    result['namesApplied'] = bool(name and not a.target)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{a.part}'
     os.makedirs(a.out, exist_ok=True)
     occurrence = max(1, a.occurrence or 1)
@@ -1671,6 +1680,7 @@ def label_route(a, decision):
         side_name = scan_name.release_name(a.discogs, 'side' + a.part[-1], a.variant, a.year) if a.discogs and not a.own_names else ''
     except Exception:
         side_name = ''
+    result['namesApplied'] = bool(side_name and not a.target)
     if a.own_names:                                        # the name of the scan, with the side behind it
         side_name = re.sub(r'_side[a-d]$', '', Path(source).stem) + '_side' + a.part[-1]
     filename = (side_name + '_label') if side_name else Path(source).stem + '_cut'
@@ -1902,7 +1912,7 @@ def correct_photo_cd_track_angle(image, result, discogs, render):
     return corrected
 
 
-def correct_maxi_cd_on_print(image, result, dpi, render):
+def correct_cd_on_print(image, result, dpi, render, *, cardsleeve=False):
     """Check the rendered angle against several independent rows of print."""
     from scan_disc_baseline import checked_photo_print_angle
 
@@ -1910,12 +1920,13 @@ def correct_maxi_cd_on_print(image, result, dpi, render):
     evidence = direction.get('read_upright') or []
     photo = any(row.startswith(('Discogs photo (', 'local reference photo (')) for row in evidence)
     measured = any(row.startswith('level: parallel label text (') for row in evidence)
-    if direction.get('verdict') != 'GOOD' or result.get('verified_print_angle') or not (photo or measured):
+    if (direction.get('verdict') != 'GOOD' or result.get('verified_print_angle')
+            or not (photo or measured) or (cardsleeve and not photo)):
         return None
     original_tilt = direction.get('text_tilt_deg') or 0
     current = (direction.get('rotate_clockwise') or 0) + original_tilt
     poses = [0.]
-    if photo:
+    if photo and not cardsleeve:
         frame = rect_tilt(image, dpi / 25.4)
         if .7 <= abs(original_tilt) <= 9:
             poses.append(-original_tilt)
@@ -1927,15 +1938,16 @@ def correct_maxi_cd_on_print(image, result, dpi, render):
             continue
         slope, rows = reading
         correction = round(pose - slope, 2)
-        if abs(correction) < .48:
+        if abs(correction) < (.60 if cardsleeve else .48):
             return None
-        if abs(correction) > (9 if photo else 2.5):
+        if abs(correction) > (9 if photo and not cardsleeve else 2.5) or (cardsleeve and rows < 4):
             continue
         candidate = render((current + correction) % 360)
         if candidate is None or candidate.shape != image.shape:
             continue
         final = checked_photo_print_angle(candidate, 0)
-        if final is None or abs(final[0]) > min(.30, abs(correction)*.45):
+        if (final is None or abs(final[0]) > min(.30, abs(correction)*.45)
+                or (cardsleeve and final[1] < 4)):
             continue
         direction['text_tilt_deg'] = round(original_tilt + correction, 2)
         basis = 'separate printed rows after photo alignment' if photo else 'separate printed rows in the rendered CD'
@@ -3426,6 +3438,12 @@ def main():
                     check_rotation = wturn
                     result['upright'] = {'rotate_clockwise': wturn, 'verdict': 'GOOD', 'read_upright': ['dictionary words in one orientation only']}
                     result['applied'] = (result.get('applied', '') + ' upright from words that read in one orientation only').strip()
+                elif (not disc and opencv_kind == 'cardsleeve' and fact_part == 'front'
+                      and (reading := confirmed_card_reading(base)) is not None):
+                    check_rotation, evidence = reading
+                    img = cv2.rotate(base, ROTATE[check_rotation]) if check_rotation else base
+                    result['upright'] = dict(rotate_clockwise=check_rotation, verdict='GOOD', read_upright=evidence)
+                    result['applied'] = (result.get('applied', '') + ' upright from repeated printed words and a contrast check').strip()
                 elif not disc and (turn := face_orientation(base)) is not None:
                     # fact: a face is upright (GF booklet: a full-page face, no text, no Discogs photo)
                     img = cv2.rotate(base, ROTATE[turn]) if turn else base
@@ -3891,7 +3909,7 @@ def main():
             corrected = correct_photo_cd_track_angle(img, result, a.discogs, render_photo_disc)
             if corrected is None and (fmt in ('cd-maxi', 'cd-maxi-inside')
                                       or result_fmt in ('cd-maxi', 'cd-maxi-inside')):
-                corrected = correct_maxi_cd_on_print(img, result, dpi, render_photo_disc)
+                corrected = correct_cd_on_print(img, result, dpi, render_photo_disc)
             if corrected is not None:
                 img = corrected
                 trimmed = trim_dark_outer_line(img, dpi)
@@ -3912,6 +3930,51 @@ def main():
                                                   'correction_deg': correction, 'residual_deg': round(residual, 3)}
                 result['applied'] += f'; final print baseline verified ({correction:+.2f}°)'
                 trimmed = trim_dark_outer_line(img, dpi)
+            elif not result.get('verified_print_angle'):
+                # A photo gives the reading direction, while the last few degrees
+                # need agreement between several separately measured printed rows.
+                checked = correct_cd_on_print(
+                    img, result, dpi, lambda angle: render_levelled_disc(angle - turn), cardsleeve=True)
+                if checked is not None:
+                    img = checked
+                    trimmed = trim_dark_outer_line(img, dpi)
+                elif (a.discogs and not result.get('verified_print_angle') and any(
+                        row.startswith('Discogs photo (') and 'this release' in row
+                        for row in upright.get('read_upright', []))):
+                    from scan_disc_text_recovery import refine_photo_credit_angle
+
+                    checked_credits = refine_photo_credit_angle(img, render_levelled_disc)
+                    if checked_credits is not None:
+                        img, correction, residual = checked_credits
+                        upright['text_tilt_deg'] = round((upright.get('text_tilt_deg') or 0) + correction, 2)
+                        result['verified_print_angle'] = {'basis': 'parallel printed credits',
+                                                          'correction_deg': round(correction, 3),
+                                                          'residual_deg': round(residual, 3)}
+                        result['applied'] += f'; photo angle corrected on printed credits ({correction:+.2f}°)'
+                        trimmed = trim_dark_outer_line(img, dpi)
+        if (fmt.startswith('cd') and not fixed_opencv_turn and decision.get('rotate') is None
+                and decision.get('crop') != 'keep' and not result.get('verified_print_angle')
+                and any(line == 'level: none' or line.startswith(('local reference photo (', 'Discogs photo ('))
+                        for line in (upright.get('read_upright') or []))):
+            from scan_disc_baseline import recover_rule_turn
+            check_photo = 'level: none' not in upright['read_upright']
+            current = (upright.get('rotate_clockwise') or 0) + (upright.get('text_tilt_deg') or 0)
+            recovered = recover_rule_turn(img, lambda delta: render_photo_disc((current + delta) % 360),
+                                          check_photo=check_photo)
+            if recovered is not None:
+                img, correction, count, residual, words = recovered
+                upright.update(rotate_clockwise=round((current+correction) % 360, 3),
+                               text_tilt_deg=0., verdict='GOOD',
+                               read_upright=[f'level: {count} parallel rules and {words} readable rows'])
+                result['verified_print_angle'] = dict(basis='parallel rules and readable text',
+                    rows=count, correction_deg=correction, residual_deg=round(residual, 3))
+                why[:] = [reason for reason in why if not reason.startswith('which way is up:')]
+                result['applied'] += f'; aligned on verified printed rules ({correction:+.3f}°)'
+                if abs(correction) >= .15:
+                    trimmed = trim_dark_outer_line(img, dpi)
+            elif not check_photo:
+                upright['verdict'] = 'DOUBT'
+                why.append('which way is up: no reliable printed baseline or reading direction')
         if trimmed:
             result['applied'] = (result.get('applied', '') + ' trimmed a measured dark outer line').strip()
         light_trim = trim_light_outer_line(img, dpi) if not trimmed else 0
@@ -4075,6 +4138,7 @@ def main():
                     nm = N.release_name(a.discogs, side_part, a.variant, a.year)
                 except Exception:
                     pass
+            named = bool(nm)
             nm = nm or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{side_part}'
             os.makedirs(a.out, exist_ok=True)
             pth = os.path.join(a.out, nm + '.png'); n = 2
@@ -4089,7 +4153,7 @@ def main():
                     im.load(); im.save(pth, dpi=(dpi, dpi))
             except Exception:
                 pass
-            paths.append({'path': pth, 'part': side_part, 'paper_internal_edges': [fold],
+            paths.append({'path': pth, 'part': side_part, 'namesApplied': named, 'paper_internal_edges': [fold],
                           'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
         result['path'] = paths[0]['path']; result['panels'] = paths; result['dpi'] = dpi
         if result.get('why_note'):
@@ -4107,6 +4171,7 @@ def main():
             name = N.release_name(a.discogs, a.part, a.variant, a.year)
         except Exception as e:                             # no connection or the like: neutral name
             result['name_note'] = str(e)
+    result['namesApplied'] = bool(name and not a.target)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{a.part}'
     os.makedirs(a.out, exist_ok=True)
     # Sleeve 0.5.53, fact: the n-th part with the same name in scan order gets _n. Two parts run at once; whichever

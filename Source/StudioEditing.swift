@@ -82,7 +82,7 @@ extension StudioModel {
     }
     func retryPart(target:MediaItem,sources:[MediaItem],settings:WorkspaceSnapshot,seamLevel:Bool=false,levelVinyl:Bool=false) {
         guard !sources.isEmpty,prepareEditing(target,retry:true) else{return}
-        let rows=sources.map{MediaItem(url:$0.url,part:target.part)}
+        let rows=sources.map{MediaItem(url:$0.url,part:target.part,occurrence:target.occurrence)}
         // these details belong to the release of the original run, not to another link you filled in since
         if settings.discogs != discogs,let format=settings.mediaFormat {
             mediaFormat=format;releaseYear=settings.releaseYear ?? "";packaging=settings.packaging ?? "auto";lightCorrection=settings.lightCorrection ?? false;enlargeLabel=settings.enlargeLabel ?? false

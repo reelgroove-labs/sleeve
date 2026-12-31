@@ -30,6 +30,7 @@ import numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import scan_dpi
+import scan_vinyl_ocr as vinyl_ocr
 import scan_discogs as D
 
 OCR = os.path.join(HERE, 'sleeve_ocr')
@@ -111,6 +112,7 @@ def tracks_side(lines):
     return found[0] if len(found) == 1 and hits[found[0]] >= 2 else None
 
 
+@vinyl_ocr.for_scan
 def printed_record_side(path, work, single_letters=False):
     """Read side lettering on the dark label at multiple physical rotations."""
     import scan_upright as upright
@@ -149,7 +151,7 @@ def printed_record_side(path, work, single_letters=False):
             import scan_label
             from PIL import Image
             dpi = scan_dpi.read(path)
-            found = scan_label.label_boundary(image, dpi / 25.4 * image.shape[1] / full.shape[1]) if dpi else None
+            found = scan_label.label_boundary(image, dpi / 25.4 * image.shape[1] / full.shape[1], vinyl=True, sorting=True) if dpi else None
         except Exception:
             found = None
         if found is None:
@@ -199,6 +201,120 @@ def printed_record_side(path, work, single_letters=False):
     return None
 
 
+@vinyl_ocr.for_scan
+def read_level_record_label(path):
+    """Check a complete label twice after straightening its printed lines."""
+    from PIL import Image
+    from scan_label import label_boundary
+    from scan_upright import ocr_lines
+
+    dpi = scan_dpi.read(path)
+    if not dpi:
+        return None
+    pixels_per_mm = dpi / 25.4
+    with Image.open(path) as original:
+        width, height = original.size
+        size = tuple(round(n * PXMM / pixels_per_mm) for n in (width, height))
+        if min(size) < 64:
+            return None
+        preview = cv2.cvtColor(np.asarray(original.resize(size).convert('RGB')), cv2.COLOR_RGB2BGR)
+        rim_center = []
+        if record_rim(preview, rim_center) < RECORD_RIM:
+            return None
+        label = label_boundary(preview, PXMM, vinyl=True, sorting=True)
+        if label is None or math.dist(label[1:3], rim_center) > 5 * PXMM:
+            return None
+        x, y = np.array(label[1:3]) * pixels_per_mm / PXMM
+        half = 52 * pixels_per_mm
+        if min(x, y, width-x, height-y) < half:
+            return None
+        gray = np.asarray(original.crop(tuple(round(n) for n in (x-half, y-half, x+half, y+half))).convert('L'))
+
+    size = 1000
+    level = cv2.createCLAHE(2, (12, 12))
+    edges = cv2.Canny(level.apply(cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA)), 60, 150)
+    y, x = np.ogrid[:size, :size]
+    edges[np.hypot(x-size/2, y-size/2) > .41*size] = 0
+    lines = cv2.HoughLinesP(edges, 1, np.pi/1800, 35, minLineLength=35, maxLineGap=7)
+    if lines is None:
+        return None
+    segments = lines.reshape(-1, 4)
+    vectors = segments[:, 2:] - segments[:, :2]
+    lengths = np.linalg.norm(vectors, axis=1)
+    angles = np.degrees(np.arctan2(vectors[:, 1], vectors[:, 0])) % 180
+    deviations = (angles[:, None] - angles + 90) % 180 - 90
+    axis = angles[np.argmax((np.abs(deviations) < 2) @ lengths)]
+
+    votes = []
+    for size in (1240, 1680):
+        view = level.apply(cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA))
+        found = set()
+        for angle in (axis, axis+180):
+            matrix = cv2.getRotationMatrix2D((size/2, size/2), angle, 1)
+            turned = cv2.warpAffine(view, matrix, (size, size), borderValue=255)
+            for line in ocr_lines(cv2.cvtColor(turned, cv2.COLOR_GRAY2BGR), vision=True):
+                marker = re.fullmatch(r'(?:SIDE|KANT|SEITE|FACE)([ABCD1-4]|ONE|TWO|THREE|FOUR)', norm_title(line['text']))
+                if marker and abs(line['direction']) < 3:
+                    found.add('side' + SIDE_WORDS.get(marker[1], marker[1].lower()))
+        votes.append(found)
+    return next(iter(votes[0])) if votes[0] == votes[1] and len(votes[0]) == 1 else None
+
+
+def label_reading_angles(label):
+    """Prioritize the existing OCR views that put printed rows close to horizontal."""
+    small = cv2.resize(label, (256, 256), interpolation=cv2.INTER_AREA).astype(np.float32)
+    ink = np.abs(small - cv2.GaussianBlur(small, (0, 0), 2))
+    y, x = np.ogrid[-128:128, -128:128]
+    ink[x*x + y*y > 105**2] = 0
+
+    def strength(angle):
+        turn = cv2.getRotationMatrix2D((128, 128), -angle, 1.)
+        rows = cv2.warpAffine(ink, turn, (256, 256)).sum(axis=1)
+        return float(np.var(np.diff(rows)))
+
+    # The profile cannot distinguish upright text from upside-down text.
+    # It only sets the search order, never the side or the output rotation.
+    peak = max(range(0, 180, 2), key=strength)
+    return sorted(range(0, -360, -45), key=lambda a: abs((a + peak + 90) % 180 - 90) > 22.5)
+
+
+@vinyl_ocr.for_scan
+def read_measured_record_label(path):
+    """Read the tracklist inside the measured paper label."""
+    from scan_label import extract
+    from scan_upright import ocr_lines
+
+    dpi = scan_dpi.read(path)
+    if not dpi or not SIDE_TRACKS:
+        return None
+    image, facts = extract(path, dpi, vinyl=True, sorting=True)
+    if image is None or facts.get('edge_coverage', 0) < .8:
+        return None
+    size = 960
+    label = cv2.resize(cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY), (size, size),
+                       interpolation=cv2.INTER_AREA)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    # Extract the lettering from the halftone artwork before reading it.
+    # Try both ink polarities and require text that identifies the same side.
+    for angle in label_reading_angles(label):
+        matrix = cv2.getRotationMatrix2D((size/2, size/2), angle, 1)
+        turned = cv2.warpAffine(label, matrix, (size, size), borderValue=255)
+        for polarity in (cv2.MORPH_TOPHAT, cv2.MORPH_BLACKHAT):
+            letters = cv2.morphologyEx(turned, polarity, kernel)
+            view = 255 - cv2.normalize(letters, None, 0, 255, cv2.NORM_MINMAX)
+            lines = [row['text'] for row in ocr_lines(view, vision=True) if abs(row['direction']) < 12]
+            side = tracks_side(lines)
+            markers = set()
+            for line in lines:
+                marker = re.fullmatch(r'(?:SIDE|KANT|SEITE|FACE)([ABCD1-4]|ONE|TWO|THREE|FOUR)', norm_title(line))
+                if marker:
+                    letter = marker[1]
+                    markers.add('side' + SIDE_WORDS.get(letter, letter.lower()))
+            if side and (not markers or markers == {side}):
+                return side
+    return None
+
+
 def assign_printed_sides(named, expected=()):
     """Use confirmed labels to resolve the record stacks and move individual scans."""
     record_groups = [item for item in named if item[0] == 'side']
@@ -206,16 +322,49 @@ def assign_printed_sides(named, expected=()):
         return named
     paths = [path for item in record_groups for path in item[1]]
     from concurrent.futures import ThreadPoolExecutor
+    lone = len(record_groups) == 1 and len(expected) == 2
+    recheck = len(record_groups) == len(expected) or lone
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(2) as pool:
-        # Distinct folders also support duplicate basenames from different inputs.
-        def read(item):
-            idx, path = item
+        # Keep all passes on a scan in one job. Its deadline starts at the
+        # first OCR call and must not run down waiting for the other labels.
+        @vinyl_ocr.for_scan
+        def read(path, idx):
             folder = os.path.join(work, str(idx))
             os.mkdir(folder)
-            return printed_record_side(path, folder, single_letters=len(expected) > 2)
-        sides = list(pool.map(read, enumerate(paths)))
+            side = printed_record_side(path, folder, single_letters=len(expected) > 2)
+            reader = vinyl_ocr.current()
+            if not side and recheck and not reader.unavailable():
+                try:
+                    side = read_measured_record_label(path)
+                    if not side and not reader.unavailable():
+                        side = read_level_record_label(path)
+                except (OSError, ValueError, cv2.error):
+                    pass
+            return side, not side and reader.unavailable()
+
+        readings = list(pool.map(read, paths, range(len(paths))))
+    sides = [side for side, interrupted in readings]
+    interrupted = {p for p, (_, failed) in zip(paths, readings) if failed}
+    if lone and any(side and side not in expected for side in sides):
+        record_groups[0][0] = 'unknown'
+        record_groups[0][2] += '; the printed label does not match the expected sides'
+        return named
     if any(side is None for side in sides) or len(set(sides)) != len(record_groups):
-        return partial_printed_sides(named, record_groups, dict(zip(paths, sides)), expected)
+        result = partial_printed_sides(named, record_groups, dict(zip(paths, sides)), expected)
+        if interrupted and len(record_groups) == 2:
+            # An interrupted label may be the first scan of the opposite
+            # side. Never silently keep it in a stack based on file order.
+            for item in record_groups:
+                if item[0] == 'unknown':
+                    continue
+                uncertain = [p for p in item[1] if p in interrupted]
+                reason = 'label reading was interrupted; verify the record side'
+                if item[0] == 'side' or len(uncertain) == len(item[1]):
+                    item[0], item[2] = 'unknown', reason
+                elif uncertain:
+                    item[1] = [p for p in item[1] if p not in interrupted]
+                    result.append(['unknown', uncertain, reason])
+        return result
     record = [[side, sorted((p for p, label in zip(paths, sides) if label == side), key=number_key),
                f'the printed label reads SIDE {side[-1].upper()} on each scan'
                + ('; check the scan DPI before export' if any(
@@ -242,14 +391,29 @@ def partial_printed_sides(named, record_groups, read, expected=()):
                 left = got - taken
                 if len(left) == 1:
                     side_of[i] = left.pop(); taken.add(side_of[i])
-    # Two stacks, one reads two sides and the other nothing (US white: 0010 reads A and the separate label scan 0015
-    # reads B, 0016-0019 show only part of a label). The reading stack is the side of its first scan that was read;
-    # the other stack is the other side that was read.
+    # When a scan straddles the boundary in either direction, the outer
+    # marker belongs to this stack. The inner marker goes to its neighbour.
     if None in side_of and len(record_groups) == 2 and sorted(len(s) for s in seen) == [0, 2]:
         i = 0 if len(seen[0]) == 2 else 1
-        first = min((p for p in record_groups[i][1] if read.get(p)), key=number_key)
-        side_of[i] = read[first]
+        outer = min if i == 0 else max
+        marker = outer((p for p in record_groups[i][1] if read.get(p)), key=number_key)
+        side_of[i] = read[marker]
         side_of[1 - i] = (seen[i] - {side_of[i]}).pop()
+    # A single printed side identifies the other stack by exclusion only
+    # when the release explicitly has two sides. Two readings of the same
+    # side are not evidence of opposite sides, regardless of scan order.
+    single_marker = len(record_groups) == 2 and sorted(map(len, seen)) == [0, 1]
+    if single_marker:
+        unread = seen.index(set())
+        known = side_of[1 - unread]
+        if len(set(expected)) == 2 and known in expected:
+            side_of[unread] = next(side for side in expected if side != known)
+        else:
+            for item, side in zip(record_groups, side_of):
+                item[0] = side or 'unknown'
+                item[2] += (f'; the printed label reads SIDE {side[-1].upper()}' if side else
+                            '; the side could not be verified from the other printed label')
+            return named
     if len(expected) > 2 and len(expected) == len(record_groups):
         from collections import Counter
         from itertools import permutations
@@ -270,8 +434,8 @@ def partial_printed_sides(named, record_groups, read, expected=()):
                 # agrees with the strongest reading and a label corroborates it.
                 side_of = list(scan_order)
     if None in side_of or len(set(side_of)) != len(side_of):
-        if len(expected) > 2 and any(seen):
-            order_matches = len(expected) == len(seen) and all(
+        if any(seen):
+            order_matches = len(expected) > 2 and len(expected) == len(seen) and all(
                 got <= {side} for got, side in zip(seen, expected)
             )
             if not order_matches:
@@ -279,7 +443,7 @@ def partial_printed_sides(named, record_groups, read, expected=()):
                     item[0] = 'unknown'
                     item[2] += '; the printed labels do not resolve the record stacks'
         return named
-    if len(expected) > 2 and any(
+    if any(
         all(read.get(path) not in (None, side) for path in item[1])
         for side, item in zip(side_of, record_groups)
     ):
@@ -297,8 +461,12 @@ def partial_printed_sides(named, record_groups, read, expected=()):
     for side, item, got in zip(side_of, record_groups, seen):
         item[1].sort(key=number_key)
         item[0] = side
-        item[2] = (f'the printed label reads SIDE {side[-1].upper()} on part of these scans' if side in got else
-                   f'assigned SIDE {side[-1].upper()} from scan order and the other printed labels')
+        if side in got:
+            item[2] = f'the printed label reads SIDE {side[-1].upper()} on part of these scans'
+        elif single_marker:
+            item[2] = f'assigned SIDE {side[-1].upper()} from the other printed label and expected sides'
+        else:
+            item[2] = f'assigned SIDE {side[-1].upper()} from scan order and the other printed labels'
     for name, r in moved:
         where[r][2] += f'; {name} moved here: its label reads SIDE {r[-1].upper()}'
     return named
@@ -564,7 +732,8 @@ def fills_gatefold_gap(inside, extra, feats):
 
 def sticker_on(path):
     with tempfile.TemporaryDirectory() as work:
-        return bool(is_sticker(path, work))
+        result = is_sticker(path, work)
+        return None if result is None else bool(result)
 
 
 def record_rim(im, center=None):
@@ -614,8 +783,8 @@ def record_rim(im, center=None):
 def scaled_record_evidence(image):
     """Recognize a record at the other common scanner resolution using three shapes."""
     doubled = cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    center = []
-    if record_rim(doubled, center) < RECORD_RIM:
+    rim_center = []
+    if record_rim(doubled, rim_center) < RECORD_RIM:
         return False
     gray = cv2.cvtColor(doubled, cv2.COLOR_BGR2GRAY)
     labels = cv2.HoughCircles(cv2.medianBlur(gray, 5), cv2.HOUGH_GRADIENT, dp=1,
@@ -627,15 +796,15 @@ def scaled_record_evidence(image):
         x, y = round(float(x)), round(float(y))
         if x < 26 or y < 26 or x >= w - 26 or y >= h - 26:
             continue
-        if math.hypot(x - center[0], y - center[1]) > 8 * PXMM:
+        if math.hypot(x - rim_center[0], y - rim_center[1]) > 8 * PXMM:
             continue
         # A spindle hole is about 7 mm across and centered on the label.
         patch = gray[y-25:y+26, x-25:x+26]
         yy, xx = np.ogrid[-25:26,-25:26]
         distance = np.hypot(xx, yy)
-        center = patch[distance <= 8]
+        spindle = patch[distance <= 8]
         label = patch[(distance >= 15) & (distance <= 23)]
-        if abs(float(np.median(center)) - float(np.median(label))) >= 15:
+        if abs(float(np.median(spindle)) - float(np.median(label))) >= 15:
             return True
     return False
 
@@ -705,30 +874,79 @@ def related_paper_groups(groups, feats, rims, paper_notes):
 
 def is_sticker(scan, work):
     """Fact: a sticker is a small closed shape with rounded corners (or a circle) on an otherwise empty scan (its
-    plastic sleeve). A CD booklet or card has sharp corners; a CD is a circle of 120 mm."""
+    plastic sleeve). A CD booklet or card has sharp corners; a CD is a circle of 120 mm.
+    Return a description for a sticker, '' for a negative result, None if the probe failed."""
     out = os.path.join(work, 'sticker_probe.png')
     try:
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_sticker.py'), scan, '--out', out], capture_output=True, text=True, timeout=180)
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'scan_sticker.py'), scan, '--out', out, '--small-probe'], capture_output=True, text=True, timeout=180)
         res = json.loads(r.stdout.strip().splitlines()[-1])
+        if r.returncode or not isinstance(res, dict) or not res.get('verdict'):
+            return None
     except (ValueError, IndexError, subprocess.TimeoutExpired, OSError):
         return None
     if res.get('verdict') == 'FAILED' or not res.get('area_frac') or res['area_frac'] > .15:
-        return None
+        return ''
     # A sticker is at least 25 mm in both directions (MOV: about 50 x 80 mm). TA clear 0003: a shape of 11 x 31 mm in
     # the print of the sleeve otherwise counted as a sticker.
     if res.get('size_mm') and min(res['size_mm']) < 25:
-        return None
+        return ''
     dpi = res.get('dpi') or 0
     if res.get('shape') == 'circle':
         if res.get('verdict') != 'GOOD':
-            return None                                     # edge of the circle only partly visible: no sticker (Paradise 2014 Scan 6: 61%)
+            return ''                                     # edge of the circle only partly visible: no sticker (Paradise 2014 Scan 6: 61%)
         d = (res.get('size_mm') or [0])[0]
         if dpi and 112 <= d <= 125:
-            return None                                     # a CD, not a sticker
+            return ''                                     # a CD, not a sticker
         return 'a round sticker'
     if dpi and res.get('corner_px', 0) / dpi * 25.4 < 1.5:
-        return None                                         # sharp corners: a card or booklet
+        return ''                                         # sharp corners: a card or booklet
     return 'a small card with rounded corners (a sticker)'
+
+
+def identify_window_scans(named, front, feats, label_scans, allow_pair):
+    """The detail and the sticker can overlap and form a stack if no record separates them."""
+    import scan_window_detail as WD
+
+    failed = set()
+    for group in list(named):
+        paths = group[1]
+        if (group[0] != 'unknown' or len(paths) not in (1, 2)
+                or any(p in label_scans for p in paths) or (len(paths) == 2 and not allow_pair)):
+            continue
+        windows = {}
+        for path in paths:
+            if path not in feats:
+                continue
+            overlap = max((link(feats[path], feats[f])[0] for f in front if f in feats), default=0)
+            if overlap >= MIN_LINK and WD.has_window(path):
+                windows[path] = overlap
+        if not windows:
+            continue
+        # Probe both sources separately. A sticker outline can look like a
+        # window. A timeout does not prove that the window is unobstructed.
+        if len(paths) == 1:
+            stickers = {paths[0]: sticker_on(paths[0])}
+        else:
+            with tempfile.TemporaryDirectory() as work:
+                stickers = {p: is_sticker(p, work) for p in paths}
+        if any(result is None for result in stickers.values()):
+            failed.update(paths)
+            group[2] = 'the sticker check failed; verify the cover detail before processing'
+            continue
+        details = [p for p in windows if not stickers[p]]
+        if len(details) != 1:
+            continue
+        detail = details[0]
+        if len(paths) == 2:
+            other = next(p for p in paths if p != detail)
+            if not stickers[other]:
+                continue  # no positive evidence to break up a normal sheet
+            named.append(['sticker', [other], f'{stickers[other]} lies on this scan', 0])
+            allow_pair = False
+        group[0], group[1] = 'front', [detail]
+        group[2] = (f'a detail scan of the window in the front ({windows[detail]} points overlap with the front, '
+                    'a whole rectangular opening): used for the window')
+    return failed
 
 
 def shape_in_print(scan, others, work):
@@ -819,6 +1037,8 @@ def complete(g, feats):
 def stacks(scans, feats, discs):
     """Part scans in file order into stacks: see the facts at the top."""
     order = sorted(scans, key=number_key)
+    if not order:  # every input may already be a separate sticker
+        return []
     groups, strengths = [[order[0]]], [[]]
     for s in order[1:]:
         g = groups[-1]
@@ -910,6 +1130,7 @@ def label_circle(path, work):
     return (x, y, r) if 0 < x < g.shape[1] / 4 and 0 < y < g.shape[0] / 4 else None
 
 
+@vinyl_ocr.for_scan
 def label_side(path, circle, *, isolated=False):
     """The side on a separate label scan, read from the label itself (accurate reading, 8 orientations). Fact: 'SIDE
     A', 'SIDE ONE', 'A SIDE' is the side. So is a single letter ('A', '- A -'), but only if it is read in at least
@@ -931,11 +1152,8 @@ def label_side(path, circle, *, isolated=False):
     if isolated:
         return isolated_side_letter(crop)
     strong, letters = _read_label_sides(crop)
-    if not strong and _LAST_READ_TIMED_OUT and _warm_up_text_recognition():
-        # Fact (For Bitter Or Worse 2009, Scan 16): the first label scan fell in the cold start of accurate reading
-        # (60 s; then 3.7 s per scan); the orientations that stopped at 30 s read nothing, and the label stayed with
-        # the wrong side. Read once more after warming up.
-        strong, letters = _read_label_sides(crop)
+    if vinyl_ocr.current().unavailable():
+        return None  # incomplete sweep cannot rule out a conflicting side
     got = set(strong) or {sd for sd, n in letters.items() if n >= 2}
     return got.pop() if len(got) == 1 else None
 
@@ -967,17 +1185,17 @@ def isolated_side_letter(crop):
         return None
     glyph = crop[y-reach:y+reach, x-reach:x+reach]
     votes = {}
+    reader = vinyl_ocr.current() or vinyl_ocr.Reader()
     with tempfile.TemporaryDirectory() as work:
         path = os.path.join(work, 'letter.png')
         for angle in range(0, 360, 15):
             matrix = cv2.getRotationMatrix2D((reach, reach), -angle, 1)
             view = cv2.warpAffine(glyph, matrix, (2*reach, 2*reach), borderValue=(255, 255, 255))
             cv2.imwrite(path, view)
-            try:
-                result = subprocess.run([OCR, path, '--fast-boxes'], capture_output=True, text=True, timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
+            text = reader.read(OCR, [path,'--fast-boxes'], 5)
+            if reader.unavailable():
                 return None
-            marks = {row[1].translate(LOOKALIKE).upper().strip() for line in result.stdout.splitlines()
+            marks = {row[1].translate(LOOKALIKE).upper().strip() for line in text.splitlines()
                      if len(row := line.split('\t')) >= 2}
             for mark in marks & {'A', 'B', 'C', 'D'}:
                 votes[mark] = votes.get(mark, 0) + 1
@@ -988,43 +1206,18 @@ def isolated_side_letter(crop):
     return None
 
 
-_LAST_READ_TIMED_OUT = False
-_WARMED = False
-
-
-def _warm_up_text_recognition():
-    """Starts the accurate reading of macOS once (cold up to about 100 s). True if it works afterwards."""
-    global _WARMED
-    if _WARMED:
-        return False                                       # already warmed up: reading again does not help
-    _WARMED = True
-    img = np.full((80, 400, 3), 255, np.uint8); cv2.putText(img, 'SIDE A', (10, 55), 0, 1.2, (0, 0, 0), 2)
-    with tempfile.TemporaryDirectory() as td:
-        pth = os.path.join(td, 'w.png'); cv2.imwrite(pth, img)
-        try:
-            subprocess.run([OCR, pth, '--boxes'], capture_output=True, text=True, timeout=180)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    return True
-
-
 def _read_label_sides(crop):
     """The side mark on a label, read in 8 orientations. Returns (strong hits, single letters) per side."""
-    global _LAST_READ_TIMED_OUT
-    _LAST_READ_TIMED_OUT = False
+    reader = vinyl_ocr.current() or vinyl_ocr.Reader()
     strong, letters = {}, {}
     with tempfile.TemporaryDirectory() as td:
         for ang in range(0, 360, 45):
             h, w = crop.shape[:2]
             v = cv2.warpAffine(crop, cv2.getRotationMatrix2D((w / 2, h / 2), -ang, 1), (w, h), borderValue=(255, 255, 255))
             pth = os.path.join(td, 'v.png'); cv2.imwrite(pth, v)
-            try:
-                out = subprocess.run([OCR, pth, '--boxes'], capture_output=True, text=True, timeout=30).stdout
-            except subprocess.TimeoutExpired:
-                _LAST_READ_TIMED_OUT = True
-                continue
-            except OSError:
-                continue
+            out = reader.read(OCR, [pth,'--boxes'], 8)
+            if reader.unavailable():
+                return {}, {}
             for row in out.splitlines():
                 parts = row.split('\t')
                 if len(parts) < 2:
@@ -1067,12 +1260,18 @@ def small_sticker(path, mm, work):
     return None
 
 
-def place_label_scans(named, label_scans, feats, expected_sides=None):
+def place_label_scans(named, label_scans, feats, expected_sides=None, *, unresolved=()):
     """Separate label scans to their side. Fact 1: the side on the label (label_side). Fact 2: the same picture at the
     same place as a label scan that was read has the same side. Fact 3: no side read and it already lies with a
     side: leave it there. Fact 4: otherwise the side of the record scan it overlaps most. A label scan that has
     nowhere to go is not an insert or sticker but a label of which you choose the side."""
     sides = {x[0]: x for x in named if x[0] in SIDES}
+    # An interrupted or contradictory label is already marked for review.
+    # A close-up of shared artwork must not undo that decision.
+    if unresolved:
+        if not sides:
+            return named
+        label_scans = {p: circle for p, circle in label_scans.items() if p not in unresolved}
     if len(expected_sides or ()) > 2:
         read = {scan: label_side(scan, circle, isolated=True) for scan, circle in label_scans.items()}
     else:
@@ -1179,9 +1378,14 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
             cur[2] += f'; {os.path.basename(s)} is a separate scan of a label whose side could not be read: left here, check it'
             continue
         if side is None and feats.get(s):
-            best = max(((link(feats[s], feats[r])[0], sd) for r, sd in record if feats.get(r)), default=(0, None))
-            if best[0] >= MIN_LINK:
-                side, how = best[1], f'it overlaps most with the record scans of side {best[1][-1].upper()}'
+            scores = {}
+            for r, sd in record:
+                if feats.get(r):
+                    scores[sd] = max(scores.get(sd, 0), link(feats[s], feats[r])[0])
+            ranked = sorted(scores.items(), key=lambda pair: -pair[1])
+            if ranked and ranked[0][1] >= MIN_LINK and (len(ranked) == 1 or ranked[0][1] >= 2 * ranked[1][1]):
+                side = ranked[0][0]
+                how = f'it overlaps most with the record scans of side {side[-1].upper()}'
         if side is None:
             if cur is not None and all(t in label_scans for t in cur[1]) and cur[0] in ('insert', 'sticker', 'unknown'):
                 cur[0], cur[2] = 'unknown', 'a separate scan of a record label; its side could not be read: choose it'
@@ -1198,7 +1402,7 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
     with tempfile.TemporaryDirectory() as work5:
         for x in [x for x in named if x[0] in ('insert', 'unknown') and x[1]]:
             for s in list(x[1]):
-                if s in label_scans or not feats.get(s):
+                if s in unresolved or s in label_scans or not feats.get(s):
                     continue
                 mm = scan_mm(s)
                 circ = label_circle(s, work5) if mm and max(mm) <= 330 else None
@@ -1219,6 +1423,56 @@ def place_label_scans(named, label_scans, feats, expected_sides=None):
                 x[1].remove(s); sides[sd][1].append(s); sides[sd][1].sort(key=number_key)
                 sides[sd][2] += f'; {os.path.basename(s)} shows a whole label and {how}: a record scan'
     return [x for x in named if x[1]]
+
+
+def pair_booklet_halves(groups, feats, rims, excluded, paper_notes):
+    """Find separate left/right passes through a booklet, without breaking known stacks."""
+    candidates = []
+    for group in groups:
+        path = group[0]
+        if (len(group) != 1 or path not in feats or path in excluded
+                or rims.get(path, 0) >= RECORD_RIM or path in paper_notes):
+            continue
+        short, long = sorted(side / PXMM for side in feats[path][2])
+        # A partial page fits on the glass in one direction only.
+        if short < 280 <= long <= 355:
+            candidates.append(path)
+    if len(candidates) < 2:
+        return groups, set()
+    alternatives = {path: [] for path in candidates}
+    for i, first in enumerate(candidates):
+        for second in candidates[i+1:]:
+            count, shift, angle = link(feats[second], feats[first])
+            if count < MIN_LINK or shift < SAME_PLACE_MM or angle > 5:
+                continue
+            size = extent_mm([first, second], feats)
+            if size and 280 <= min(size) and max(size) <= 355:
+                alternatives[first].append((count, second))
+                alternatives[second].append((count, first))
+    # The strongest match must be unambiguous in both directions. Repeated
+    # decoration alone can otherwise join pages from different spreads.
+    best = {}
+    for path, matches in alternatives.items():
+        matches.sort(reverse=True)
+        if matches and matches[0][0] >= 80 and (len(matches) == 1 or matches[1][0] * 2 < matches[0][0]):
+            best[path] = matches[0][1]
+    paired = {a: b for a, b in best.items() if best.get(b) == a}
+    result, used, ambiguous = [], set(), set()
+    for group in groups:
+        path = group[0]
+        if path in used:
+            continue
+        if path in paired:
+            other = paired[path]
+            used.add(other)
+            result.append([path, other])
+            paper_notes[path] = 'the two partial scans uniquely match and cover a full page'
+        else:
+            if alternatives.get(path):
+                ambiguous.add(path)
+                paper_notes[path] = 'ambiguous page overlap; check the partial scans together'
+            result.append(group)
+    return result, ambiguous
 
 
 def loose_printed_sheets(groups, fmt, feats, label_scans, rims, paper_notes):
@@ -1251,7 +1505,8 @@ def main():
     derived = [(s, scan_dpi.derived_by(s)) for s in scans]
     derived = [(s, d) for s, d in derived if d]               # Sleeve 0.5.52: stitched/marked file, not a scan
     scans = [s for s in scans if s not in {x for x, _ in derived}]
-    codes, imgs, roles = [], [], []
+    codes, imgs, primary = [], [], None
+    cover_unavailable = False
     if url:
         rid = re.search(r'/release/(\d+)', url); mid = re.search(r'/master/(\d+)', url)
         if not rid and mid:                                # master link: its main release
@@ -1265,15 +1520,20 @@ def main():
         if not fmt:
             fmt = 'cd' if any((f.get('name') or '').lower() == 'cd' for f in rel.get('formats', [])) else 'vinyl'
         codes = [re.sub(r'\D', '', i.get('value', '')) for i in rel.get('identifiers', []) if i.get('type') == 'Barcode']
-        for im in rel.get('images', []):
+        # Choose the original metadata entry before attempting any download.
+        # Index zero in the decoded list could be a back or an insert.
+        images = rel.get('images') or []
+        cover_index = next((i for i, im in enumerate(images) if im.get('type') == 'primary'), 0)
+        for index, im in enumerate(images):
             try:
                 arr = cv2.imdecode(np.frombuffer(D.get(im['uri']), np.uint8), cv2.IMREAD_COLOR)
                 if arr is not None:
-                    imgs.append(arr); roles.append(im.get('type', 'secondary'))
+                    if index == cover_index:
+                        primary = len(imgs)
+                    imgs.append(arr)
             except Exception:
                 pass
-    # Discogs' own sleeve photo: type 'primary'; without a primary Discogs shows the first photo as the sleeve
-    primary = roles.index('primary') if 'primary' in roles else (0 if imgs else None)
+        cover_unavailable = bool(images) and primary is None
     # Discogs photos of the sleeve: the main photo and the photos that clearly resemble it (often two sleeve photos)
     front_photos = set()
     if primary is not None:
@@ -1283,6 +1543,7 @@ def main():
                                     if k >= 40 and real(M) and imgs[primary].shape[1] * float(np.hypot(M[0, 0], M[1, 0])) >= .7 * imgs[n].shape[1]}
     facts, why, feats, discs, rims, photo, backs = {}, {}, {}, {}, {}, {}, {}
     shown_mm = {}                                        # how wide the sleeve photo is on this scan (mm)
+    barcode_scans = set()
     scale_candidates = set()
     scaled_records = set()
     paper_notes = {}
@@ -1290,7 +1551,15 @@ def main():
         # Reducing and reading barcodes are separate programs (sips, sleeve_ocr): three scans at once
         from concurrent.futures import ThreadPoolExecutor
         def prep(s):
-            return small(s, work), thumb(s, work), (barcodes(s) if codes else [])
+            try:
+                sm = small(s, work)
+            except (OSError, ValueError, IndexError, cv2.error):
+                sm = None
+            try:
+                preview = thumb(s, work)
+            except (OSError, ValueError, IndexError, cv2.error):
+                preview = None, 0
+            return sm, preview, (barcodes(s) if codes else [])
         with ThreadPoolExecutor(3) as pool:
             pre = dict(zip(scans, pool.map(prep, scans)))
         for n, s in enumerate(scans):
@@ -1306,9 +1575,8 @@ def main():
             found = []
             if codes and any(same_barcode(b, c) for b in bcs for c in codes):
                 found.append(('back', 'the release barcode is on this scan'))
-            if im is None:
-                continue
-            if imgs:
+                barcode_scans.add(s)
+            if im is not None and imgs:
                 m = [x for x in D.matches(im, imgs) if real(x[2])]
                 if m:
                     photo[s] = (m[0][1], m[0][0])          # the Discogs photo that fits this scan best
@@ -1330,7 +1598,7 @@ def main():
                         found.append(('front', f'matches the Discogs cover photo ({m[0][0]} points' + (f', shown {shown:.0f} mm wide)' if shown else ')')))
                     else:
                         why[s] = f'shows the cover photo only {shown:.0f} mm wide: a print of the cover, not the sleeve'
-            if fmt == 'cd':
+            if im is not None and fmt == 'cd':
                 dpi = scan_dpi.read(s)
                 if dpi and has_cd(im, dpi * scale / 25.4):
                     discs[s] = True
@@ -1359,7 +1627,9 @@ def main():
                 if shown is None or shown >= FRONT_MIN_MM.get(fmt, 96):
                     facts[s] = ('front', f'matches the cover photo of another release of this album on Discogs ({m[0][0]} points'
                                 + (f', shown {shown:.0f} mm wide)' if shown else ')'))
-    usable = [s for s in scans if s in feats] or scans
+                    if fmt == 'vinyl' and shown is not None:
+                        shown_mm[s] = shown
+    usable = [s for s in scans if s in feats or s in barcode_scans] or scans
     # Separate crops (vinyl). A label scan simply takes part in the stacks (it belongs to its side and often overlaps
     # the record scans); after the sides it goes to the right side (place_label_scans). A sticker scan leaves the
     # series before the stacks are made: it overlaps nothing and would break a stack in two (Paradise 2014: a strip
@@ -1413,8 +1683,10 @@ def main():
         groups.sort(key=lambda g: min(number_key(x) for x in g))       # scan order (side A before side B)
     else:
         groups = stacks(usable, feats, discs) if scans else []
+    ambiguous_pages = set()
     if fmt == 'vinyl':
         groups = related_paper_groups(groups, feats, rims, paper_notes)
+        groups, ambiguous_pages = pair_booklet_halves(groups, feats, rims, set(facts) | set(label_scans) | barcode_scans, paper_notes)
     def best_photo(g):
         got = [photo[s] for s in g if s in photo]
         return max(got, key=lambda x: x[1]) if got else (None, 0)
@@ -1425,8 +1697,10 @@ def main():
             # Fact: a barcode is only on the back; a back can show the sleeve at small size
             parts = {'back'}
         part, reason, score = 'unknown', 'no fact for this part yet: choose it', 0
-        if fmt != 'cd' and g and statistics.median(rims.get(s, 0.0) for s in g) >= RECORD_RIM:
-            # the edge of a record weighs more than a Discogs photo: a label often shows the sleeve
+        # A printed arc can resemble a record rim. Two overlapping matches
+        # at jacket size cannot be a picture printed on the centre label.
+        jacket_size = sum(facts.get(s, ('',))[0] == 'front' and 250 <= shown_mm.get(s, 0) <= 350 for s in g) >= 2
+        if fmt != 'cd' and g and not jacket_size and statistics.median(rims.get(s, 0.0) for s in g) >= RECORD_RIM:
             part, reason = 'side', 'the rim of a 30 cm record is on these scans'
             if any(s in scaled_records for s in g):
                 reason = 'the rim, round label and spindle hole agree at twice the stated scale; check the scan DPI before export'
@@ -1471,6 +1745,24 @@ def main():
                         x[0], x[2] = 'unknown', (f'shows the cover photo {med[id(x)]:.0f} mm wide, the front {med[id(big)]:.0f} mm: '
                                                  'a smaller print of the cover (booklet or insert)')
         fronts = [x for x in named if x[0] == 'front']
+    # A jacket back can repeat the artwork at full scale, including on
+    # every scan carrying a barcode. Keep both observations until grouping.
+    # A second jacket confirms which is which even without a record scan.
+    if fmt == 'vinyl' and not backs and barcode_scans:
+        marked = [(x, next(p for p in x[1] if p in barcode_scans)) for x in named
+                  if x[0] in ('front', 'unknown') and barcode_scans.intersection(x[1])]
+        other = [x for x in fronts if not barcode_scans.intersection(x[1])]
+        for rear, source in marked:
+            if (len(marked) == len(other) == 1 and len(rear[1]) >= 2
+                    and sum(250 <= shown_mm.get(s, 0) <= 350 for s in other[0][1]) >= 2
+                    and not any(s in BARCODE_PROBLEMS for s in other[0][1])):
+                rear[0] = 'back'
+                rear[2] = f'release barcode on {os.path.basename(source)}; cover artwork also appears on the back'
+            else:
+                rear[0] = 'unknown'
+                rear[2] = 'the release barcode and the cover artwork overlap; choose the part'
+            why[source] = rear[2]
+        fronts = other
     if len(fronts) > 1:
         for x in fronts:
             x[0], x[2] = 'unknown', f'{len(fronts)} stacks look like the cover (a print of it on an insert?): choose which is the front'
@@ -1499,16 +1791,10 @@ def main():
     # complete rectangular window. Own slot 'front'; the bridge uses it as the detail for the window
     # (scan_window_detail.merge_detail), not as an extra piece of sleeve.
     fronts_ = [x for x in named if x[0] == 'front']
+    sticker_failures = set()
     if fmt == 'vinyl' and len(fronts_) == 1:
-        import scan_window_detail as WD
-        for x in named:
-            if x[0] != 'unknown' or len(x[1]) != 1 or x[1][0] not in feats:
-                continue
-            overlap = max((link(feats[x[1][0]], feats[f])[0] for f in fronts_[0][1] if f in feats), default=0)
-            # a scan with a sticker on it is the sticker (TA clear 0019: the sticker edge looked like a window)
-            if overlap >= MIN_LINK and WD.has_window(x[1][0]) and not sticker_on(x[1][0]):
-                x[0], x[2] = 'front', (f'a detail scan of the window in the front ({overlap} points overlap with the front, '
-                                       'a whole rectangular opening): used for the window')
+        sticker_failures = identify_window_scans(
+            named, fronts_[0][1], feats, label_scans, allow_pair=not (named_stickers or sticker_closeups))
     # Sticker: a single scan with a small closed shape with rounded corners or a circle (its plastic sleeve around it)
     if sticker_closeups:
         # the same sticker scanned twice (overlap): one slot; the app has one sticker slot per release
@@ -1528,8 +1814,13 @@ def main():
         with tempfile.TemporaryDirectory() as work3:
             for x in named:
                 if not own_sticker and x[0] == 'unknown' and len(x[1]) == 1 and x[1][0] not in label_scans:
+                    if x[1][0] in sticker_failures:
+                        continue
                     why_ = is_sticker(x[1][0], work3)
-                    if why_:
+                    if why_ is None and fmt == 'vinyl':
+                        sticker_failures.add(x[1][0])
+                        x[2] = 'the sticker check failed; verify this scan before processing'
+                    elif why_:
                         x[0], x[2] = 'sticker', f'{why_} lies on this scan'
             # The sticker scanned on the sleeve (part of the front on the scan too) ends up in the stack of the front
             # or back. Fact: that one scan shows a small shape with rounded corners; the normal pieces do not. Only if
@@ -1537,13 +1828,13 @@ def main():
             # then it is a separate scan of the sticker, not a piece of the sleeve. (If the sticker has its own
             # separate scan, the scan of the sleeve with sticker simply stays with the sleeve: without it the front
             # missed 5.5% (Hotel New York 2023, 00 3); the sleeve is as it is, with sticker.)
-            if (fmt == 'vinyl' and not any(x[0] == 'sticker' for x in named)
+            if (fmt == 'vinyl' and not sticker_failures and not any(x[0] == 'sticker' for x in named)
                     and not loose_printed_sheets(named, fmt, feats, label_scans, rims, paper_notes)):
                 hits = []
                 for x in named:
                     if x[0] in ('front', 'back') and len(x[1]) >= 2:
                         for s_ in x[1]:
-                            if facts.get(s_, ('',))[0] == 'back' or s_ in label_scans:
+                            if s_ in barcode_scans or s_ in label_scans:
                                 continue                    # the scan with the barcode is the back (Paradise 2014: Scan 6)
                             why_ = is_sticker(s_, work3)
                             if why_:
@@ -1599,7 +1890,7 @@ def main():
     # A separate sheet of at most one sheet in size is then not a sleeve but an insert (Queen For A Day 2021: two
     # lyric sheets; For Bitter Or Worse 2021 gold: a sheet with photo and lyrics). Only if Discogs gave photos to
     # compare with.
-    if fmt != 'cd' and imgs and any(x[0] in ('side', 'sidea', 'sideb', 'sidec', 'sided') for x in named) \
+    if fmt != 'cd' and primary is not None and any(x[0] in ('side', 'sidea', 'sideb', 'sidec', 'sided') for x in named) \
             and not any(x[0] in ('front', 'back', 'inside') for x in named):
         loose_ = [x for x in named if x[0] == 'unknown' and x[2].startswith('no fact')
                   and 'same position' not in paper_notes.get(x[1][0], '') and not all(t in label_scans for t in x[1])
@@ -1609,7 +1900,12 @@ def main():
             if e_ is None or max(e_) < 520:
                 x[0], x[2] = 'insert', ('the record is here but no sleeve (no scan matches the Discogs cover photo, no barcode): '
                                         'this sheet is an insert')
-    for sheet in loose_printed_sheets(named, fmt, feats, label_scans, rims, paper_notes):
+    # Missing reference material or an unresolved barcode is not proof
+    # that the supplied jackets are merely loose booklet pages.
+    sheets = loose_printed_sheets(named, fmt, feats, label_scans, rims, paper_notes)
+    if sticker_failures or (fmt == 'vinyl' and (barcode_scans or cover_unavailable) and set(slots) != {'insert'}):
+        sheets = []
+    for sheet in sheets:
         cover = sheet[0] == 'front'
         sheet[0], sheet[2] = 'insert', ('no record and no sleeve back among these scans: a separate printed sheet (booklet or insert)'
                                       + ('; it shows the cover picture' if cover else ''))
@@ -1638,6 +1934,7 @@ def main():
                 x[0], x[2] = 'unknown', 'more than one scan has a disc'
     expected = [side for side in slots if side in SIDES]
     if fmt == 'vinyl':
+        record_inputs = {p for part, files, _ in named if part == 'side' for p in files}
         named = assign_printed_sides(named, expected)
     # Discogs gives the number of sides (slots). If the record stacks do not agree with it and the side was not read
     # from the label, 'by scan order' is no longer a fact (Deena & Jim black: 3 stacks, 4 sides; the labels look alike
@@ -1657,7 +1954,8 @@ def main():
                 x[0] = 'unknown'
             k += 1
     if fmt == 'vinyl' and label_scans:
-        named = place_label_scans(named, label_scans, feats, expected)
+        unresolved = {p for part, files, _ in named if part == 'unknown' for p in files if p in record_inputs}
+        named = place_label_scans(named, label_scans, feats, expected, unresolved=unresolved)
     # Sleeve 0.5.53: if the barcode on a scan of an open slot was not read (failed, not absent), say so and why
     for x in named:
         if x[0] == 'unknown':
@@ -1672,6 +1970,9 @@ def main():
             named.append(['unknown', [s_], 'no fact for this part yet: choose it']); placed.add(s_)
     for item in named:
         part, g, reason = item
+        if part == 'insert' and len(g) == 1 and g[0] in ambiguous_pages:
+            item[0] = 'unknown'
+            reason = item[2] = 'choose the page for this scan'
         if g and g[0] in paper_notes:
             item[2] = reason + '; ' + paper_notes[g[0]]
         for s in g:

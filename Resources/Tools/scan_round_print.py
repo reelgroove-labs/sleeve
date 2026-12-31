@@ -9,6 +9,19 @@ def compact_scan(width_mm, height_mm):
     return 102 <= min(width_mm, height_mm) <= max(width_mm, height_mm) <= 165 and abs(width_mm - height_mm) <= 15
 
 
+def round_print_backing_chroma(image, ppm):
+    height, width = image.shape[:2]
+    side = max(6, round(4 * ppm))
+    corners = [image[y:y+side, x:x+side]
+               for y in (0, height-side) for x in (0, width-side)]
+    colours = np.array([np.median(cv2.cvtColor(patch, cv2.COLOR_BGR2LAB)[:, :, 1:], axis=(0, 1))
+                        for patch in corners])
+    centre = np.median(colours, axis=0)
+    if np.linalg.norm(centre - 128) < 11 or np.max(np.linalg.norm(colours - centre, axis=1)) > 4:
+        return None
+    return centre
+
+
 def round_print_outline(image, ppm):
     """Require a complete round outline and a centre unlike the outer backing."""
     height, width = image.shape[:2]
@@ -41,6 +54,16 @@ def round_print_outline(image, ppm):
     return x, y, radius
 
 
+def round_print_without_hub(image, outline, dpi):
+    """Check a disc-like print for a central edge without a clear plastic wall."""
+    from cd_uitsnijden import native_hole_wall, spindle_wall_sectors
+
+    ppm = dpi / 25.4
+    x, y, _ = outline
+    wall = native_hole_wall(image, np.array([x, y, 7.5 * ppm]), dpi)
+    return wall is not None and spindle_wall_sectors(image, wall, dpi) <= 1
+
+
 def round_print_opening(image, outline, ppm):
     """Measure an opening from its one-sided scanner shadow on pale paper."""
     from scan_cd_facts import wall_circle
@@ -63,6 +86,8 @@ def round_print_opening(image, outline, ppm):
     smooth = cv2.GaussianBlur(profiles, (9, 1), 1.5)
     inside = np.median(smooth[:, offsets < -.55], axis=1)
     paper = np.median(smooth[:, offsets > .55], axis=1)
+    if np.count_nonzero(paper < 185) >= 10:
+        return dark_print_opening(image, wall, ppm, smooth, offsets, gray)
     wall_band = (offsets >= -.23) & (offsets <= .16)
     depth = np.minimum(inside, paper) - smooth[:, wall_band].min(axis=1)
     gradient = np.gradient(smooth, axis=1)
@@ -81,3 +106,53 @@ def round_print_opening(image, outline, ppm):
         return None
     observed_wall = np.median(offsets[near_wall][wall_gradient.argmax(axis=1)[supported]])
     return x, y, radius + (observed_wall + .12) * ppm
+
+
+def dark_print_opening(image, wall, ppm, smooth, offsets, gray):
+    """Distinguish a shadow cast inside an opening from a flat printed white disk."""
+    x, y, radius = wall
+    if ppm < 12 or not 7.25 <= radius / ppm <= 7.85:
+        return None
+    half = round(4.5 * ppm)
+    inner = image[round(y)-half:round(y)+half, round(x)-half:round(x)+half]
+    if inner.shape[:2] != (2*half, 2*half) or np.quantile(inner, .02) < 220:
+        return None
+    if np.ptp(np.quantile(inner, [.05, .95])) > 14:
+        return None
+    # Several sectors must show a broad fall in light well before the
+    # sharp transition. A blurred disk or a printed ring falls on both sides.
+    base = np.median(smooth[:, offsets < -.62], axis=1)
+    near = smooth[:, np.argmin(abs(offsets + .37))]
+    middle = smooth[:, np.argmin(abs(offsets + .24))]
+    fall = base - near
+    shadow = (fall > 9) & (near - middle > 9)
+    light = (near > base + 1) & (middle > base + 2)
+    if not any(shadow[(j + np.arange(3)) % 12].all()
+               and light[(j + 6 + np.arange(3)) % 12].all() for j in range(12)):
+        return None
+    # Measure the actual lip. Do not mask an assumed standard diameter.
+    gradient = -np.gradient(smooth, axis=1)
+    zone = abs(offsets) <= .32
+    locations = offsets[zone][gradient[:, zone].argmax(axis=1)]
+    support = (gradient[:, zone].max(axis=1) > 5) & (abs(locations) < .24)
+    if support.sum() < 10 or np.std(locations[support]) > .12:
+        return None
+    # Refine the centre as well as the radius. The initial search can
+    # favour the high-contrast part of the lip by several pixels.
+    profiles = cv2.GaussianBlur(gray, (7, 1), 1.5)
+    gradient = -np.gradient(profiles, axis=1)[:, zone]
+    measured = offsets[zone][gradient.argmax(axis=1)]
+    theta = np.arange(len(measured))*2*np.pi/len(measured)
+    basis = np.column_stack((np.ones(len(theta)), np.cos(theta), np.sin(theta)))
+    valid = (gradient.max(axis=1) > 5) & (abs(measured) < .30)
+    for tolerance in (.14, .09, .065):
+        if valid.mean() < .72 or min(sector.mean() for sector in np.array_split(valid, 8)) < .42:
+            return None
+        fit = np.linalg.lstsq(basis[valid], measured[valid], rcond=None)[0]
+        valid &= abs(measured-basis@fit) <= tolerance
+    dr, dx, dy = fit
+    if valid.mean() < .70 or np.hypot(dx, dy) > .25:
+        return None
+    lip = radius + dr*ppm
+    # Include the observed outer transition of the scanner highlight.
+    return x + dx*ppm, y + dy*ppm, lip + .065*ppm

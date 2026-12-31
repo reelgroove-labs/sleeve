@@ -1154,11 +1154,14 @@ def scans_meta(order, a_sizes, Tsh, H, O, a, f, ref_dpi, small=False):
     scale)."""
     reduced = a.small or small
     outlines = []
+    names = [os.path.basename(path) for path in a.scans]
     for k in order:
         hk, wk = int(a_sizes[k][1]), int(a_sizes[k][0])
         cor = np.float32([[0, 0], [wk, 0], [wk, hk], [0, hk]]).reshape(-1, 1, 2)
         cor = cv2.perspectiveTransform(cv2.perspectiveTransform(cor, Tsh @ H[k]), O).reshape(-1, 2)
         outlines.append({'scan': os.path.basename(a.scans[k]), 'corners': (cor / (1 if (reduced or f >= 1) else f)).round(1).tolist()})
+        if names.count(names[k]) > 1:
+            outlines[-1]['source_index'] = int(k)
     return {'scale': 1 if (reduced or f >= 1) else 1 / f, 'dpi': (ref_dpi or 0) * (f if (reduced and f < 1) else 1), 'scans': outlines}
 
 
@@ -1715,6 +1718,10 @@ def render_full(paths, order, H, Tsh, O, f, out_small_wh, canvas_small, masks, w
             print(f'  {int(100 * (ty + 1) / nty)}%', flush=True)
         if replaced_spots:
             print(f'NOTE: vinyl spots replaced from overlapping scans: {replaced_spots} pixels', flush=True)
+        if vinyl_px_mm and not fields and len(ks) >= 3:
+            from scan_glass_marks import recover
+            restored = recover(out, [srcs[k] for k in ks], [M[k] for k in ks], vinyl_px_mm)
+            print(f'Vinyl glass marks restored from overlap: {restored} pixels', flush=True)
         if cover_dpi and len(ks) > 1:
             from scan_line_source import repair_lines
             progress('Checking interrupted lines against original scans')

@@ -47,26 +47,17 @@ def edge_positions(samples, use_backing_colour):
     return DEPTHS[EDGE[pos]], strength
 
 
-def confirm_exported_edge(image, paths, dpi, angles, rotation):
-    """Corroborate flagged rim measurements against independently aligned originals."""
+def aligned_rim_sources(image, paths, dpi):
+    """Yield the original scanner pixels and their transform from the final image."""
     from scan_discogs import matches
     from scan_stitch import open_srgb
 
-    if image.ndim != 3 or image.shape[2] != 4 or rotation is None or not angles:
-        return None
     h, w = image.shape[:2]
     fraction = min(1., 1800 / max(w, h))
     preview = cv2.resize(image, None, fx=fraction, fy=fraction, interpolation=cv2.INTER_AREA)
     preview[preview[:, :, 3] < 128, :3] = 255
     preview = preview[:, :, :3].copy()
     output_scale = np.diag([preview.shape[1]/w, preview.shape[0]/h, 1])
-    spread = np.linspace(-1., 1., 13)
-    radii = (min(w,h)-1)/2 + DEPTHS[None, :] * (dpi/25.4)
-    theta = np.deg2rad((np.asarray(angles)[:, None]+rotation+spread).reshape(-1, 1))
-    x = (w-1)/2 + np.cos(theta)*radii
-    y = (h-1)/2 + np.sin(theta)*radii
-    depths = np.flatnonzero((DEPTHS >= -2.5) & (DEPTHS <= 2.65))
-    observations = {angle: [] for angle in angles}
     for path in paths:
         with open_srgb(path) as original:
             width,height = original.size
@@ -83,7 +74,23 @@ def confirm_exported_edge(image, paths, dpi, angles, rotation):
                  @ np.vstack([rect,[0,0,1]]) @ output_scale)[:2]
             if not .97 < np.linalg.norm(m[:,0]) < 1.03:
                 continue
-            samples,valid = radial_sample(np.asarray(original),x,y,m)
+            yield Path(path).name, np.asarray(original), m
+
+
+def confirm_exported_edge(image, paths, dpi, angles, rotation):
+    """Corroborate flagged rim measurements against independently aligned originals."""
+    if image.ndim != 3 or image.shape[2] != 4 or rotation is None or not angles:
+        return None
+    h, w = image.shape[:2]
+    spread = np.linspace(-1., 1., 13)
+    radii = (min(w,h)-1)/2 + DEPTHS[None, :] * (dpi/25.4)
+    theta = np.deg2rad((np.asarray(angles)[:, None]+rotation+spread).reshape(-1, 1))
+    x = (w-1)/2 + np.cos(theta)*radii
+    y = (h-1)/2 + np.sin(theta)*radii
+    depths = np.flatnonzero((DEPTHS >= -2.5) & (DEPTHS <= 2.65))
+    observations = {angle: [] for angle in angles}
+    for name, original, matrix in aligned_rim_sources(image, paths, dpi):
+        samples, valid = radial_sample(original, x, y, matrix)
         smooth = cv2.blur(samples,(5,3))
         strength = np.linalg.norm(smooth[:,depths+3]-smooth[:,depths-3],axis=2)
         peaks = strength.argmax(axis=1)
@@ -95,10 +102,66 @@ def confirm_exported_edge(image, paths, dpi, angles, rotation):
             contrast = strength[np.arange(section.start,section.stop),peaks[section]]
             if np.quantile(contrast,.2)<12 or np.ptp(np.quantile(position,[.1,.9]))>.55:
                 continue
-            observations[angle].append({'scan':Path(path).name,'minimum_margin_mm':round(float(np.quantile(position,.1)),2)})
+            observations[angle].append({'scan':name,'minimum_margin_mm':round(float(np.quantile(position,.1)),2)})
     if any(not reads or min(obs['minimum_margin_mm'] for obs in reads)<.3 for reads in observations.values()):
         return None
     return observations
+
+
+def confirm_source_rim_tone(image, paths, dpi, angles):
+    """Check whether a darker rim is already present at the same place in the TIFFs."""
+    if image.ndim != 3 or image.shape[2] != 4 or not angles:
+        return {}
+    h, w = image.shape[:2]
+    theta = np.deg2rad((np.asarray(angles)[:, None] + np.arange(-15, 15)).reshape(-1, 1))
+    radii = min(h, w)/2 + DEPTHS[None, :] * dpi/25.4
+    x = (w-1)/2 + np.cos(theta)*radii
+    y = (h-1)/2 + np.sin(theta)*radii
+    near = (DEPTHS >= -1.) & (DEPTHS <= -.45)
+    inner = (DEPTHS >= -4.) & (DEPTHS <= -3.)
+
+    def tone(samples):
+        luminance = samples[:, :, :3].mean(axis=2)
+        return np.median(luminance[:, inner], axis=1) - np.median(luminance[:, near], axis=1)
+
+    output, valid = radial_sample(image, x, y, np.eye(2, 3))
+    valid = (valid[:, near | inner] & (output[:, near | inner, 3] >= 250)).all(axis=1)
+    dark = tone(output)
+    evidence = {}
+    source_names = np.full(dark.shape, '', dtype=object)
+    source_delta = np.full(dark.shape, np.nan)
+    for name, original, matrix in aligned_rim_sources(image, paths, dpi):
+        samples, coverage = radial_sample(original, x, y, matrix)
+        raw_dark = tone(samples)
+        positions, strength = edge_positions(samples, use_backing_colour=True)
+        supported = coverage[:, near | inner].all(axis=1) & valid
+        inside_vinyl = coverage[:, EDGE].all(axis=1) & (positions >= .1) & (strength >= 12)
+        matching = supported & inside_vinyl & (raw_dark >= 10) & (np.abs(dark-raw_dark) <= 7)
+        better = matching & (np.isnan(source_delta) | (np.abs(dark-raw_dark) < np.abs(dark-source_delta)))
+        source_delta[better] = raw_dark[better]
+        source_names[better] = name
+        for i, angle in enumerate(angles):
+            section = slice(i*30, (i+1)*30)
+            measured = supported[section] & inside_vinyl[section]
+            if measured.sum() < 24:
+                continue
+            a, b = dark[section][measured], raw_dark[section][measured]
+            if np.quantile(b, .8) >= 10 and abs(np.quantile(a, .8)-np.quantile(b, .8)) <= 5 and np.quantile(np.abs(a-b), .8) <= 7:
+                evidence[angle] = {'scan':name, 'source_delta':round(float(np.quantile(b,.8)), 1),
+                                   'output_delta':round(float(np.quantile(a,.8)), 1)}
+    for i, angle in enumerate(angles):
+        if angle in evidence:
+            continue
+        section = slice(i*30, (i+1)*30)
+        measured = np.isfinite(source_delta[section])
+        if measured.sum() < 24:
+            continue
+        a = np.quantile(dark[section][measured], .8)
+        b = np.quantile(source_delta[section][measured], .8)
+        if abs(a-b) <= 5:
+            evidence[angle] = {'scans':sorted(set(source_names[section][measured])),
+                               'source_delta':round(float(b),1), 'output_delta':round(float(a),1)}
+    return evidence
 
 
 

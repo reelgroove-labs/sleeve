@@ -6,6 +6,7 @@ of the release on Discogs). Read the part in all four orientations with the macO
 orientation where that known text can be read, it is upright. No clear winner: DOUBT, the user decides."""
 import argparse, contextlib, difflib, fcntl, json, math, os, re, subprocess, sys, tempfile, time
 import numpy as np, cv2
+import scan_vinyl_ocr as vinyl_ocr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OCR = os.path.join(HERE, 'sleeve_ocr')
@@ -15,6 +16,7 @@ CD_OCR_JOB = os.environ.get('SLEEVE_CD_OCR_JOB')
 READABLE_MIN = 40     # without known text: at least this many letters of real text in the best orientation (as for a sleeve)
 CLEAR = 2.0          # the best orientation must give at least this many times more text than the second best
 MATCH = 0.85         # how equal a piece of text must be to a known word
+BOOKLET_CONFIDENCE = .65  # also required on independent patches after a page timeout
 
 
 def norm(t):
@@ -34,6 +36,8 @@ DEAD_FLAG = os.path.join(CD_OCR_JOB or tempfile.gettempdir(), 'sleeve-ocr-unavai
 
 def ocr_unavailable():
     """Did the macOS text recognition not respond at all in the last 10 minutes (fast mode neither)?"""
+    if vinyl_ocr.current():
+        return vinyl_ocr.current().unavailable()
     if TESSERACT_CD:
         return False
     try:
@@ -46,6 +50,8 @@ def run_ocr(args, timeout):
     """One call of sleeve_ocr with a hard time limit. If fast reading does not respond either (Mac mini: nothing for
     minutes), read no text for 10 minutes: then the Discogs photo or your choice gives the orientation, instead of
     every part waiting for minutes."""
+    if vinyl_ocr.current():
+        return vinyl_ocr.current().read(OCR, args, timeout)
     if ocr_unavailable():
         return ''
     try:
@@ -59,7 +65,7 @@ def run_ocr(args, timeout):
         return ''
 
 
-def read_rotations(path, max_side=2200):
+def read_rotations(path, max_side=2200, *, min_confidence=None):
     """Per orientation (degrees the image must turn clockwise): the lines that were read."""
     im = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if im.shape[2] == 4:                                   # record: darken outside the circle
@@ -78,7 +84,9 @@ def read_rotations(path, max_side=2200):
     lines = {0: [], 90: [], 180: [], 270: []}
     for line in out.splitlines():
         try:
-            deg, _, text = line.split('\t', 2)
+            deg, confidence, text = line.split('\t', 2)
+            if min_confidence is not None and not min_confidence <= float(confidence) <= 1:
+                continue
         except ValueError:
             continue
         lines[int(deg)].append(text)
@@ -86,7 +94,7 @@ def read_rotations(path, max_side=2200):
 
 
 
-def faint_known_lines(image, words):
+def faint_known_lines(image, words, *, min_confidence=None):
     """Measure low-contrast print twice; never change export pixels."""
     if not words:
         return []
@@ -99,7 +107,7 @@ def faint_known_lines(image, words):
         if not 3 <= high - low < 64:
             return []
         contrast = np.clip((gray.astype(np.float32)-low)*255/(high-low), 0, 255).astype(np.uint8)
-        lines = ocr_lines(cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR))
+        lines = ocr_lines(cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR), min_confidence=min_confidence)
         readings.append([line for line in lines if any(found(norm(word), norm(line['text'])) for word in words)])
     candidates = []
     for quarter in (0, 90, 180, 270):
@@ -163,7 +171,7 @@ def card_back_text_orientation(image, words):
             'read_upright': readable[best][:8] + ['direction from printed body text']}
 
 
-def centre_tile_text(path, side=1400):
+def centre_tile_text(path, side=1400, *, min_confidence=None):
     """Sleeve 0.5.53, fact: Vision does not read small text on a large sheet from the whole sheet (reduced to 2200 px
     it is about 10 px high), but does from a piece at full resolution. For Bitter Or Worse 2021 gold, text side of
     the insert (light lyrics on dark paper, 3600 px): whole sheet 0-16 word characters per orientation; the middle
@@ -176,7 +184,7 @@ def centre_tile_text(path, side=1400):
     tile = im[(h - k) // 2:(h - k) // 2 + k, (w - k) // 2:(w - k) // 2 + k]
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'tile.png'); cv2.imwrite(p, tile)
-        rs, rh = readable_text_score(read_rotations(p, max_side=k))
+        rs, rh = readable_text_score(read_rotations(p, max_side=k, min_confidence=min_confidence))
     ranked = sorted(rs, key=rs.get, reverse=True)
     best, second = ranked[0], ranked[1]
     if rs[best] >= 40 and rs[best] >= CLEAR * max(rs[second], 1):
@@ -185,9 +193,180 @@ def centre_tile_text(path, side=1400):
     return None
 
 
-def sparse_text_orientation(path, first):
+def booklet_text_regions(image):
+    """Prioritise tiles with repeated letter-sized components in either orientation."""
+    h, w = image.shape[:2]
+    side = min(h, w) // 3
+    if side < 700:
+        return
+    candidates = []
+    for y in (0, (h-side)//2, h-side):
+        for x in (0, (w-side)//2, w-side):
+            tile = cv2.resize(image[y:y+side, x:x+side], (920, 920), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+            edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 55, 120)
+            stats = cv2.connectedComponentsWithStats(edges)[2][1:]
+            widths, heights = stats[:, 2], stats[:, 3]
+            score = np.count_nonzero((np.minimum(widths, heights) >= 3)
+                                     & (np.maximum(widths, heights) >= 9)
+                                     & (np.maximum(widths, heights) <= 42))
+            candidates.append((score, tile))
+    for _, tile in sorted(candidates, key=lambda pair: -pair[0])[:4]:
+        yield tile
+
+
+def _booklet_consensus(regions):
+    """Two separate, complete four-way readings with distinct lines of text."""
+    votes = {}
+    for lines in regions:
+        scores, hits = readable_text_score(lines)
+        best, second, *_ = sorted(scores, key=scores.get, reverse=True)
+        words = {norm(line) for line in hits[best]}
+        if scores[best] < max(READABLE_MIN, CLEAR*scores[second]) or len(words) < 2:
+            continue
+        if votes and best not in votes:
+            return None
+        if best in votes and words.difference(norm(line) for line in votes[best]):
+            return dict(rotate_clockwise=best, verdict='READABLE',
+                        read_upright=votes[best][:3]+hits[best][:3]+['two booklet text regions'])
+        votes[best] = hits[best]
+    return None
+
+
+def native_booklet_text(image):
+    """After Vision stalls, try small non-overlapping native OCR tiles before Node."""
+    import scan_leaf_orientation as leaf
+    reader = vinyl_ocr.current()
+    if reader is None or not leaf._tesseract() or reader.remaining() < 15:
+        return None
+    # Leave at least one regular local OCR attempt within the same part budget.
+    deadline = min(time.monotonic() + 11, reader.end - 12)
+    sparse = leaf.sparse_booklet_text(image, min(deadline, time.monotonic() + 4))
+    if sparse:
+        return sparse
+
+    def regions():
+        for tile in booklet_text_regions(image):
+            if time.monotonic() >= deadline:
+                return
+            lines = {}
+            for angle in ROTATE:
+                words = leaf._read_words(np.rot90(tile, -angle//90), 11, deadline, limit=2)
+                if words is None or time.monotonic() >= deadline:
+                    return
+                rows = {}
+                for line, word, confidence, _, _ in words:
+                    if 100*BOOKLET_CONFIDENCE <= confidence <= 100:
+                        rows.setdefault(line, []).append(word)
+                lines[angle] = [' '.join(row) for row in rows.values()]
+            yield lines
+
+    return _booklet_consensus(regions())
+
+
+def booklet_timeout_text(image):
+    """Retry a dense page on small independent patches within the original deadline."""
+    reader = vinyl_ocr.current()
+    if not reader or not reader.failed or reader.remaining() < 3:
+        return None
+    from cd_ocr.recognize import recognize
+
+    def regions(tmp):
+        path = os.path.join(tmp, 'booklet.png')
+        for tile in booklet_text_regions(image):
+            if reader.remaining() < 3 or not cv2.imwrite(path, tile):
+                break
+            raw = recognize(path, False, deadline=reader.end)
+            if raw is None:
+                break
+            lines = {turn: [] for turn in ROTATE}
+            for row in raw.splitlines():
+                angle, confidence, text = row.split('\t', 2)
+                if BOOKLET_CONFIDENCE <= float(confidence) <= 1:
+                    lines[int(angle)].append(text)
+            yield lines
+
+    with tempfile.TemporaryDirectory() as tmp:
+        result = _booklet_consensus(regions(tmp))
+    if result:
+        reader.mark('used-local')
+    return result
+
+
+def sheet_margin_text(image):
+    """Find small credits at the edge of a large printed sheet after whole-sheet OCR fails."""
+    height, width = image.shape[:2]
+    if max(height, width) <= 2640 or ocr_unavailable():
+        return None
+    support = {turn: [] for turn in ROTATE}
+    totals = {turn: 0 for turn in ROTATE}
+    seen = {turn: {} for turn in ROTATE}
+
+    def disjoint(a, b):
+        return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+    with tempfile.TemporaryDirectory() as temp:
+        path = os.path.join(temp, 'margin.png')
+        for across_rows in (False, True):
+            view = image.transpose(1, 0, 2) if across_rows else image
+            length, breadth = view.shape[:2]
+            band = round(breadth / 4)
+            for offset in (0, breadth - band):
+                edge = view[:, offset:offset + band]
+                for section in range(3):
+                    start = max(0, round((section - .15) * length / 3))
+                    stop = min(length, round((section + 1.15) * length / 3))
+                    tile = edge[start:stop]
+                    box = (offset, start, offset + band, stop)
+                    if across_rows:
+                        tile = tile.transpose(1, 0, 2)
+                        box = (start, offset, stop, offset + band)
+                    scale = min(1., 2800 / max(tile.shape[:2]))
+                    if scale < 1:
+                        tile = cv2.resize(tile, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                    if not cv2.imwrite(path, tile):
+                        continue
+                    lines = read_rotations(path, max_side=2800, min_confidence=BOOKLET_CONFIDENCE)
+                    if ocr_unavailable():
+                        return None
+                    # The bottom/right windows, for example, share a corner.
+                    # A second view of those same words contributes no extra votes.
+                    for turn, texts in lines.items():
+                        lines[turn] = [t for t in texts if all(
+                            disjoint(box, old) for old in seen[turn].get(norm(t), ()))]
+                        for t in lines[turn]:
+                            seen[turn].setdefault(norm(t), []).append(box)
+                    scores, readable = readable_text_score(lines)
+                    best, second, *_ = sorted(scores, key=scores.get, reverse=True)
+                    for turn, count in scores.items():
+                        totals[turn] += count
+                    if scores[best] >= 100 and scores[best] >= CLEAR * max(1, scores[second]) and len(readable[best]) >= 3:
+                        support[best].append((box, readable[best]))
+    best, second, *_ = sorted(totals, key=totals.get, reverse=True)
+    if not any(disjoint(a, b) for a, _ in support[best] for b, _ in support[best]):
+        return None
+    if totals[best] < CLEAR * max(1, totals[second]):
+        return None
+    if any(support[turn] for turn in support if turn != best):
+        return None
+    lines = list(dict.fromkeys(line for _, tile in support[best] for line in tile))
+    return {'rotate_clockwise': best, 'readable_text_per_rotation': totals,
+            'read_upright': lines[:8] + ['small print confirmed in more than one margin area'], 'verdict': 'READABLE'}
+
+
+def sparse_text_orientation(path, first, *, booklet_side=None):
     """Confirm a short title by reading the same words at a second scale."""
-    second = read_rotations(path, max_side=3200)
+    if booklet_side is not None:
+        # A small scan would otherwise be read twice at native size. The
+        # local fallback also caps both large previews at the same 1800 px.
+        reader = vinyl_ocr.current()
+        limit = (min(1400, round(.75 * booklet_side))
+                 if booklet_side <= 2200 or (reader and reader.offline) else 3200)
+        if limit < 1:
+            return None
+        second = read_rotations(path, max_side=limit, min_confidence=BOOKLET_CONFIDENCE)
+    else:
+        second = read_rotations(path, max_side=3200)
     return corroborated_short_text(first, second)
 
 
@@ -346,6 +525,17 @@ def read_after_preparing(path):
 def read_boxes(path, *, fast_only=False):
     """Read text and corners, sharing the macOS fallback across all reads for a part."""
     global FAST_READS
+    reader = vinyl_ocr.current()
+    if reader:
+        # Never queue behind the unbounded macOS model preparation lock.
+        if fast_only or TESSERACT_RECORD:
+            return reader.read(OCR,[path,'--fast-boxes'],8)
+        out = reader.read(OCR,[path,'--boxes'],8)
+        if not out.strip() and not reader.offline and not reader.unavailable():
+            out = reader.read(OCR,[path,'--fast-boxes'],8)
+            if out.strip() and not reader.offline:
+                FAST_READS += 1
+        return out
     if fast_only or TESSERACT_RECORD:
         out = run_ocr([path, '--fast-boxes'], 15)
         if out.strip() and not fast_only:
@@ -379,15 +569,20 @@ def read_boxes(path, *, fast_only=False):
     return out
 
 
-def ocr_lines(view, precise_record=False, *, vision=False):
+def ocr_lines(view, precise_record=False, *, vision=False, min_confidence=None):
     """Read label text with its bounding boxes in pixels."""
-    if vision:
+    reader = vinyl_ocr.current()
+    if reader and reader.unavailable():
+        return []
+    if vision and not reader:
         from scan_disc_baseline import fast_vision_rows
         raw = fast_vision_rows(view) or []
     else:
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, 'x.png'); cv2.imwrite(p, view)
-            if precise_record:
+            if reader and (precise_record or vision):
+                out = reader.read(OCR, [p,'--fast-boxes'], 8, independent=precise_record)
+            elif precise_record:
                 try:
                     command = [sys.executable, os.path.join(HERE, 'cd_ocr', 'recognize.py'), p, '--boxes']
                     out = subprocess.run(command, capture_output=True, text=True, timeout=16, check=True).stdout
@@ -400,6 +595,8 @@ def ocr_lines(view, precise_record=False, *, vision=False):
     for row in raw:
         try:
             conf, text, quad = row.split('\t')
+            if min_confidence is not None and not min_confidence <= float(conf) <= 1:
+                continue
             pts = np.array([[float(v) for v in q.split(',')] for q in quad.split(';')])
         except ValueError:
             continue
@@ -734,7 +931,54 @@ def disc_print_level(image):
     return None
 
 
-def level_label(label, coarse, words):
+def wide_label_turn(view, words, tracks):
+    """Test a coarse skew outside the narrow baseline search on a preview only."""
+    if len(words) < 4:
+        return None
+    directions = [row['direction'] for row in tracks if 'direction' in row]
+    if len(directions) >= 2 and max(directions)-min(directions) < 2:
+        offset = float(np.median(directions))
+        if abs(offset) <= 4:
+            return None
+    else:
+        # Fast Vision returns axis-aligned boxes even for sloping letters.
+        # Search the central print only. A gradient peak is a proposal, never proof.
+        if len(tracks) >= 2:
+            return None
+        grey = cv2.resize(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY), (512,512), interpolation=cv2.INTER_AREA)
+        ink = np.abs(grey.astype(np.float32)-cv2.GaussianBlur(grey,(0,0),3))
+        y,x = np.ogrid[-256:256,-256:256]
+        ink[x*x+y*y > 190**2] = 0
+        scores = []
+        for a in range(-30,31):
+            matrix = cv2.getRotationMatrix2D((256,256), -a, 1.)
+            profile = cv2.warpAffine(ink,matrix,(512,512)).sum(axis=1)
+            scores.append(float(np.var(np.diff(profile))))
+        offset = int(np.argmax(scores))-30
+        if abs(offset) <= 4 or max(scores) <= 1.5*max(scores[26:35]):
+            return None
+    if not 4 < abs(offset) <= 30:
+        return None
+    n = view.shape[0]
+    rotated = cv2.warpAffine(view, cv2.getRotationMatrix2D((n/2,n/2), -offset, 1.),
+                             (n,n), flags=cv2.INTER_CUBIC, borderValue=(255,255,255))
+    rows = []
+    for row in label_lines(rotated,words):
+        x,y,u,v = row['box']
+        if math.hypot((x+u-n)/2,(y+v-n)/2) >= n*.38 or u-x < 3*(v-y):
+            continue
+        name = norm(row['text'])
+        track = next((norm(t) for t in words[2:] if len(norm(t)) >= 4 and found(norm(t),name)),None)
+        if not track or any(track == t or min(v,b)>max(y,a) for t,a,b in rows):
+            continue
+        if abs(line_angle(rotated,row['box'],0.)) <= 1.:
+            rows.append((track,y,v))
+        if len(rows) >= 2:
+            return offset
+    return None
+
+
+def level_label(label, coarse, words, *, vinyl=True):
     """Fact: the tracklist on a label is straight. Turn the label to the coarse orientation and set the lines of the
     tracklist (known from Discogs) exactly horizontal. If no tracklist can be read, use the largest text (artist or
     title). Measure, turn and measure again until the lines are straight (the coarse orientation can be up to about
@@ -757,6 +1001,11 @@ def level_label(label, coarse, words):
         # can be read, use the largest text (artist or title). A track title that is also the album title (for example
         # 'Set This Thing On Fire') does not count as a tracklist line.
         tracks = [l for l in tracks if l not in titles or len(tracks) == 1 and not titles]
+        if vinyl and _ == 0:
+            turn = wide_label_turn(view, words, tracks)
+            if turn is not None:
+                angle = (angle + turn) % 360
+                continue
         if not words:
             tracks = numbered_track_lines(lines, view.shape)
             if not tracks:
@@ -795,6 +1044,8 @@ RIM_MM = 44.0        # edge text of a 12" label runs around outside this radius 
 
 def confirm_record_text(path, words, px_mm, result):
     """Independently read straight track titles after the coarse orientation search."""
+    if vinyl_ocr.current() and vinyl_ocr.current().offline:
+        return result  # Tesseract cannot independently corroborate itself.
     if not TESSERACT_RECORD or not _clear(result, words) or len(words) < 4:
         return result
     angle, scores, hits = result
@@ -835,17 +1086,226 @@ def confirm_record_text(path, words, px_mm, result):
     return result
 
 
-def disc_angle(path, words, px_mm):
+def confirmed_record_side(path, px_mm, result, side):
+    """Resolve a title-only direction by reading the same side marker twice."""
+    angle, _, hits = result
+    if side not in ('a','b','c','d') or 'title only' not in hits:
+        return result
+    index = 'abcd'.index(side)
+    endings = (side,str(index+1),('one','two','three','four')[index])
+    expected = {prefix+ending for prefix in ('side','kant','seite','face') for ending in endings}
+    image = cv2.imread(path,cv2.IMREAD_UNCHANGED)
+    if image is None:
+        return result
+    h,w = image.shape[:2]
+    radius = min(round(52*px_mm),h//2,w//2)
+    if radius < 20:
+        return result
+    tile = cv2.cvtColor(image[h//2-radius:h//2+radius,w//2-radius:w//2+radius,:3],cv2.COLOR_BGR2GRAY)
+    if tile.dtype == np.uint16:
+        tile = cv2.convertScaleAbs(tile,alpha=1/257)
+    names = {0:[],180:[]}
+    for size in (1240,1680):
+        gray = cv2.resize(tile,(size,size),interpolation=cv2.INTER_AREA)
+        rotation = cv2.getRotationMatrix2D((size/2,size/2),-angle,1.)
+        gray = cv2.warpAffine(gray,rotation,(size,size),borderValue=255)
+        gray = cv2.createCLAHE(2,(12,12)).apply(gray)
+        for turn,view in ((0,gray),(180,cv2.rotate(gray,cv2.ROTATE_180))):
+            for line in ocr_lines(cv2.cvtColor(view,cv2.COLOR_GRAY2BGR),vision=True):
+                if abs(line['direction'])<=3 and norm(line['text']) in expected:
+                    names[turn].append(line['text'])
+                    break
+    proven = [turn for turn in names if len(names[turn])==2 and not names[(turn+180)%360]]
+    if len(proven)!=1:
+        return result
+    turn=proven[0]
+    angle=(angle+turn)%360
+    return angle,{angle:2},[names[turn][0],'printed side marker confirmed at two resolutions']
+
+
+def textured_record_tracklist(path, words, px_mm, side, *, reserve=0.):
+    """Measure separate track lines when the label artwork hides the letters."""
+    from scan_disc_baseline import straight_ink_angle
+    from scan_disc_text_recovery import heading_angle
+
+    if side not in ('a', 'b', 'c', 'd') or len(words) < 4:
+        return None
+    tracks = {norm(title): title for title in words[2:] if len(norm(title)) >= 4}
+    if len(tracks) < 2:
+        return None
+    gray = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        return None
+    h, w = gray.shape
+    radius = min(round(50 * px_mm), h // 2, w // 2)
+    if radius < 20:
+        return None
+    label = gray[h//2-radius:h//2+radius, w//2-radius:w//2+radius]
+
+    def measure(angle, size, polarity):
+        reader = vinyl_ocr.current()
+        if reserve and reader and (reader.offline or reader.remaining() <= reserve + vinyl_ocr.VISION_LIMIT):
+            return None
+        tile = cv2.resize(label, (size, size), interpolation=cv2.INTER_AREA)
+        m = cv2.getRotationMatrix2D((size/2, size/2), -angle, 1)
+        turned = cv2.warpAffine(tile, m, (size, size), borderValue=255)
+        kernel = round(size / 135) | 1
+        ink = cv2.morphologyEx(turned, polarity, np.ones((kernel, kernel), np.uint8))
+        view = 255 - cv2.normalize(ink, None, 0, 255, cv2.NORM_MINMAX)
+        rows, titles = [], set()
+        for line in ocr_lines(view, vision=True):
+            text = norm(line['text'])
+            marker = re.fullmatch(r'(?:side|kant|seite|face)([abcd])', text)
+            if marker and marker[1] != side:
+                return None
+            known = {title for title in tracks if found(title, text)}
+            if not known:
+                continue
+            x0, y0, x1, y1 = box = tuple(round(v) for v in line['box'])
+            if math.hypot((x0+x1-size)/2, (y0+y1-size)/2) > .42*size:
+                continue
+            slope = straight_ink_angle(view, box, .008)
+            axis = heading_angle(view, box)
+            if slope is None or axis is None or abs(slope-axis) > .9 or abs(slope) >= 8:
+                continue
+            radians = math.radians(slope)
+            center = ((y0+y1-size)/2)*math.cos(radians) - ((x0+x1-size)/2)*math.sin(radians)
+            height = max(4., (y1-y0)*math.cos(radians) - (x1-x0)*abs(math.sin(radians)))
+            if any(abs(center-other) < .6*min(height, half) for other, half, _ in rows):
+                continue
+            rows.append((center, height, slope))
+            titles.update(known)
+        if len(rows) < 2 or len(titles) < 2:
+            return None
+        slopes = [slope for _, _, slope in rows]
+        if np.ptp(slopes) > .65:
+            return None
+        return float(np.median(slopes)), titles
+
+    for angle in range(0, 360, 45):
+        for polarity in (cv2.MORPH_TOPHAT, cv2.MORPH_BLACKHAT):
+            first = measure(angle, 960, polarity)
+            if first is None:
+                continue
+            second = measure(angle, 1240, polarity)
+            if second is None or abs(first[0]-second[0]) > .45:
+                continue
+            titles = first[1] & second[1]
+            if len(titles) >= 2:
+                turn = (angle - (first[0]+second[0])/2) % 360
+                return turn, {turn: len(titles)}, [tracks[t] for t in sorted(titles)] + [
+                    'level: tracklist confirmed from the print at two resolutions']
+    return None
+
+
+def printed_record_orientation(path, words, px_mm, side):
+    """Confirm a direction from central print at two scales and level its text rows."""
+    if len(words) < 2:
+        return None
+    image = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if image is None:
+        return None
+    h, w = image.shape[:2]
+    radius = min(round(50 * px_mm), h // 2, w // 2)
+    if radius < 20:
+        return None
+    label = image[h//2-radius:h//2+radius, w//2-radius:w//2+radius]
+    if label.ndim == 3:
+        label = label[:, :, :3].min(axis=2)
+    if label.dtype == np.uint16:
+        label = (label >> 8).astype(np.uint8)
+    headings = {norm(word) for word in words[:2] if len(norm(word)) >= 4}
+    tracks = {norm(word) for word in words[2:] if len(norm(word)) >= 4}
+    side_marker = re.compile(r'(?:side|kant|seite|face)([abcd1-4]|one|two|three|four)')
+    sides = {key: letter for i, letter in enumerate('abcd')
+             for key in (letter, str(i+1), ('one', 'two', 'three', 'four')[i])}
+
+    def measure(angle, size, contrast, reach):
+        gray = cv2.resize(label, (size, size), interpolation=cv2.INTER_AREA)
+        rotation = cv2.getRotationMatrix2D((size/2, size/2), -angle, 1)
+        gray = cv2.warpAffine(gray, rotation, (size, size))
+        y, x = np.ogrid[:size, :size]
+        gray[(x-size/2)**2 + (y-size/2)**2 > (.41*size)**2] = 0
+        if contrast:
+            kernel = np.ones((round(size/100) | 1,)*2, np.uint8)
+            gray = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
+        view = 255-gray
+        bgr = cv2.cvtColor(view, cv2.COLOR_GRAY2BGR)
+        rows = []
+        for line in ocr_lines(view, vision=True):
+            text = norm(line['text'])
+            if abs(line['direction']) > 22 or len(text) < 4:
+                continue
+            marker = side_marker.fullmatch(text)
+            if marker and sides[marker[1]] != side:
+                return None
+            titles = {title for title in tracks if found(title, text)}
+            heading = any(text in title or title in text for title in headings) and len(text) >= 5
+            if not (marker or titles or heading):
+                continue
+            box = line['box']
+            offset = line_angle(bgr, box, 0, search=reach)
+            if abs(offset) >= reach-.15:
+                continue
+            x0, y0, x1, y1 = box
+            theta = math.radians(offset)
+            baseline = ((y0+y1-size)*math.cos(theta) - (x0+x1-size)*math.sin(theta))/2
+            height = max(4., (y1-y0)*math.cos(theta) - (x1-x0)*abs(math.sin(theta)))
+            rows.append((offset, baseline, height, bool(marker), heading, titles, line['text']))
+        for anchor in sorted(rows, key=lambda row: (len(row[5]), row[3]), reverse=True):
+            group = [anchor]
+            for row in rows:
+                if abs(row[0]-anchor[0]) > 1.1:
+                    continue
+                if any(abs(row[1]-old[1]) < .7*min(row[2],old[2]) for old in group):
+                    continue
+                group.append(row)
+            titles = set.union(*(row[5] for row in group))
+            marked = any(row[3] for row in group)
+            heading = any(row[4] for row in group)
+            track_rows = [row for row in group if row[5]]
+            verified_tracks = len(track_rows) >= 2 and len(titles) >= 2
+            if len(group) < 2 or not (verified_tracks or marked and (heading or titles)):
+                continue
+            priority = track_rows or [row for row in group if row[3]] or group
+            return float(np.median([row[0] for row in priority])), {r[6] for r in group}, marked, titles
+        return None
+
+    for coarse in (*range(0, 360, 45), *range(22, 360, 45)):
+        for contrast in (False, True):
+            first = measure(coarse, 1450, contrast, 16)
+            if first is None:
+                continue
+            refined = coarse-first[0]
+            second = measure(refined, 1120, contrast, 3)
+            if second is None or abs(second[0]) > .8:
+                continue
+            if not (first[2] and second[2] or len(first[3] & second[3]) >= 2):
+                continue
+            checked = (refined-second[0]) % 360
+            opposite = measure((checked+180) % 360, 1120, contrast, 3)
+            if opposite is None:
+                return checked, {checked: 2}, sorted(first[1] | second[1]) + [
+                    'level: parallel label text confirmed at two resolutions']
+    return None
+
+
+def disc_angle(path, words, px_mm, record_side=None):
     """Record: read only the label (centre, full resolution), turned in steps. The angle at which the known text reads
     best is upright. Returns (clockwise angle, score per tested angle, words that were read).
     
     Without known text, fact: the small edge text runs around the label and so reads a little in every orientation;
     tracklist and title are straight and read in one orientation only. If the winner is not clear, read once more
     without the edge; that only counts if it is clear then (otherwise it stays DOUBT)."""
-    first = _disc_angle(path, words, px_mm)
+    vinyl = record_side is not None or TESSERACT_RECORD
+    first = _disc_angle(path, words, px_mm, vinyl=vinyl, record_side=record_side)
+    if vinyl_ocr.current() and vinyl_ocr.current().unavailable():
+        return 0., {0.:0}, ['level: none', 'label reading incomplete']
     if _clear(first, words):
         return confirm_record_text(path, words, px_mm, first)
-    second = _disc_angle(path, words, px_mm, RIM_MM)
+    second = _disc_angle(path, words, px_mm, RIM_MM, vinyl=vinyl)
+    if vinyl_ocr.current() and vinyl_ocr.current().unavailable():
+        return 0., {0.:0}, ['level: none', 'label reading incomplete']
     if _clear(second, words):
         print('label: rim text left out, upright from the straight text', file=sys.stderr)
         return confirm_record_text(path, words, px_mm, (second[0], second[1], second[2] + ['rim text left out']))
@@ -860,7 +1320,7 @@ def disc_angle(path, words, px_mm):
         with tempfile.TemporaryDirectory() as folder:
             flipped = os.path.join(folder, 'label-half-turn.png')
             cv2.imwrite(flipped, cv2.rotate(label, cv2.ROTATE_180))
-            third = _disc_angle(flipped, words, px_mm)
+            third = _disc_angle(flipped, words, px_mm, vinyl=vinyl)
         tracks = any(re.search(r'level: track(?:list| direction) \(([2-9]|[1-9][0-9]+) lines\)', text)
                      for text in third[2])
         if tracks and _clear(third, words):
@@ -868,7 +1328,11 @@ def disc_angle(path, words, px_mm):
                           {(float(angle) + 180) % 360: score for angle, score in third[1].items()},
                           third[2] + ['track rows confirmed in a half-turn OCR view'])
             return confirm_record_text(path, words, px_mm, translated)
-    return first
+    marked = confirmed_record_side(path,px_mm,first,record_side)
+    if _clear(marked, words) or not record_side:
+        return marked
+    return (printed_record_orientation(path, words, px_mm, record_side)
+            or textured_record_tracklist(path, words, px_mm, record_side) or marked)
 
 
 def _clear(res, words):
@@ -880,7 +1344,7 @@ def _clear(res, words):
             and 'title only' not in got and 'level: none' not in got)
 
 
-def _disc_angle(path, words, px_mm, rim_mm=None):
+def _disc_angle(path, words, px_mm, rim_mm=None, *, vinyl=True, record_side=None):
     im = cv2.imread(path, cv2.IMREAD_UNCHANGED)[:, :, :3]
     h, w = im.shape[:2]; r = min(int(LABEL_MM / 2 * px_mm), h // 2, w // 2)
     label = im[h // 2 - r:h // 2 + r, w // 2 - r:w // 2 + r].copy()
@@ -926,7 +1390,7 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
         ref = dirs[0]; spread = np.abs(((dirs - ref + 180) % 360) - 180)
         if np.median(spread) < 10:
             est = (float(np.median(((dirs - ref + 180) % 360) - 180)) + ref) % 360   # turn this much clockwise
-            fine, how = level_label(small, est, words)
+            fine, how = level_label(small, est, words, vinyl=vinyl)
             if not how.startswith('tracklist') and len(use) >= 3 and spread.max() <= 1.0:
                 # Three or more actual track rows agree on their read direction.
                 # A later OCR miss must not replace that fact with a logo/title.
@@ -940,6 +1404,14 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
                 # found nothing (Sad Singalong Songs 2023: tracks on one long line): that direction
                 fine, note = est, []
             return fine, {round(est, 1): len(use)}, got + ['direction from %d lines' % len(use), 'level: ' + how] + note
+    # With no direct track rows, try the two-scale ink test before paying
+    # for eleven four-way searches. Keep at least half the shared allowance.
+    reader = vinyl_ocr.current()
+    if record_side and reader and len(words) >= 4 and not reader.offline:
+        tracks_result = textured_record_tracklist(path, words, px_mm, record_side,
+                                                  reserve=vinyl_ocr.TOTAL / 2)
+        if tracks_result:
+            return tracks_result
     tried = {}
     def score_at(base):
         n_ = small.shape[0]                                       # search at about 300 dpi: fast, and Vision reads well there
@@ -951,6 +1423,8 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
         for q, v in sc.items():
             tried[(base + q) % 360] = (v, hits[q])
     for base in range(0, 90, 15):
+        if vinyl_ocr.current() and vinyl_ocr.current().unavailable():
+            return 0., {0.:0}, ['level: none', 'label reading incomplete']
         score_at(base)
     coarse = max(tried, key=lambda k: tried[k][0])
     for base in np.arange(coarse - 6, coarse + 6.1, 3):
@@ -959,7 +1433,7 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
     if head_dir is not None and abs(((best - head_dir + 180) % 360) - 180) > 30:
         # the search points the other way than the reading direction of artist/title: the reading direction is the
         # fact
-        fine, how = level_label(small, head_dir, words)
+        fine, how = level_label(small, head_dir, words, vinyl=vinyl)
         if how.startswith('none'):
             fine = head_dir
         return fine, {round(head_dir, 1): len(heads)}, ['direction from the title (%d lines)' % len(heads), 'level: ' + how, 'title only']
@@ -980,7 +1454,7 @@ def _disc_angle(path, words, px_mm, rim_mm=None):
         side_seen = max(here, flipped) > 0
     except Exception:
         pass
-    fine, how = level_label(small, best, words)          # fine angle at about 300 dpi: Vision reads the lines best there
+    fine, how = level_label(small, best, words, vinyl=vinyl)          # fine angle at about 300 dpi: Vision reads the lines best there
     print('label level:', how, f'({fine:.1f} degrees)', file=sys.stderr)
     if how.startswith('none') and side_seen:
         # orientation confirmed by 'SIDE x' or artist/title, only not finely aligned: show this orientation (with
@@ -993,15 +1467,18 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('image'); p.add_argument('--out')
     p.add_argument('--card-back', action='store_true', help='require body text to confirm a numeric-only reading')
+    p.add_argument('--loose-vinyl-sheet', action='store_true', help='check the margins for small credits on separate vinyl print')
+    p.add_argument('--booklet-overlap', action='store_true', help='check independent regions of a stitched vinyl sheet')
     p.add_argument('--pixels', help='source pixels to rotate after measuring the label on image')
     p.add_argument('--words', required=True, help='JSON list with the known text of the release (Discogs)')
     p.add_argument('--disc', action='store_true', help='record side: read the label, any angle')
+    p.add_argument('--record-side', choices=('a','b','c','d'), help='confirm a weak orientation from the printed side marker')
     p.add_argument('--dpi', type=float, default=300.0)
     p.add_argument('--lanczos', action='store_true', help='rotate the record with Lanczos (sharper than cubic)')
     a = p.parse_args()
     words = json.load(open(a.words))
     if a.disc:
-        best, per_angle, got = disc_angle(a.image, words, a.dpi / 25.4)
+        best, per_angle, got = disc_angle(a.image, words, a.dpi / 25.4, record_side=a.record_side)
         top = sorted(per_angle.values(), reverse=True)
         # second candidate: the best score at least 30 degrees further
         far = [v for k, v in per_angle.items() if abs(((k - best + 180) % 360) - 180) >= 30]
@@ -1019,11 +1496,41 @@ def main():
     # Sleeve: Vision reads text in any orientation and gives the reading direction per line. Known text of the release
     # (fact) in one clear direction = how the sleeve must turn (a sleeve is always on a quarter turn).
     im0 = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)[:, :, :3]
+    reader = vinyl_ocr.current() if a.loose_vinyl_sheet and a.booklet_overlap else None
+    if reader is not None:
+        class ConfirmedBooklet(Exception):
+            """End the nested OCR search as soon as the fallback proves the direction."""
+
+        def before_local():
+            confirmed = native_booklet_text(im0)
+            if confirmed:
+                raise ConfirmedBooklet(confirmed)
+
+        reader.before_local = before_local
+        try:
+            result, best = sheet_reading(a, words, im0)
+        except ConfirmedBooklet as done:
+            result = done.args[0]
+            best = result['rotate_clockwise']
+        finally:
+            reader.before_local = None
+    else:
+        result, best = sheet_reading(a, words, im0)
+    print(json.dumps(result, ensure_ascii=False))
+    if a.out:
+        im = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)
+        if ROTATE[best] is not None:
+            im = cv2.rotate(im, ROTATE[best])
+        cv2.imwrite(a.out, im)
+
+
+def sheet_reading(a, words, im0):
     k0 = 1600 / max(im0.shape[:2])
     view0 = cv2.resize(im0, None, fx=k0, fy=k0, interpolation=cv2.INTER_AREA) if k0 < 1 else im0
-    known = [l for l in ocr_lines(view0) if any(found(norm(w), norm(l['text'])) for w in words)]
+    confidence = BOOKLET_CONFIDENCE if a.loose_vinyl_sheet else None
+    known = [l for l in ocr_lines(view0, min_confidence=confidence) if any(found(norm(w), norm(l['text'])) for w in words)]
     if not known:
-        known = faint_known_lines(im0, words)
+        known = faint_known_lines(im0, words, min_confidence=confidence)
     votes = {}
     for l in known:
         q = int(round(l['direction'] / 90.0)) % 4 * 90               # reading direction to a quarter turn
@@ -1034,7 +1541,7 @@ def main():
         verdict = 'GOOD' if votes[best] >= CLEAR * max(second, 1) else 'DOUBT'
         result = {'rotate_clockwise': best, 'known_text_per_rotation': votes, 'read_upright': [l['text'] for l in known][:12] + ['direction from Vision'], 'verdict': verdict}
     else:
-        rot = read_rotations(a.image)
+        rot = read_rotations(a.image, min_confidence=confidence)
         score, hits = known_text_score(rot, words)
         ranked = sorted(score, key=score.get, reverse=True)
         best, second = ranked[0], ranked[1]
@@ -1048,13 +1555,34 @@ def main():
             if rs[best] >= 40 and rs[best] >= CLEAR * max(rs[second], 1):
                 result = {'rotate_clockwise': best, 'readable_text_per_rotation': rs,
                           'read_upright': rh[best][:8] + ['readable text (not of the release)'], 'verdict': 'READABLE'}
-            elif (tile := centre_tile_text(a.image)) is not None:
+            elif (tile := centre_tile_text(a.image, min_confidence=confidence)) is not None:
                 result = tile; best = tile['rotate_clockwise']
             elif not words:
-                sparse = sparse_text_orientation(a.image, rot)
+                sparse = sparse_text_orientation(a.image, rot, booklet_side=max(im0.shape[:2]) if a.loose_vinyl_sheet else None)
                 if sparse:
                     result = sparse
                     best = sparse['rotate_clockwise']
+    if a.loose_vinyl_sheet and result['verdict'] == 'GOOD':
+        # A rotated title or artist on the spine is not an independent body-text vote.
+        lines = ([l['text'] for l in known if round(l['direction']/90) % 4 * 90 == best]
+                 if votes else [t for t in rot[best] if any(found(norm(w), norm(t)) for w in words)])
+        if len({norm(line) for line in lines}) < 2:
+            rotations = read_rotations(a.image, min_confidence=confidence) if votes else rot
+            body = {angle: [t for t in texts if not any(found(norm(w), norm(t)) for w in words)]
+                    for angle, texts in rotations.items()}
+            scores, hits = readable_text_score(body)
+            order = sorted(scores, key=scores.get, reverse=True)
+            result['verdict'] = 'DOUBT'
+            if (len(order) >= 2 and scores[order[0]] >= max(40, CLEAR * scores[order[1]])
+                    and len({norm(t) for t in hits[order[0]]}) >= 2):
+                best = order[0]
+                result = dict(rotate_clockwise=best, readable_text_per_rotation=scores,
+                              read_upright=hits[best][:8] + ['independent booklet text'], verdict='READABLE')
+    if a.loose_vinyl_sheet and result['verdict'] == 'DOUBT':
+        margins = sheet_margin_text(im0) or booklet_timeout_text(im0)
+        if margins is not None:
+            result = margins
+            best = margins['rotate_clockwise']
     evidence = result.get('read_upright') or []
     numeric_only = any(any(ch.isdigit() for ch in line) for line in evidence) and not any(
         re.search(r'[A-Za-z]{3}', line) for line in evidence if line != 'direction from Vision')
@@ -1065,12 +1593,7 @@ def main():
             best = confirmed['rotate_clockwise']
         elif numeric_only:
             result['verdict'] = 'DOUBT'
-    print(json.dumps(result, ensure_ascii=False))
-    if a.out:
-        im = cv2.imread(a.image, cv2.IMREAD_UNCHANGED)
-        if ROTATE[best] is not None:
-            im = cv2.rotate(im, ROTATE[best])
-        cv2.imwrite(a.out, im)
+    return result, best
 
 
 if __name__ == '__main__':

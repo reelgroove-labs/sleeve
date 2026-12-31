@@ -2,6 +2,28 @@ import Foundation
 import SwiftUI
 @main struct ModelChecks {
     @MainActor static func main() async throws {
+        // A Mac with an older Python, user site or existing CD worker must use our bundle.
+        let runtime = Process()
+        var inherited = ProcessInfo.processInfo.environment
+        for key in ["PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "__PYVENV_LAUNCHER__", "SLEEVE_IMAGE_PYTHON"] {
+            inherited[key] = "/tmp/wrong-runtime"
+        }
+        try SleeveImageRuntime.configure(runtime, environment:inherited)
+        // Foundation can represent a bundle-relative URL as an absolute URL.
+        let packagedPython = Bundle.main.resourceURL!.appendingPathComponent("ImageRuntime/bin/python3.11")
+        precondition(runtime.executableURL?.absoluteURL == packagedPython.absoluteURL)
+        runtime.arguments = ["-c", """
+            import os, sys, cv2, numpy, PIL, scipy, site, subprocess
+            assert not site.ENABLE_USER_SITE and sys.dont_write_bytecode
+            assert sys.version_info[:3] == (3, 11, 18)
+            assert (cv2.__version__, numpy.__version__, PIL.__version__, scipy.__version__) == ('4.12.0','2.0.2','11.3.0','1.15.3')
+            # macOS may shorten /private/tmp to /tmp when launching a child.
+            assert os.path.samefile(os.environ['SLEEVE_IMAGE_PYTHON'], sys.executable)
+            subprocess.check_call([sys.executable, '-c', 'import cv2,site; assert cv2.__version__=="4.12.0" and not site.ENABLE_USER_SITE'])
+            """]
+        try runtime.run()
+        runtime.waitUntilExit()
+        precondition(runtime.terminationStatus == 0)
         // A lingering subprocess may hold stdout open after the bridge exits.
         let bridge = Process()
         bridge.executableURL = URL(fileURLWithPath:"/bin/sh")
@@ -108,6 +130,19 @@ import SwiftUI
         precondition(arrange.emptySlots.count==1,"Manually added slots remain available")
         print("Arrangement: slots, drag, suggestion without overwriting, clear.")
 
+        let retry=StudioModel(libraryDirectory:FileManager.default.temporaryDirectory.appendingPathComponent("Retry-"+UUID().uuidString))
+        retry.inputs=Array(scans.prefix(3))
+        let manual=retry.addSlot(part:"unknown")
+        retry.assign(scans[2].id,to:manual)
+        retry.applySuggestion([SuggestedGroup(files:scans[0...1].map{$0.url.path},part:"unknown",why:"No photo")])
+        precondition(retry.unassignedInputs.isEmpty && retry.pendingAutomaticScans.count==2)
+        retry.applySuggestion([SuggestedGroup(files:[scans[0].url.path,scans[2].url.path],part:"front"),
+                               SuggestedGroup(files:[scans[1].url.path],part:"back")])
+        precondition(retry.inputs.map(\.part)==["front","back","unknown"] && retry.inputs[2].group==manual)
+        precondition(retry.pendingAutomaticScans.isEmpty && retry.slotNotes.count==2)
+
+        try checkFolderMemory()
+
         func progressEvent(_ json:String) throws -> BridgeEvent {
             try JSONDecoder().decode(BridgeEvent.self,from:Data(json.utf8))
         }
@@ -209,5 +244,78 @@ import SwiftUI
         precondition(failed.showResults && !failed.showReview && failed.errorMessage != nil,"An error must be visible before the final check opens")
         precondition(failed.outputs.count==1 && failed.outputs[0].partial,"Saved partial output must stay available")
         print("Model checks passed: parts, source link, next step, reference choice.")
+    }
+
+    @MainActor static func checkFolderMemory() throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("Folder-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let files=(1...5).map{folder.appendingPathComponent("s\($0).tif")}
+        for file in files {try Data("test".utf8).write(to:file)}
+        let reference=files[3]
+        func stamp(_ url:URL)->String {
+            var info=stat()
+            precondition(lstat(url.path,&info)==0)
+            func ns(_ t:timespec)->Int64 {Int64(t.tv_sec)*1_000_000_000+Int64(t.tv_nsec)}
+            return "\(info.st_ino):\(info.st_size):\(ns(info.st_mtimespec)):\(ns(info.st_ctimespec))"
+        }
+        let data:[String:Any]=[
+            "scan_groups":[["part":"front","files":["s1.tif"]],["part":"","files":["s2.tif"]],
+                           ["part":"unknown","files":["s3.tif"]]],
+            "reference_files":["s4.tif","s5.tif"],
+            "reference_stamps":["s4.tif":stamp(reference)]
+        ]
+        try JSONSerialization.data(withJSONObject:data).write(to:folder.appendingPathComponent(".sleeve-references.json"))
+        let model=StudioModel(libraryDirectory:folder.appendingPathComponent("library"))
+        model.restoringProject=true
+        model.addURLs(files)
+        precondition(model.slots.count==1 && model.inputs[0].part=="front")
+        precondition(model.unassignedInputs.map(\.title)==["s2.tif","s3.tif"])
+        precondition(model.inputs.filter(\.reference).map(\.title)==["s4.tif","s5.tif"])
+        for url in files[3...4] {try Data("next".utf8).write(to:url,options:.atomic)}
+        model.inputs=[]
+        model.addURLs(files)
+        precondition(!model.inputs.contains(where:\.reference) && model.unassignedInputs.count==4,
+                     "Replacements must return to the tray, including legacy references")
+        let split=["scan_groups":[["part":"front","files":["s1.tif","s2.tif"]],
+                                  ["part":"front","files":["s3.tif","s4.tif"]],
+                                  ["part":"back","files":["s5.tif"]]]]
+        try JSONSerialization.data(withJSONObject:split).write(to:folder.appendingPathComponent(".sleeve-references.json"))
+        model.inputs=[]
+        model.addURLs(files)
+        precondition(model.unassignedInputs.count==4 && model.slots.map(\.part)==["back"],
+                     "A split saved front must be offered for sorting without losing the back")
+        model.inputs=[]
+        model.addURLs(Array(files.prefix(2)))
+        precondition(model.slots.map(\.part)==["front"],"Disjoint saved sets in one folder are independent")
+        let saved=folder.appendingPathComponent(".sleeve-references.json")
+        let detail:[String:Any]=["part":"front","files":["s4.tif"]]
+        let stack:[String:Any]=["part":"front","files":["s1.tif","s2.tif","s3.tif"]]
+        for first in [["part":"front","files":["s1.tif"]] as [String:Any],stack] {
+            try JSONSerialization.data(withJSONObject:["scan_groups":[first,detail]]).write(to:saved)
+            model.inputs=[]
+            model.addURLs(files)
+            precondition(model.slots.isEmpty,"No duplicate fronts on file count alone")
+        }
+        model.inputs=[]
+        model.addURLs(Array(files.prefix(3)))
+        model.addURLs([files[3]])
+        precondition(model.slots.count==1 && model.unassignedInputs.map(\.title)==["s4.tif"],
+                     "Importing a second front later may not bypass conflict detection")
+        var window=detail
+        window["window_detail_stamps"]=Dictionary(uniqueKeysWithValues:files.prefix(4).map{($0.lastPathComponent,stamp($0))})
+        try JSONSerialization.data(withJSONObject:["scan_groups":[stack,window]]).write(to:saved)
+        model.inputs=[]
+        model.addURLs(files)
+        precondition(model.slots.map(\.part)==["front","front"] && model.slots.map{$0.items.count}==[3,1],
+                     "A confirmed window and its front must remain separate")
+        model.inputs=[]
+        model.addURLs([files[3]])
+        precondition(model.slots.isEmpty,"A window detail alone is not a front")
+        try Data("next".utf8).write(to:files[3],options:.atomic)
+        model.inputs=[]
+        model.addURLs(files)
+        precondition(model.slots.isEmpty,"A replaced scan is no longer a confirmed window")
+        print("Folder memory: slots, conflicts, confirmed windows and reference identity checked.")
     }
 }

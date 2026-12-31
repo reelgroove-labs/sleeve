@@ -434,9 +434,209 @@ def inset_quad(lines, inset):
     return np.float32(corners)
 
 
-def crop_jacket(raw, scans, pixels=None):
+def adjusted_quad(corners, lines, shifts):
+    corrected = []
+    for endpoints, (normal, _), (first, last) in zip(
+            zip(corners, np.roll(corners, -1, axis=0)), lines, shifts):
+        start = endpoints[0] + first * normal
+        end = endpoints[1] + last * normal
+        side = end - start
+        inward = unit(np.array([-side[1], side[0]]))
+        corrected.append((inward, float(start @ inward)))
+    return inset_quad(corrected, 0.)
+
+
+def warp_jacket(image, corners):
+    sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+    w, h = np.rint((sides[:2] + sides[2:]) / 2 + 1).astype(int)
+    target = np.float32(((0, 0), (w-1, 0), (w-1, h-1), (0, h-1)))
+    transform = cv.getPerspectiveTransform(corners, target)
+    return cv.warpPerspective(image, transform, (int(w), int(h)), flags=cv.INTER_CUBIC)
+
+
+def barcode_profile(gray):
+    """Measure ink per row and how far its pattern departs from straight bars."""
+    ink = gray < 100
+    coverage = ink.mean(axis=1)
+    variation = np.abs(ink-ink.mean(axis=0)).mean(axis=1)
+    return np.column_stack((coverage,variation))
+
+
+def barcode_margin(strip, edge, ppm, *, evidence=None):
+    """Find a bar train and recover its clipped human-readable digits on white."""
+    gray = cv.cvtColor(strip[:,:,:3],cv.COLOR_BGR2GRAY)
+    y = edge + round(4*ppm)
+    if y+round(2*ppm)>len(gray):
+        return 0
+    bars = gray[y:y+round(2*ppm)]
+    ink = (bars < 100).mean(axis=0) > .85
+    space = (bars > 175).mean(axis=0) > .85
+    segs = np.flatnonzero(np.diff(np.r_[False,ink,False])).reshape(-1,2)
+    segs = segs[(np.diff(segs,axis=1)[:,0] >= .09*ppm) & (np.diff(segs,axis=1)[:,0] <= 2*ppm)]
+    if len(segs)<19:
+        return 0
+    for group in np.split(segs,np.where(segs[1:,0]-segs[:-1,1]>2.5*ppm)[0]+1):
+        if len(group)<19:
+            continue
+        a,b = group[0,0],group[-1,1]
+        if not 16*ppm < b-a < 65*ppm or np.mean(space[a:b]) < .24:
+            continue
+        field = gray[:y,a:b]
+        dark = (field<100).mean(axis=1)
+        white = (field>195).mean(axis=1)
+        if min(dark[edge-1:edge+2])<.025 or min(white[edge-1:edge+2])<.32:
+            continue
+        run = max(3,round(.23*ppm))
+        blank = (dark<.008)&(white>.93)
+        quiet = np.flatnonzero(np.convolve(blank[:edge].astype(int),np.ones(run),mode='valid')==run)
+        needed = int(edge-quiet[-1]-run) if len(quiet) else None
+        # A failed recovery must not erase the observation of a cut through ink.
+        if evidence is not None:
+            evidence.update(span=[float(a/gray.shape[1]),float(b/gray.shape[1])],
+                            ink_outside_px=needed,extension_px=0)
+        if needed is None or not 0 < needed <= 1.25*ppm:
+            if evidence is not None:
+                evidence['unresolved'] = True
+            return 0
+        if evidence is not None:
+            # Anchor both measurements to the first printed row, independent
+            # of the amount of white paper actually retained at export.
+            start = edge-needed
+            start += int(np.flatnonzero((dark[start:]>=.025)&(white[start:]>=.32))[0])
+            evidence['ink_profile'] = np.rint(255*barcode_profile(field[start:])).astype(int).tolist()
+        return min(edge-2,needed+round(.50*ppm))
+    return 0
+
+
+def dark_margin(strip,edge,ppm):
+    """Exclude a narrow coloured lip on a uniform dark edge. Protect printed details."""
+    band = strip[edge:edge+round(1.6*ppm),:,:3].astype(np.float32)
+    step = max(3,round(.24*ppm))
+    n = band.shape[1]//step
+    if n < 30:
+        return 0
+    levels = np.median(band[:,:step*n].reshape(len(band),n,step,3),axis=2)
+    base = np.median(levels[-step*2:],axis=0)
+    dark = (base.max(1)<58)&(np.ptp(base,axis=1)<17)
+    if dark.mean()<.88 or np.mean(base.max(1)>130)>.005:
+        return 0
+    # Compare the outer fringe against the same columns farther in.
+    # Require coloured backing outside, and reject isolated interior ink.
+    exterior=strip[:round(.6*ppm),:,:3].astype(np.float32)
+    if np.mean(np.ptp(exterior,axis=2)>12)<.25:
+        return 0
+    peak=np.percentile(levels.max(2),99,axis=1)
+    chroma=np.percentile(np.ptp(levels,axis=2),99,axis=1)
+    if max(chroma[:3])<12 or max(peak[:3])<55:
+        return 0
+    # Follow the exterior-connected fringe only. An isolated scuff farther
+    # inside must neither cause a deeper trim nor hide the outer transition.
+    depth=min(round(.85*ppm),len(peak)-step)
+    if max(chroma[:3])>=20:
+        for i in range(1,depth):
+            if (max(chroma[i:i+step])<=max(.52*chroma[0],np.median(chroma[-step:])+6)
+                    and peak[i]<.58*peak[0]):
+                return i+1
+    light=(peak>max(50,np.median(peak[-step:])+16)) | (chroma>max(13,np.median(chroma[-step:])+6))
+    for i in range(1,depth):
+        if not light[i:i+step].any():
+            corners=np.maximum.reduce([np.percentile(band[:,cut].max(2),75,axis=1)
+                                        for cut in (slice(0,round(3*ppm)),slice(-round(3*ppm),None))])
+            if corners[0]>65 and np.min(corners[:depth])<.7*corners[0]:
+                i=max(i,int(np.argmax(corners[:depth]<.7*corners[0])))
+            for end in (band,band[:,::-1]):
+                cast=np.median(np.ptp(end[:,:round(6*ppm)],axis=2),axis=1)
+                if cast[0]>=9 and np.median(cast[depth:])<4:
+                    clear=np.flatnonzero(cast[:depth]<4)
+                    if len(clear)>=3:
+                        i=max(i,int(clear[0])+1)
+            return i+1
+    return 0
+
+
+def exposed_corner(extension, exterior, ppm):
+    """Measure coloured backing exposed by extending a white paper fold."""
+    tone=np.median(exterior[:,:round(2*ppm),:3].astype(float),axis=(0,1))
+    hue=tone-tone.mean()
+    if np.ptp(tone)<24:
+        return 0
+    limit=round(1.35*ppm)
+    region=extension[:,:limit,:3].astype(float)
+    if region.shape[1]<limit:
+        return 0
+    cast=(region-region.mean(2,keepdims=True))@hue/(hue@hue)
+    connected=(cast>.19)&(region.max(2)>95)&(np.ptp(region,axis=2)>12)
+    if connected[:,:2].mean()<.4:
+        return 0
+    clean=(~connected).all(0)
+    width=max(3,round(.16*ppm))
+    starts=np.flatnonzero(np.convolve(clean.astype(int),np.ones(width),mode='valid')==width)
+    return int(starts[0])+2 if len(starts) else 0
+
+
+def protect_print(image,corners,lines,shifts,ppm,*,barcodes=None):
+    """Check all four sides in scan space before resampling the final rectangle."""
+    from scan_vinyl_overlap import edge_mappings
+    sides = np.linalg.norm(np.roll(corners,-1,axis=0)-corners,axis=1)
+    w,h = np.rint((sides[:2]+sides[2:])/2+1).astype(int)
+    target=np.float32(((0,0),(w-1,0),(w-1,h-1),(0,h-1)))
+    inv=cv.getPerspectiveTransform(target,adjusted_quad(corners,lines,shifts))
+    out=shifts.copy()
+    corner_limits=np.zeros(4)
+    blank_side=np.zeros(4,dtype=bool)
+    edge=round(2.5*ppm)
+    for i,axis in enumerate(edge_mappings(h,w)):
+        to_raw=inv@axis@np.array([[1.,0,0],[0,1,-edge],[0,0,1]])
+        strip=cv.warpPerspective(image,to_raw,(int((w,h)[i%2]),edge+round(6.5*ppm)),
+                                 flags=cv.INTER_CUBIC|cv.WARP_INVERSE_MAP)
+        evidence={}
+        recover=barcode_margin(strip,edge,ppm,evidence=evidence)
+        if evidence and barcodes is not None:
+            barcodes[SIDES[i]]=evidence
+        if recover:
+            # Dark cover art may stop before the digits on a white fold.
+            # Accept that fold only if the coloured backing stops outside
+            # the recovered strip, across the full width of the jacket.
+            outer=strip[:round(.35*ppm),:,:3].astype(np.float32)
+            # If half a millimetre of padding would expose the scanner,
+            # try only the blank run actually observed beyond the digits.
+            minimum=evidence['ink_outside_px']+max(3,round(.23*ppm))
+            for amount in ([recover,minimum] if minimum<recover else [recover]):
+                g=strip[edge-amount:edge,:,:3]
+                if strip.shape[2]==4 and np.any(strip[edge-amount:edge,:,3]<250):
+                    continue
+                white=(np.min(g,axis=2)>190)&(np.ptp(g,axis=2)<22)
+                black=np.max(g,axis=2)<75
+                if amount!=recover:
+                    # The reduced padding may not expose coloured backing
+                    # or force a second cut on an adjacent edge.
+                    if np.any(np.ptp(g[0],axis=1)>=25):
+                        continue
+                if (np.median(np.ptp(outer,axis=2))>20 and
+                        (np.ptp(g,axis=2)<25).mean()>.97 and white[0].mean()>.85 and
+                        np.percentile(np.ptp(g[0],axis=1),99)<24):
+                    for j,step in (((i-1)%4,1),((i+1)%4,-1)):
+                        corner_limits[j]=max(corner_limits[j],exposed_corner(
+                            g[:,::step],outer[:,::step],ppm))
+                elif not (black.mean()>.70 and black[0].mean()>.70):
+                    continue
+                out[i]-=amount
+                evidence['extension_px']=int(amount)
+                break
+        elif not evidence:
+            out[i]+=dark_margin(strip,edge,ppm)
+            # Never narrow a neighbouring edge carrying light print.
+            face=strip[edge:edge+round(1.5*ppm),:,:3]
+            blank_side[i]=np.percentile(face.max(2),99.8)<145
+    for i in np.flatnonzero(blank_side & (corner_limits>0)):
+        out[i]=np.maximum(out[i],shifts[i]+corner_limits[i])
+    return out
+
+
+def crop_jacket(raw, scans, pixels=None, measurements=None, *, barcodes=None):
     """Cut an already stitched and restored jacket in scan orientation."""
     from scan_edges import paper_edges
+    from scan_vinyl_margin import source_margin_corrections
 
     inputs = {Path(path).name: Path(path) for path in scans}
     meta = json.loads(Path(str(raw) + '.scans.json').read_text())
@@ -451,16 +651,31 @@ def crop_jacket(raw, scans, pixels=None):
         raise ValueError('Unreadable stitched scan')
     lines, _, _ = fit_jacket(image, inputs, meta, ppm, paper_edges)
     corners = inset_quad(lines, .5 * ppm)
-    sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
-    w, h = np.rint((sides[:2] + sides[2:]) / 2 + 1).astype(int)
-    target = np.float32(((0, 0), (w-1, 0), (w-1, h-1), (0, h-1)))
-    transform = cv.getPerspectiveTransform(corners, target)
+    try:
+        shifts = source_margin_corrections(corners, inputs, meta, ppm)
+    except (MemoryError, cv.error):
+        # The original measured rectangle is still usable if native
+        # resampling cannot run. The exported edge receives its usual audit.
+        shifts = np.zeros((4, 2))
     if pixels is not None:
         alternate = cv.imread(str(pixels), cv.IMREAD_UNCHANGED)
         if alternate is None or alternate.shape != image.shape:
             raise ValueError('The alternate stitch does not match the measured stitch')
         image = alternate
-    output = cv.warpPerspective(image, transform, (int(w), int(h)), flags=cv.INTER_CUBIC)
+    shifts = protect_print(image, corners, lines, shifts, ppm, barcodes=barcodes)
+    output = None
+    if np.any(shifts):
+        adjusted = warp_jacket(image, adjusted_quad(corners, lines, shifts))
+        if adjusted.shape[2] == 3 or np.all(adjusted[:, :, 3] >= 250):
+            output = adjusted
+            if measurements is not None:
+                measurements.update({side: np.round(ends / ppm, 3).tolist()
+                                     for side, ends in zip(SIDES, shifts) if np.any(ends)})
+    if output is None:
+        if barcodes and np.any(shifts):
+            for evidence in barcodes.values():
+                evidence.update(extension_px=0, fallback=True)
+        output = warp_jacket(image, corners)
     if output.ndim != 3 or output.shape[2] not in (3, 4):
         raise ValueError('The stitched jacket is not a colour image')
     if output.shape[2] == 4:

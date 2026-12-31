@@ -22,6 +22,20 @@ import SwiftUI
         let model=StudioModel(libraryDirectory:root.appendingPathComponent("Library"))
         model.inputs=[MediaItem(url:cover,part:"front"),MediaItem(url:a,part:"sidea"),MediaItem(url:b,part:"sideb")]
         model.changeMode(.colour);model.referenceURL=resources.appendingPathComponent("Samples/Orange-reference.png")
+        let reference=model.referenceURL
+        model.referenceURL=nil
+        model.reduceReflections=true; model.reflectionMaterial="clear"
+        try check(model.canStart && model.colourActionTitle=="Reduce Reflections","A matching pair needs no reference photo")
+        let reflectionSnapshot=model.captureWorkspace()
+        model.setColourTarget(model.inputs[1].id,false)
+        try check(!model.canStart,"One side cannot confirm a reflection")
+        model.chooseColourKind("photo")
+        try check(!model.reflecting && !model.canStart)
+        model.restoreWorkspace(reflectionSnapshot)
+        try check(model.reflecting && model.canStart && model.reflectionMaterial=="clear")
+        model.reduceReflections=false
+        try check(!model.canStart,"Ordinary color adjustment still requires a reference")
+        model.referenceURL=reference
         model.outputFolder=nil
         try check(model.canStart,"Colour correction needs no separate output folder")
         try check(model.colourTargets.count==2 && model.colourCandidates.count==2)

@@ -5,19 +5,18 @@
 Sleeve prepares vinyl and CD scans on your Mac. It crops covers and labels,
 joins overlapping scans and can name the finished files using Discogs.
 
-**[Download Sleeve for Mac](https://github.com/reelgroove-labs/sleeve/releases/download/v0.5.100/Sleeve-0.5.100-macOS-arm64.zip)** ·
+**[Latest public download for Mac](https://github.com/reelgroove-labs/sleeve/releases/latest)** ·
 [Release notes](https://github.com/reelgroove-labs/sleeve/releases)
 
-Apple Silicon · macOS 14 or later · Python 3.11
+Apple Silicon · macOS 14 or later
 
 ![Sleeve Adjust Color workspace showing a sample vinyl scan and an orange reference](Artwork/Workspace.jpg)
 
 ## Install
 
 1. Unzip the download and move **Sleeve.app** to **Applications**.
-2. Install [Python 3.11](https://www.python.org/downloads/macos/), then run
-   **Install image components.command** from the extracted download.
-3. Open Sleeve. If macOS blocks the first launch, follow [Apple’s instructions
+2. Open Sleeve. The download and in-app updates include the same image components.
+   You can leave older Python installations in place. If macOS blocks the first launch, follow [Apple’s instructions
    for opening an app you trust](https://support.apple.com/en-us/102445).
    This preview is locally signed and has no Apple notarization.
 
@@ -25,8 +24,8 @@ Sleeve checks for updates with [Sparkle](https://sparkle-project.org/). To check
 now, choose **Sleeve → Check for Updates…**. If you have version 0.5.84 or
 earlier, install the current download once to enable in-app updates.
 
-For optional CD text recognition and dark embossed stickers, install Node.js
-with npm and run **Install CD Text Recognition.command** from the download.
+Text recognition for CDs, labels and embossed stickers is included. The two
+older setup commands now check the built-in components offline.
 
 ## Use Sleeve
 
@@ -42,7 +41,7 @@ Use **Adjust Color** to match a record or cover to a reference photo, **Rename
 Files** to create Discogs-named copies, or **Queue** to process multiple releases.
 Save a **Project** to continue later and keep its source scans in place.
 
-[Scanning guide](Documentation/SCANNING.md) · [Changelog](Documentation/CHANGELOG.md)
+[User guide and FAQ](Documentation/SCANNING.md) · [Nederlandse handleiding en FAQ](Documentation/SCANNING.nl.md) · [Changelog](Documentation/CHANGELOG.md)
 
 ## Privacy
 
@@ -51,7 +50,10 @@ reference images, and GitHub for downloads and update checks.
 
 ## Development
 
-Build with `zsh build.sh` using the Xcode Command Line Tools. Run the existing
+Build with `zsh build.sh` using the Xcode Command Line Tools. The first build
+downloads a pinned arm64 [CPython distribution](https://github.com/astral-sh/python-build-standalone)
+and the wheels listed in `requirements.txt`. Subsequent builds verify and reuse
+the cached downloads in `.build/image-dependencies`. Run the existing
 checks with `zsh scripts/check.sh`. The [release workflow](Documentation/RELEASING.md)
 covers signing, packaging and publishing updates.
 

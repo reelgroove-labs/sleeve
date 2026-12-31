@@ -72,21 +72,50 @@ def backing_distance(colour, palette):
     return np.linalg.norm(delta,axis=2).min(axis=1)
 
 
+def matching_material(first, exterior, palette):
+    """Recognize the adjacent backing, including its own dark cast shadow."""
+    exterior = exterior.copy()
+    exterior[:,0] /= .64
+    difference = first-exterior[:,None]
+    chroma = np.linalg.norm(difference[:,:,1:],axis=2)
+    lightness = difference[:,:,0]
+    direct = ((chroma <= 7.) & (lightness >= -24.) & (lightness <= 10.)).all(axis=1)
+    strong = palette[np.linalg.norm(palette[:,1:]-128.,axis=1)>26.]
+    if not len(strong):
+        return direct
+    # A shadow changes brightness strongly. Require the same saturated
+    # backing hue both outside and across the first retained pixels.
+    hue = exterior[:,1:]-128.
+    local = first[:,:,1:]-128.
+    dot = (local*hue[:,None]).sum(axis=2)
+    energy = np.square(hue).sum(axis=1)
+    magnitude = np.linalg.norm(local,axis=2)*np.sqrt(energy[:,None])
+    match = (dot >= .92*magnitude) & (dot >= .34*energy[:,None]) & (lightness <= -27.)
+    exterior[:,0] *= .64
+    shadow = (energy >= 24.**2) & (backing_distance(exterior,strong) <= 14.) & match.all(axis=1)
+    return direct | shadow
+
+
 def measure_side(raw, coverage, mask, turn, pad, ppm, palette):
     """Measure the local transition from surrounding material to the paper face."""
     rotated = np.rot90(mask, turn)
     depth = rotated.argmax(axis=0)
     visible = rotated.any(axis=0)
+    return measure_oriented_side(np.rot90(raw,turn),np.rot90(coverage,turn),depth,visible,pad,pad,ppm,palette)
+
+
+def measure_oriented_side(raw, coverage, depth, visible, top, left, ppm, palette):
+    """Measure an oriented side whose first mask row has the given source origin."""
     step = max(1, round(.075*ppm))
     margin = max(3, round(.13*ppm))
     columns = np.arange(margin, len(depth)-margin, step)
     distance = np.arange(-round(2.0*ppm), round(1.0*ppm)+1)
-    yy = depth[columns, None]+pad+distance
-    xx = columns[:, None]+pad
+    yy = depth[columns, None]+top+distance
+    xx = columns[:, None]+left
     lo, hi = int(yy.min()), int(yy.max())+1
-    viewed = np.rot90(raw, turn)[lo:hi]
-    lab = cv.cvtColor(viewed, cv.COLOR_BGR2LAB).astype('float32')
-    lab = cv.GaussianBlur(lab, (0,0), max(.9,.083*ppm), sigmaY=max(.75,.038*ppm))
+    viewed = raw[lo:hi]
+    samples = cv.cvtColor(viewed, cv.COLOR_BGR2LAB).astype('float32')
+    lab = cv.GaussianBlur(samples, (0,0), max(.9,.083*ppm), sigmaY=max(.75,.038*ppm))
     lab[:,:,0] *= .64
     profile = lab[yy-lo,xx]
     exterior = np.median(profile[:, distance < -1.35*ppm], axis=1)
@@ -116,7 +145,7 @@ def measure_side(raw, coverage, mask, turn, pad, ppm, palette):
     after = projection[j,p+radius]
     fraction = np.clip((.56-before)/np.maximum(.05,after-before),0,1)
     offsets = distance[p]-radius+2*radius*fraction
-    present = np.rot90(coverage,turn)[yy,xx].all(axis=1)
+    present = coverage[yy,xx].all(axis=1)
     confirmed = visible[columns] & present & (contrast >= 11.) & candidate.any(axis=1)
     zero = len(distance) - 1 - int(distance[-1])
     retained = outer[:,zero] < np.maximum(9.,.42*contrast)
@@ -130,6 +159,21 @@ def measure_side(raw, coverage, mask, turn, pad, ppm, palette):
         band=profile[:,zero-max(3,round(.43*ppm)):zero+1]
         distance=backing_distance(band.reshape(-1,3),palette).reshape(band.shape[:2])
         retained &= distance.max(axis=1)<=21.
+        # Compare the first retained pixels to the backing immediately
+        # outside this edge. The global palette can also match a pale
+        # paper rim or a strip of print, especially beside a cast shadow.
+        cut = yy[:, zero]-lo
+        tangent = max(1, round(.07*ppm))
+        normal = np.arange(max(1, round(.055*ppm))+1)
+        across = np.arange(-tangent, tangent+1)
+        first_pixels = samples[cut[:,None,None]+normal[None,:,None],
+                               columns[:,None,None]+left+across[None,None,:]]
+        first = np.median(first_pixels, axis=2)
+        on_same_sheet = matching_material(first,exterior,palette)
+        # An inward transition into ink is not a measurement of the
+        # outer paper boundary when the cut itself is on different material.
+        confirmed &= ~((offsets > .115*ppm) & retained & ~on_same_sheet)
+        retained &= on_same_sheet
     else:
         confirmed[:] = False
     confirmed = remove_ink_transitions(offsets,depth,columns,confirmed,ppm)

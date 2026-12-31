@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 /// Sleeve's proposal for one slot: these scans together, with the side that was read if any.
 struct SuggestedGroup: Decodable { var files:[String]; var part:String; var why:String? }
@@ -14,9 +15,105 @@ struct ScanSlot: Identifiable, Hashable, Codable {
 /// Parts you can choose as a slot, in the order of a release.
 let slotParts = ["front","back","inside","insert","inlay","sidea","sideb","sidec","sided","cd","cd1","cd2","sticker"] + cdParts + ["unknown"]
 
+/// Folder memory is advisory. An unresolved slot must be offered for sorting
+/// again, and a replacement file must not inherit "reference only" by name.
+struct SavedScanLayout {
+    private var slots:[String:(String,String)] = [:]
+    private var references:Set<String> = []
+    private var stamps:[String:String] = [:]
+    private var savedAt:Int64?
+
+    private static func nanoseconds(_ time:timespec)->Int64 {
+        Int64(time.tv_sec) * 1_000_000_000 + Int64(time.tv_nsec)
+    }
+
+    private static func identity(_ url:URL)->(stamp:String,lastChange:Int64)? {
+        var info=stat()
+        guard lstat(url.path,&info)==0 else{return nil}
+        let modified=nanoseconds(info.st_mtimespec), changed=nanoseconds(info.st_ctimespec)
+        return ("\(info.st_ino):\(info.st_size):\(modified):\(changed)",max(modified,changed))
+    }
+
+    /// The bridge measured a complete window in one detail scan. Trust that
+    /// finding only for the same detail and the complete, unchanged front.
+    private static func confirmedWindow(_ fronts:[[String:Any]], folder:URL, importing:Set<String>)->Bool {
+        let details=fronts.filter{$0["window_detail_stamps"] != nil}
+        guard fronts.count==2, details.count==1,
+              (details[0]["files"] as? [String])?.count==1,
+              let proof=details[0]["window_detail_stamps"] as? [String:String] else{return false}
+        let names=fronts.flatMap{$0["files"] as? [String] ?? []}
+        guard names.count==proof.count,Set(names)==Set(proof.keys),importing.isSuperset(of:names) else{return false}
+        return names.allSatisfy{name in
+            guard let file=identity(folder.appendingPathComponent(name)) else{return false}
+            return file.stamp==proof[name]
+        }
+    }
+
+    init(folder:URL, importing:Set<String>) {
+        guard let data=StudioLegacy.references(in:folder),
+              let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] else{return}
+        references=Set(json["reference_files"] as? [String] ?? [])
+        stamps=json["reference_stamps"] as? [String:String] ?? [:]
+        if !references.isSubset(of:stamps.keys) {
+            // Old folders have only names. Keep those references if the
+            // original scan hasn't changed since the arrangement was saved.
+            var info=stat()
+            for name in [".sleeve-references.json",StudioLegacy.referencesFile] {
+                if lstat(folder.appendingPathComponent(name).path,&info)==0 {
+                    savedAt=Self.nanoseconds(info.st_mtimespec)
+                    break
+                }
+            }
+        }
+        let groups=json["scan_groups"] as? [[String:Any]] ?? []
+        var candidates:[String:[Int]] = [:]
+        for (index,group) in groups.enumerated() {
+            guard let part=group["part"] as? String, part != "unknown", partChoices.contains(part),
+                  let names=group["files"] as? [String],!importing.isDisjoint(with:names) else{continue}
+            candidates[part,default:[]].append(index)
+        }
+        // Older versions could leave two saved fronts after a partial import.
+        // Retry only conflicted slots. Repeated pages, stickers and a separate
+        // window detail are legitimate and keep their original group numbers.
+        for (part,indices) in candidates {
+            if part=="front" && (indices.count>1 || groups[indices[0]]["window_detail_stamps"] != nil) {
+                guard Self.confirmedWindow(indices.map{groups[$0]},folder:folder,importing:importing) else{continue}
+            } else if indices.count>1 && part != "insert" && part != "sticker" {continue}
+            for index in indices {
+                for name in groups[index]["files"] as? [String] ?? [] where !references.contains(name) {
+                    slots[name]=(part,"saved-\(index)")
+                }
+            }
+        }
+    }
+
+    func item(_ url:URL, inferredPart:String)->MediaItem {
+        let name=url.lastPathComponent
+        var item=MediaItem(url:url,part:inferredPart)
+        if let (part,id)=slots[name] {item.group=id;item.part=part}
+        if references.contains(name),let file=Self.identity(url) {
+            if let stamp=stamps[name] {
+                item.reference=stamp==file.stamp
+            } else if let savedAt {
+                item.reference=file.lastChange<=savedAt
+            }
+        }
+        return item
+    }
+}
+
 extension StudioModel {
     /// Scans that are not in a slot (yet); references do not count.
     var unassignedInputs:[MediaItem] { inputs.filter{!$0.reference && ($0.group ?? "").isEmpty} }
+
+    /// Only automatic proposals can be reconsidered. Manual slots remain untouched.
+    var pendingAutomaticScans:[MediaItem] {
+        inputs.filter{item in
+            guard !item.reference else{return false}
+            guard let id=item.group,!id.isEmpty else{return true}
+            return item.part=="unknown" && slotNotes[id] != nil
+        }
+    }
 
     /// All slots: first those with scans (in the order of the first scan), then empty slots.
     var slots:[ScanSlot] {
@@ -95,25 +192,45 @@ extension StudioModel {
         emptySlots.removeAll{$0.id==to||$0.id==from};slotNotes[from]=nil;slotNotes[to]=nil
         proposals=[]
     }
+    /// Keep a scanner's running counter across filename changes. Move only
+    /// the specified page scans, leaving manual assignments in place.
+    func orderInsertSlots(_ groups:[String]) {
+        guard groups.count>1 else{return}
+        let wanted = Set(groups)
+        let positions=inputs.indices.filter{inputs[$0].part=="insert" && wanted.contains(inputs[$0].group ?? "")}
+        let pages=Dictionary(grouping:positions.map{inputs[$0]},by:{$0.group ?? ""})
+        let ordered=groups.flatMap{pages[$0] ?? []}
+        var reordered=inputs
+        for (i,item) in zip(positions,ordered) {reordered[i]=item}
+        if reordered != inputs {inputs=reordered}
+    }
+
     /// Applies Sleeve's proposal to scans that are not in a slot yet (what you already
     /// arranged stays).
     func applySuggestion(_ groups:[SuggestedGroup]) {
+        var pageSlots:[String]=[]
+        var pending=Set(pendingAutomaticScans.map(\.id))
+        let retrySlots=Set(inputs.filter{pending.contains($0.id)}.compactMap(\.group))
         for group in groups {
             let paths=Set(group.files.map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL.path})
-            let free=inputs.indices.filter{!inputs[$0].reference && (inputs[$0].group ?? "").isEmpty && paths.contains(inputs[$0].url.resolvingSymlinksInPath().standardizedFileURL.path)}
+            let free=inputs.indices.filter{pending.contains(inputs[$0].id) && paths.contains(inputs[$0].url.resolvingSymlinksInPath().standardizedFileURL.path)}
             guard !free.isEmpty else{continue}
+            for i in free {pending.remove(inputs[i].id)}
             if group.part == "reference" {
-                for i in free {inputs[i].reference=true}
+                for i in free {inputs[i].reference=true;inputs[i].group=nil}
                 continue
             }
             let part=slotParts.contains(group.part) ? partForConfirmedPackaging(group.part) : "unknown"
             // fill an empty slot for this part (from the release); otherwise a new slot
             let slot=emptySlots.first(where:{$0.part==part})?.id ?? UUID().uuidString
+            if part=="insert" && mediaFormat=="vinyl" {pageSlots.append(slot)}
             for i in free {inputs[i].group=slot;inputs[i].part=part}
             emptySlots.removeAll{$0.id==slot}
             if let why=group.why,!why.isEmpty {slotNotes[slot]=why}
-            else if part != "unknown" {slotNotes[slot]="Grouped by Sleeve’s automatic arrangement."}
+            else {slotNotes[slot]=part=="unknown" ? "Choose a part or try automatic arrangement again." : "Grouped by Sleeve’s automatic arrangement."}
         }
+        for id in retrySlots where !inputs.contains(where:{$0.group==id}) {slotNotes[id]=nil}
+        orderInsertSlots(pageSlots)
         let scans=inputs.filter{!$0.reference}
         if !scans.isEmpty && scans.allSatisfy({!($0.group ?? "").isEmpty && $0.part != "unknown"}) {
             emptySlots=[]
@@ -169,11 +286,15 @@ extension StudioModel {
     }
 
     func suggestArrangement() {
-        guard !busy,!suggesting,!unassignedInputs.isEmpty,let resources=Bundle.main.resourceURL else{return}
+        guard !busy,!suggesting,!pendingAutomaticScans.isEmpty,let resources=Bundle.main.resourceURL else{return}
         let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Arrange/"+UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
-            let candidates=mediaFormat=="cd" && packaging=="maxi" ? inputs.filter{!$0.reference} : unassignedInputs
+            // During a retry the other parts provide context, but only
+            // pending scans can change slots when the answer comes back.
+            let pending=pendingAutomaticScans
+            let includeContext=(mediaFormat=="cd" && packaging=="maxi") || pending.contains{!($0.group ?? "").isEmpty}
+            let candidates=includeContext ? inputs.filter{!$0.reference} : pending
             var request:[String:Any]=["action":"suggestGroups","inputs":candidates.map{["path":$0.url.path,"part":$0.part,"reference":false]},"discogs":discogs.trimmingCharacters(in:.whitespacesAndNewlines),"format":mediaFormat,"packaging":packaging,"slots":emptySlots.map{$0.part}]
             if usesLocalProcessPhotos {
                 request["discogs"] = ""
@@ -181,10 +302,8 @@ extension StudioModel {
             }
             let path=cache.appendingPathComponent("request.json");try JSONSerialization.data(withJSONObject:request).write(to:path)
             let process=Process()
-            let runtime=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("com.repriselabs.Sleeve/Runtime/bin/python3")
-            process.executableURL=FileManager.default.isExecutableFile(atPath:runtime.path) ? runtime : URL(fileURLWithPath:"/usr/bin/python3")
             process.arguments=[resources.appendingPathComponent("studio_bridge.py").path,path.path]
-            var env=StudioDiscogsCredential.environment();env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";process.environment=env
+            try SleeveImageRuntime.configure(process, environment:StudioDiscogsCredential.environment())
             let pipe=Pipe();process.standardOutput=pipe;process.standardError=pipe
             let reader=PipeReader{[weak self] event in DispatchQueue.main.async {
                 guard let self,self.suggestProcess===process else{return}

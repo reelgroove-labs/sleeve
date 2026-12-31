@@ -2,13 +2,22 @@
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import cv2 as cv
 import numpy as np
 from PIL import Image, PngImagePlugin
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources/Tools'))
-from scan_paper_border_review import printed_card_room, verify_and_repair
+from scan_paper_border_review import isolated_card_extension, printed_card_room, verify_and_repair
+
+
+edge = SimpleNamespace(depth=np.zeros(360), valid=np.arange(360) < 144)
+short_loss = {'kind': 'missing_paper', 'span_px': [150, 177]}
+assert isolated_card_extension(edge, [short_loss], 10)
+assert not isolated_card_extension(edge, [dict(short_loss, span_px=[120, 177])], 10)
+edge.depth[148:163] = 4
+assert not isolated_card_extension(edge, [short_loss], 10)
 
 
 with TemporaryDirectory() as work:

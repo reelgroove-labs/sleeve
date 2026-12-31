@@ -89,7 +89,7 @@ def transparency(fmt, formats, notes):
     vinyl is black."""
     if fmt != 'vinyl':
         return 'no', ''
-    text = ' / '.join(f.get('text') or '' for f in formats if (f.get('name') or '').lower() == 'vinyl').strip(' /')
+    text = ' / '.join(N.vinyl_description(f.get('text')) for f in formats if (f.get('name') or '').lower() == 'vinyl').strip(' /')
     near = [m.group(0).strip() for m in re.finditer(r'(?:\b[\w\[\]-]+ ){1,4}vinyl\b', notes or '', re.I)]
     for source in [text] + near:
         hit = re.search(SEE_THROUGH, source, re.I)
@@ -114,12 +114,15 @@ def info(url):
     texts = [d for f in formats for d in (f.get('descriptions') or [])] + [f.get('text') or '' for f in formats] + [r.get('notes') or '']
     packaging = packaging_of(names, texts)
     sides = sorted({(t.get('position') or ' ')[0].lower() for t in r.get('tracklist', []) if (t.get('position') or ' ')[0].isalpha()}) if fmt == 'vinyl' else []
-    colour = ''
-    try:
-        name = N.release_name(f'https://www.discogs.com/release/{rid}', 'front')
-        colour = next((k for k in N.COLOURS if f'_{k}_' in name + '_'), '')
-    except Exception:
-        pass
+    if fmt == 'vinyl':
+        colour = N.vinyl_colour(next(f for f in formats if (f.get('name') or '').lower() == 'vinyl'))
+    else:
+        colour = ''
+        try:
+            name = N.release_name(f'https://www.discogs.com/release/{rid}', 'front')
+            colour = next((k for k in N.COLOURS if f'_{k}_' in name + '_'), '')
+        except Exception:
+            pass
     see = transparency(fmt, formats, r.get('notes') or '')
     images = [im.get('uri150') or im.get('uri') for im in (r.get('images') or [])][:4]
     return {

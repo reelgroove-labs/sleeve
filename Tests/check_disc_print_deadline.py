@@ -83,4 +83,29 @@ assert photo_check([photo_tilt],[photo_tilt])==(None,1)
 assert photo_check([recovery.Print(354,2,.1,'gerichte trackregels')],[horizontal])==(None,0)
 assert photo_check([photo_tilt],[horizontal],rendered=rotated[:-1])==(None,1)
 
+def credit_line(text, y):
+    return recovery.Line(text, ((.2,y),(.65,y),(.65,y+.03),(.2,y+.03)))
+
+
+credits = [credit_line('Produced by Alex for Example Music', .4),
+           credit_line('Mastered by Pat for Example Studio', .45),
+           credit_line('Copyright Example Music', .5)]
+
+
+def check_credit_rotation(final_lines, residual):
+    def fitted(view, angle, matches, basis):
+        return recovery.Print(residual if view is rotated else 19.4, len(matches), .20, basis)
+
+    with patch.object(recovery, 'geometry_angles', return_value=[20]), \
+            patch.object(recovery, 'analysis_rotation', return_value=image), \
+            patch.object(recovery, 'read_region', side_effect=[[], credits, final_lines]), \
+            patch.object(recovery, 'native_angle', side_effect=fitted):
+        return recovery.refine_photo_credit_angle(image, lambda angle: rotated)
+
+
+credits_result = check_credit_rotation(credits, .08)
+assert credits_result[0] is rotated and math.isclose(credits_result[1], 19.4)
+assert check_credit_rotation(credits, .55) is None
+assert check_credit_rotation(credits[1:], .08) is None
+
 print('CD print deadline and photo checks passed')

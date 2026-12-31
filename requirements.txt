@@ -1,3 +1,5 @@
-numpy==2.0.2
-Pillow==11.3.0
-opencv-python-headless==4.12.0.88
+# Apple Silicon, Python 3.11. Exact wheels used for release and regression checks.
+numpy==2.0.2 --hash=sha256:807ec44583fd708a21d4a11d94aedf2f4f3c3719035c76a2bbe1fe8e217bdc57
+Pillow==11.3.0 --hash=sha256:9c412fddd1b77a75aa904615ebaa6001f169b26fd467b4be93aded278266b288
+opencv-python-headless==4.12.0.88 --hash=sha256:1e58d664809b3350c1123484dd441e1667cd7bed3086db1b9ea1b6f6cb20b50e
+scipy==1.15.3 --hash=sha256:3b0334816afb8b91dab859281b1b9786934392aa3d527cd847e41bb6f45bee65

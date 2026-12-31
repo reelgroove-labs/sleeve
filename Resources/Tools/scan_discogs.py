@@ -14,7 +14,7 @@ Usage:
     [--out other.png]   default: overwrite scan.png
     [--orientation-only]   orientation only   [--colour-only]   colour only
 Works without a Discogs account (public API)."""
-import argparse, io, json, os, re, sys, urllib.request
+import argparse, io, json, math, os, re, sys, urllib.request
 import numpy as np
 import cv2
 from PIL import Image
@@ -97,6 +97,48 @@ def matches(ours, imgs, with_coverage=False):
             coverage=min(cv2.contourArea(cv2.convexHull(points[selected]))/(image.shape[0]*image.shape[1]) for points,image in [(src,ours),(dst,im)])
             found.append((k,n,M,coverage) if with_coverage else (k,n,M))
     return sorted(found, key=lambda x: -x[0])
+
+
+def orientation_matches(found):
+    """Keep the strongest usable transform per photo, best first."""
+    photos = {}
+    for match in sorted(found, key=lambda row: -row[0]):
+        _, index, matrix, _ = match
+        if np.isfinite(matrix).all() and math.hypot(matrix[0, 0], matrix[1, 0]) > .05:
+            photos.setdefault(index, match)
+    return list(photos.values())
+
+
+def agreed_photo_angle(matches, disc=False):
+    """Require agreement before rounding. Unwrap angles around the best photo."""
+    if not matches:
+        return None
+    angles = [math.degrees(math.atan2(matrix[1, 0], matrix[0, 0])) % 360
+              for _, _, matrix, _ in matches]
+    deltas = [(value - angles[0] + 180) % 360 - 180 for value in angles]
+    if max(deltas) - min(deltas) > 10:
+        return None
+    if disc:
+        return angles[0]
+    quarter = round(angles[0] / 90) * 90 % 360
+    if any(abs((value - quarter + 180) % 360 - 180) > 12 for value in angles):
+        return None
+    return quarter
+
+
+def matched_orientation(found, disc=False, *, allow_cd_hint=False):
+    """Use a clear photo match, comparing every strong rival on the circle."""
+    valid = orientation_matches(found)
+    if not valid:
+        return None
+    inliers, _, _, coverage = valid[0]
+    if inliers < 40 and not (disc and allow_cd_hint and inliers >= 30 and coverage >= .15):
+        return None
+    # A small logo on another page is not evidence against a full cover.
+    contenders = [match for match in valid if match[0] > .8 * inliers
+                  and not (coverage >= .1 and match[3] < .25 * coverage)]
+    angle = agreed_photo_angle(contenders, disc)
+    return (angle, inliers) if angle is not None else None
 
 
 def hsv_f(bgr):

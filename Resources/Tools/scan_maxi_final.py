@@ -573,3 +573,46 @@ def print_crossings(image, path, dpi):
             if len(crossings) >= 5 and (crossings[-1]-crossings[0]) >= 7:
                 hits.append(name)
     return hits
+
+
+def audit_saved_cut(path, scans, dpi):
+    """Read-only check after the last repair, independent of the original fitted mask."""
+    from scan_paper_border_review import verify_and_repair
+    from scan_paper_face_confirmation import confirm_reported_paper_edges
+
+    report = verify_and_repair(path, scans, dpi, allow_repair=False, printed_face='cd-maxi')
+    report = confirm_reported_paper_edges(path, scans, dpi, report, maxi=True)
+    evidence = dict(method='registered_final_png', paper=report,
+                    source_samples=report.get('source_samples', {}))
+    # A low-contrast edge may have no gradient samples. Accept the second
+    # measurement only if it covers the complete sampled length of that edge.
+    def supported(side):
+        if evidence['source_samples'].get(side, 0) > 0:
+            return True
+        length = report.get('side_lengths', {}).get(side, 0)
+        for section in report.get('confirmed_sections', ()):
+            if section['side'] != side or section.get('coverage', 0) < .99:
+                continue
+            start, end = section['span_px']
+            if length > 0 and start <= .01*length and end >= .99*length:
+                return True
+        return False
+
+    if report['status'] != 'verified' or not all(map(supported, ('top','right','bottom','left'))):
+        return dict(evidence, status=report['status'] if report['status']!='verified' else 'unmeasured',
+                    reason='the TIFF does not confirm all four edges after repair.')
+    # Also look for short abrupt steps that the broad side profiles could miss.
+    with Image.open(path) as output:
+        if 'A' not in output.getbands():
+            # A rectangular RGB export has no transparent cut-outs.
+            return dict(evidence, status='verified', steps=dict(status='rectangular'))
+        candidates = [s for s in probes(np.asarray(output.getchannel('A')), dpi/25.4) if s['jump']]
+    if not candidates:
+        return dict(evidence, status='verified', steps=dict(status='no_step', candidate_steps=0))
+    steps = audit_final_png(path, scans, dpi)
+    evidence['steps'] = steps
+    if steps['status'] == 'contradicted':
+        return dict(evidence, status='contradicted', reason='the scan contradicts the saved edge.')
+    if steps['status'] != 'within_tolerance':
+        return dict(evidence, status='unmeasured', reason='a step in the saved outline could not be verified.')
+    return dict(evidence, status='verified')

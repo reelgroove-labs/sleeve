@@ -5,14 +5,39 @@ ROOT_DIR="$PWD"
 CHECK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sleeve-checks.XXXXXX")"
 # every check works in this folder; it is removed when all checks pass and kept when one fails
 mkdir "$CHECK_DIR/tmp"; export TMPDIR="$CHECK_DIR/tmp/"
-RUNTIME_PY="$HOME/Library/Application Support/com.repriselabs.Sleeve/Runtime/bin/python3"
-if [[ ! -x "$RUNTIME_PY" ]]; then RUNTIME_PY=/usr/bin/python3; fi
-export PYTHONDONTWRITEBYTECODE=1
+runtime="$ROOT_DIR/Sleeve.app/Contents/Resources/ImageRuntime"
+if [[ ! -x "$runtime/bin/python3.11" ]]; then
+    runtime="$CHECK_DIR/ImageRuntime"
+    zsh scripts/bundle-runtime.sh "$runtime"
+fi
+RUNTIME_PY="$runtime/bin/python3.11"
+unset PYTHONHOME PYTHONPATH __PYVENV_LAUNCHER__
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 SLEEVE_IMAGE_PYTHON="$RUNTIME_PY"
+"$RUNTIME_PY" -IB scripts/verify-runtime.py
+text_runtime="$ROOT_DIR/Sleeve.app/Contents/Resources/TextRuntime"
+if [[ ! -x "$text_runtime/node" ]]; then
+    text_runtime="$CHECK_DIR/TextRuntime"
+    zsh scripts/bundle-text-runtime.sh "$text_runtime"
+fi
+"$RUNTIME_PY" -IB scripts/verify-text-runtime.py "$text_runtime"
+export SLEEVE_CD_OCR_DIR="$text_runtime"
+"$RUNTIME_PY" Tests/check_image_runtime.py
 "$RUNTIME_PY" Tests/check_names.py
 "$RUNTIME_PY" Tests/check_placement.py
 "$RUNTIME_PY" Tests/check_arrange.py
+"$RUNTIME_PY" Tests/check_vinyl_arrangement_evidence.py
+"$RUNTIME_PY" Tests/check_vinyl_side_boundaries.py
 "$RUNTIME_PY" Tests/check_scan_order.py
 "$RUNTIME_PY" Tests/check_scan_resume.py
+"$RUNTIME_PY" Tests/check_output_integrity.py
+"$RUNTIME_PY" Tests/check_booklet_resume.py
+"$RUNTIME_PY" Tests/check_booklet_credits.py
+"$RUNTIME_PY" Tests/check_booklet_straight_recovery.py
+"$RUNTIME_PY" Tests/check_booklet_recovery_audit.py
+"$RUNTIME_PY" Tests/check_booklet_direction.py
+"$RUNTIME_PY" Tests/check_booklet_order.py
+"$RUNTIME_PY" Tests/check_booklet_visible_edge.py
+"$RUNTIME_PY" Tests/check_booklet_mask.py
 "$RUNTIME_PY" Tests/check_edge_line.py
 "$RUNTIME_PY" Tests/check_paper_edge.py
 "$RUNTIME_PY" Tests/check_label_side_cold.py
@@ -29,28 +54,41 @@ export PYTHONDONTWRITEBYTECODE=1
 "$RUNTIME_PY" Tests/check_white_paper_on_lid.py
 "$RUNTIME_PY" Tests/check_label_level_rim.py
 "$RUNTIME_PY" Tests/check_same_record_size.py
+"$RUNTIME_PY" Tests/check_vinyl_final_review.py
+"$RUNTIME_PY" Tests/check_vinyl_export.py
+"$RUNTIME_PY" Tests/check_vinyl_print_guard.py
+"$RUNTIME_PY" Tests/check_vinyl_pale_margin.py
+"$RUNTIME_PY" Tests/check_vinyl_automatic.py
+"$RUNTIME_PY" Tests/check_vinyl_label_retry.py
 "$RUNTIME_PY" Tests/check_colour_heic_reference.py
 "$RUNTIME_PY" Tests/check_fast_reading_note.py
 "$RUNTIME_PY" Tests/check_prepare_reading.py
 "$RUNTIME_PY" Tests/check_name_template.py
 "$RUNTIME_PY" Tests/check_reprocess_cd.py
+"$RUNTIME_PY" Tests/check_single_final_review.py
 "$RUNTIME_PY" Tests/check_reprocess_size.py
 "$RUNTIME_PY" Tests/check_colour_panel.py
 "$RUNTIME_PY" Tests/check_icc.py
 "$RUNTIME_PY" Tests/check_legacy.py
 "$RUNTIME_PY" Tests/check_input_fallback.py
 "$RUNTIME_PY" Tests/check_cd_sorting.py
+"$RUNTIME_PY" Tests/check_cd_assignment_evidence.py
 "$RUNTIME_PY" Tests/check_frame_limited_maxi.py
 "$RUNTIME_PY" Tests/check_cd_shapes.py
 "$RUNTIME_PY" Tests/check_cd_upright.py
 "$RUNTIME_PY" Tests/check_disc_print_deadline.py
+"$RUNTIME_PY" Tests/check_cd_print_rules.py
 "$RUNTIME_PY" Tests/check_photo_title_level.py
 "$RUNTIME_PY" Tests/check_cd_opencv.py
 "$RUNTIME_PY" Tests/check_cd_paper_edge.py
 "$RUNTIME_PY" Tests/check_source_checks.py "$CHECK_DIR/source-evidence"
 "$RUNTIME_PY" Tests/check_cd_coloured_paper.py
 "$RUNTIME_PY" Tests/check_maxi_final.py
+"$RUNTIME_PY" Tests/check_maxi_print.py
+"$RUNTIME_PY" Tests/check_card_final_evidence.py
 "$RUNTIME_PY" Tests/check_paper_border_review.py
+"$RUNTIME_PY" Tests/check_card_transition.py
+"$RUNTIME_PY" Tests/check_card_print_band.py
 "$RUNTIME_PY" Tests/check_paper_text.py
 "$RUNTIME_PY" Tests/check_maxi_shared_fold.py
 "$RUNTIME_PY" Tests/check_foldout_panels.py
@@ -58,7 +96,12 @@ for check in bridge audits progress cancel circle_edit memory scratch scratch_wo
  "$RUNTIME_PY" "Tests/check_${check}.py" "$CHECK_DIR/$check"
 done
 mkdir -p "$CHECK_DIR/Checks.app/Contents/MacOS"
-ln -s "$ROOT_DIR/Resources" "$CHECK_DIR/Checks.app/Contents/Resources"
+test_resources="$CHECK_DIR/Checks.app/Contents/Resources"
+/usr/bin/rsync -a --exclude __pycache__ "$ROOT_DIR/Resources/" "$test_resources/"
+ln -s "$runtime" "$test_resources/ImageRuntime"
+ln -s "$text_runtime" "$test_resources/TextRuntime"
+cp "$test_resources/Tools/cd_ocr/dispatch" "$test_resources/Tools/sleeve_ocr"
+chmod 755 "$test_resources/Tools/sleeve_ocr"
 cat > "$CHECK_DIR/Checks.app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Checks</string><key>CFBundleIdentifier</key><string>com.repriselabs.sleeve.checks</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST

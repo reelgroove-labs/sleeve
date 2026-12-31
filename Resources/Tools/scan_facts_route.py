@@ -50,11 +50,32 @@ def fingerprint(scans):
     return out
 
 
-def remembered(folder, scans):
+def insert_sources(scans):
+    """Keep distinct source identities for pages assembled from several folders."""
+    sources = {}
+    for path in scans:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        sources[os.path.realpath(path)] = [st.st_size, st.st_mtime_ns]
+    return sources
+
+
+def remembered(folder, scans, part=None):
     """The remembered decision for exactly these scans. Fact: a decision was about what you saw; if a scan was
     replaced since (same name, other content), it no longer applies (0.5.29: a new scan silently got 'leave as is'
     from the old one)."""
     got = load_decisions(folder).get(key_for(scans), {})
+    if part == 'insert' and got.get('part') != 'insert':
+        return {}
+    if part in (None, 'insert') and got.get('part') == 'insert':
+        if 'insert_sources' in got:
+            if not got['insert_sources'] or got['insert_sources'] != insert_sources(scans):
+                return {}
+        elif len({os.path.basename(path) for path in scans}) != len(scans):
+            # Legacy entries lost a source when two tiles had the same name.
+            return {}
     if got.get('files') != fingerprint(scans):
         return {}
     return got.get('decision', {})
@@ -62,7 +83,15 @@ def remembered(folder, scans):
 
 def save_decision(folder, scans, part, decision):
     data = load_decisions(folder)
-    data[key_for(scans)] = {'part': part, 'decision': decision, 'files': fingerprint(scans)}
+    key = key_for(scans)
+    sources = insert_sources(scans) if part == 'insert' else None
+    old = data.get(key, {})
+    if (sources and old.get('insert_sources') == sources and decision.get('crop') == 'keep'
+            and 'rotate' not in decision and old.get('decision', {}).get('rotate') in (0, *ROTATE)):
+        decision = dict(decision, rotate=old['decision']['rotate'])
+    data[key] = {'part': part, 'decision': decision, 'files': fingerprint(scans)}
+    if part == 'insert':
+        data[key]['insert_sources'] = sources
     try:
         json.dump(data, open(os.path.join(folder, DECISIONS), 'w'), indent=1, ensure_ascii=False)
     except OSError:
@@ -201,7 +230,14 @@ def face_orientation(img):
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, 'face.png'); cv2.imwrite(path, sm)
         try:
-            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), path, '--faces'], capture_output=True, text=True, timeout=60).stdout
+            # A face is the last fallback, not a fresh minute of Vision
+            # time after this part's shared reading budget was exhausted.
+            import scan_vinyl_ocr
+            reader = scan_vinyl_ocr.current()
+            timeout = min(scan_vinyl_ocr.VISION_LIMIT, reader.remaining()) if reader is not None else 60
+            if timeout <= 0:
+                return None
+            out = subprocess.run([os.path.join(HERE, 'sleeve_ocr'), path, '--faces'], capture_output=True, text=True, timeout=timeout).stdout
             faces = json.loads(out or '[]')
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
@@ -234,28 +270,59 @@ def discogs_orientation(img, discogs, disc=False):
     k = 1200 / max(base.shape[:2])
     small = cv2.resize(base, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else base
     found = SD.matches(small, photos, with_coverage=True)
-    # Sleeve 0.5.53, fact: a match with scale 0 is degenerate (all points on one point), not an orientation. For
-    # Bitter Or Worse 2021 gold, text side of the insert: 150 'points' on the photo of the record, scale 0.0, coverage
-    # 0; the sheet stayed a quarter turn off. As in sorting (scan_slots.real) only a real scale counts.
-    found = [f for f in found if float(np.hypot(f[2][0, 0], f[2][1, 0])) > .05]
-    if not found:
-        return None
-    inliers, _, M, cover = found[0]
-    # A photo that covers only a small piece (such as a small logo on an inner page) does not contradict a photo that
-    # covers the whole sleeve (GF silver front: inner page with logo 48 points at 133°, sleeve photos 58/40/34 at
-    # 90°).
-    rivals = [f for f in found[1:] if not (cover >= .1 and f[3] < .25 * cover)]
-    if inliers < 40 or (rivals and rivals[0][0] > .8 * inliers and abs(
-            math.degrees(math.atan2(rivals[0][2][1, 0], rivals[0][2][0, 0])) - math.degrees(math.atan2(M[1, 0], M[0, 0]))) > 10):
-        return None                                        # too few, or two photos that disagree
-    ang = math.degrees(math.atan2(M[1, 0], M[0, 0]))       # rotation ours -> photo (image coordinates: clockwise)
-    ang = ang % 360
-    if not disc:
-        q = round(ang / 90) * 90 % 360
-        if abs(((ang - q + 180) % 360) - 180) > 12:
-            return None                                    # sleeve not on a quarter turn: do not trust it
-        ang = q
-    return ang, inliers
+    return SD.matched_orientation(found,disc)
+
+
+def insert_orientation(image, reading, credit, discogs, overlapping):
+    """Resolve the vinyl sheet once, then use that turn for pixels and source geometry."""
+    from scan_leaf_orientation import booklet_direction
+    checked, margin = credit
+    verdict = reading.get('verdict')
+    text = reading.get('rotate_clockwise') if verdict in ('GOOD', 'READABLE') else None
+    conflict = 'the booklet text and margin indicate different reading directions'
+    if checked and margin is None:
+        return None, [], 'the booklet margin readings conflict or are incomplete'
+    if checked and text is not None and text != margin:
+        return None, [], conflict
+    if verdict == 'GOOD':
+        return text, reading.get('read_upright') or [], ''
+    photo = discogs_orientation(image, discogs) if discogs else None
+    if photo:
+        angle, count = photo
+        if checked and angle != margin:
+            return None, [], 'the booklet margin and Discogs photo indicate different reading directions'
+        return angle, [f'Discogs photo ({count} matching points)'], 'upright from the Discogs photo'
+    if text is not None:
+        return text, reading.get('read_upright') or [], 'upright from readable text'
+    if checked:
+        return margin, ['verified booklet margin credit'], 'upright from booklet orientation check'
+    if overlapping:
+        # The early probe already completed both margin readings on this exact
+        # crop. Repeating an empty vote after a timeout would veto a portrait.
+        turn = booklet_direction(image, credits=set(), fallback=face_orientation)
+        if turn is not None:
+            return turn, ['booklet text or portrait orientation'], 'upright from booklet orientation check'
+        return None, [], 'the booklet has no unambiguous reading direction'
+    turn = face_orientation(image)
+    if turn is not None:
+        return turn, ['face (upright)'], 'upright from a face'
+    return None, [], 'no text could be read clearly' + (', and no Discogs photo matches clearly' if discogs else '')
+
+
+def save_insert(path, image, dpi):
+    """Keep the previous output intact until the complete PNG and resolution are on disk."""
+    from PIL import Image
+    with tempfile.NamedTemporaryFile(dir=Path(path).parent, prefix='.insert-', suffix='.png', delete=False) as f:
+        temporary = Path(f.name)
+    try:
+        if not cv2.imwrite(str(temporary), image):
+            raise OSError('Could not write the insert PNG')
+        with Image.open(temporary) as page:
+            page.load()
+            page.save(temporary, dpi=(dpi, dpi))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def choices_for(why):
@@ -410,7 +477,9 @@ def stitch_key(scans, halved, disc):
         p = os.path.join(HERE, f)
         if os.path.exists(p):
             h.update(open(p, 'rb').read())
-    for s in sorted(scans):
+    # Duplicate tile names use input indices in the stitch metadata.
+    names = [os.path.basename(s) for s in scans]
+    for s in (scans if len(set(names)) != len(names) else sorted(scans)):
         st = os.stat(s); h.update(f'{os.path.abspath(s)}|{st.st_size}|{int(st.st_mtime)}'.encode())
     env = '|'.join(os.environ.get(v, '') for v in ('SLEEVE_SEAM_LEVEL', 'SLEEVE_LOCAL_ALIGN', 'SLEEVE_TONE_KEY'))
     if os.environ.get('SLEEVE_LIGHT_COLUMNS'):
@@ -489,10 +558,46 @@ def dark_sticker_upright(crop, words_path, work):
     return got if got.get('verdict') in ('GOOD', 'READABLE') else None
 
 
+def dark_sticker_headings(image, words, work):
+    """Check both release headings on separate lines in one rotation only."""
+    import scan_vinyl_ocr
+    reader = scan_vinyl_ocr.current()
+    if not reader or len(words) < 2:
+        return None
+    def clean(text):
+        return ''.join(ch for ch in text.casefold() if ch.isalnum())
+    artist, title = map(clean, words[:2])
+    if len(artist) < 4 or len(title) < 5 or artist in title or title in artist:
+        return None
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    if np.median(gray) > 65:
+        return None
+    scale = min(1., 1900 / max(gray.shape))
+    if scale < 1:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    smooth = cv2.GaussianBlur(gray, (0, 0), 1.2)
+    background = cv2.GaussianBlur(smooth, (0, 0), 15)
+    view = np.clip(225 + 12 * (smooth.astype(np.float32) - background), 0, 255).astype(np.uint8)
+    path = str(Path(work) / 'sticker_headings.png')
+    if not cv2.imwrite(path, view):
+        return None
+    rows = {str(angle): [] for angle in (0, 90, 180, 270)}
+    for row in reader.read(os.path.join(HERE, 'sleeve_ocr'), [path], 8).splitlines():
+        fields = row.split('\t', 2)
+        if len(fields) == 3 and fields[0] in rows:
+            rows[fields[0]].append(fields[2])
+    matches = []
+    for angle, lines in rows.items():
+        pair = next(([a,b] for a in lines for b in lines if a != b and clean(a) == artist
+                     and title in clean(b) and len(clean(b)) <= len(title)+2), None)
+        if pair:
+            matches.append((int(angle), pair))
+    return matches[0] if len(matches) == 1 else None
+
+
 def embossed_sticker_orientation(image, work):
     """Read dark relief on a temporary contrast image, with the optional text reader."""
-    runtime = Path(os.environ.get('SLEEVE_CD_OCR_DIR') or
-                   Path.home() / 'Library/Application Support/com.repriselabs.Sleeve/OCR-CD')
+    from cd_ocr.location import RUNTIME as runtime
     if not os.access(runtime / 'node', os.X_OK) or not (runtime / 'vision-compatible.cjs').is_file():
         return None
     h, w = image.shape[:2]
@@ -518,29 +623,44 @@ def embossed_sticker_orientation(image, work):
     relief = cv2.morphologyEx(relief, cv2.MORPH_CLOSE, np.ones((3, 4), np.uint8))
     preview = (255 - np.clip(17 * relief, 0, 255)).astype(np.uint8)
     preview[~opaque] = 255
-    path = str(Path(work) / 'sticker_relief.png')
-    if not cv2.imwrite(path, preview):
-        return None
+    # Relief can fragment into fine isolated highlights. If one strong line
+    # survives, require it again plus a second line at a different scale.
+    import time
+    deadline = time.monotonic() + 16
     reader = os.path.join(HERE, 'cd_ocr', 'recognize.py')
-    try:
-        read = subprocess.run([PY, reader, path], capture_output=True, text=True, timeout=16, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    choices = {0: {}, 180: {}}
-    for line in read.stdout.splitlines():
+    first = None
+    for scale in (1., 1.3):
+        path = str(Path(work) / ('sticker_relief.png' if first is None else 'sticker_relief_large.png'))
+        view = preview if first is None else cv2.resize(preview, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        if not cv2.imwrite(path, view):
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
         try:
-            quarter, confidence, text = line.split('\t', 2)
-            quarter, confidence = int(quarter), float(confidence)
-        except ValueError:
-            continue
-        words = re.findall(r'[^\W\d_]{4,}', text.casefold())
-        if quarter in choices and confidence >= .70 and len(words) >= 2:
-            choices[quarter][' '.join(words)] = text
-    candidates = [(angle, list(lines.values())) for angle, lines in choices.items()
-                  if len(lines) >= 2 and max(map(lambda text: len(text.split()), lines)) >= 3]
-    if len(candidates) == 1:
-        angle, lines = candidates[0]
-        return (angle + landscape_turn) % 360, lines
+            read = subprocess.run([PY, reader, path], capture_output=True, text=True, timeout=remaining, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        choices = {0: {}, 180: {}}
+        for line in read.stdout.splitlines():
+            try:
+                quarter, confidence, text = line.split('\t', 2)
+                quarter, confidence = int(quarter), float(confidence)
+            except ValueError:
+                continue
+            words = re.findall(r'[^\W\d_]{4,}', text.casefold())
+            if quarter in choices and confidence >= .70 and len(words) >= 2:
+                choices[quarter][' '.join(words)] = text
+        candidates = [(angle, list(lines.values())) for angle, lines in choices.items()
+                      if len(lines) >= 2 and max(len(text.split()) for text in lines.values()) >= 3]
+        if len(candidates) == 1:
+            angle, lines = candidates[0]
+            if first is not None and (choices[180-angle] or not first[angle].keys() & choices[angle].keys()):
+                return None
+            return (angle + landscape_turn) % 360, lines
+        if bool(choices[0]) == bool(choices[180]):
+            return None
+        first = choices
     return None
 
 
@@ -555,7 +675,7 @@ def sticker_route(a, decision):
         result['why'].append(f'a sticker is one scan; only {os.path.basename(a.scans[0])} was used')
     dpi = scan_resolution(a.scans[0], a.release_dpi) or 0.0
     step('finding the edge of the sticker')
-    r = subprocess.run([PY, os.path.join(HERE, 'scan_sticker.py'), a.scans[0], '--out', crop] + (['--dpi', str(dpi)] if dpi else []), capture_output=True, text=True)
+    r = subprocess.run([PY, os.path.join(HERE, 'scan_sticker.py'), a.scans[0], '--out', crop, '--vinyl'] + (['--dpi', str(dpi)] if dpi else []), capture_output=True, text=True)
     try:
         st = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -583,19 +703,22 @@ def sticker_route(a, decision):
     except Exception as e:
         words, words_note = [], f'which way is up: the text of the release could not be fetched from Discogs ({e})'
     circle = st.get('shape') == 'circle'
-    embossed = None
+    embossed = headings = None
     if 'rotate' not in decision and decision.get('crop') != 'keep' and st.get('shape') == 'rectangle':
-        embossed = embossed_sticker_orientation(img, a.work)
+        headings = dark_sticker_headings(img, words, a.work)
+        if not headings:
+            embossed = embossed_sticker_orientation(img, a.work)
     if decision.get('rotate') in ROTATE or decision.get('rotate') == 0:
         if decision['rotate']:
             img = cv2.rotate(img, ROTATE[decision['rotate']])
         result['applied'] = f'rotated {decision["rotate"]}'
-    elif embossed:
-        angle, lines = embossed
+    elif headings or embossed:
+        angle, lines = headings or embossed
         if angle:
             img = cv2.rotate(img, ROTATE[angle])
         result['upright'] = {'rotate_clockwise': angle, 'verdict': 'GOOD', 'read_upright': lines}
-        result['applied'] = 'upright from text read in the embossed print'
+        result['applied'] = ('upright from the artist and title on a contrast preview' if headings
+                             else 'upright from text read in the embossed print')
     else:
         step('reading text to set it upright (macOS text recognition)')
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
@@ -651,6 +774,7 @@ def sticker_route(a, decision):
             name = N.release_name(a.discogs, 'sticker', a.variant, a.year)
         except Exception as e:
             result['name_note'] = str(e)
+    result['namesApplied'] = bool(name and not a.target)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_sticker'
     os.makedirs(a.out, exist_ok=True)
     path = a.target or os.path.join(a.out, name + '.png'); n = 2
@@ -712,6 +836,296 @@ def map_circle(src_raw, dst_raw, circle):
     return [float(x2 * 4), float(y2 * 4), float(R * np.hypot(M[0, 0], M[1, 0]))]
 
 
+def stitch_covers_circle(path, circle):
+    """Check that the measured disc is present in the stitched source pixels."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        width, height = image.size
+        scale = min(1., 1024 / max(width, height))
+        size = (round(width * scale), round(height * scale))
+        alpha = (np.asarray(image.getchannel('A').resize(size, Image.Resampling.NEAREST))
+                 if 'A' in image.getbands() else np.full(size[::-1], 255, np.uint8))
+    x, y, radius = (value * scale for value in circle)
+    if min(x, y, size[0] - x, size[1] - y) < .99 * radius:
+        return False
+    yy, xx = np.ogrid[:size[1], :size[0]]
+    inside = (xx - x)**2 + (yy - y)**2 < (.99 * radius)**2
+    return bool(inside.any() and np.mean(alpha[inside] < 128) < .001)
+
+
+def corroborate_spindle_arcs(arcs, dpi):
+    """Use a circle only when registered arcs from several TIFFs agree."""
+    if len(arcs) < 3:
+        return {}
+    px_mm = dpi/25.4
+    _, anchor, _, _ = arcs[0]
+    agreeing = [row for row in arcs if np.hypot(*(row[1][:2]-anchor[:2])) <= .18*px_mm
+                and abs(row[1][2]-anchor[2]) <= .075*px_mm]
+    if len(agreeing) < 3 or len(agreeing)*2 <= len(arcs):
+        return {}
+    x, y, radius = np.median([row[1] for row in agreeing], axis=0)
+    if np.ptp([row[1][2] for row in agreeing]) > .10*px_mm:
+        return {}
+    support = np.zeros(36, np.int32)
+    for _, _, points, _ in agreeing:
+        dx, dy = (points-[x,y]).T
+        on_circle = np.abs(np.hypot(dx,dy)-radius) <= .17*px_mm
+        bins = np.floor(np.arctan2(dy[on_circle],dx[on_circle]) * (18/np.pi)).astype(int) % len(support)
+        support += np.bincount(bins,minlength=len(support)) >= 5
+    coverage = float(np.mean(support > 0))
+    if coverage < .72 or np.mean(support >= 2) < .55:
+        return {}
+    source, _, _, _ = agreeing[0]
+    return {'source_spindle':[float(x),float(y),float(radius),coverage],
+            'spindle_source':source, 'spindle_arc_sources':[row[0] for row in agreeing],
+            'spindle_registration_points':min(row[3] for row in agreeing[1:])}
+
+
+def pale_spindle_rim(raw, circle, ppm):
+    """Refine a short arc fit only where a light crescent is enclosed by a visible lip."""
+    x,y,r,confidence=circle
+    if ppm<12 or r/ppm>3.74 or confidence>.92:
+        return None
+    angles=np.arange(360)*np.pi/180
+    uv=np.column_stack([np.cos(angles),np.sin(angles)])
+    span=round(.55*ppm)
+    steps=np.arange(-span,span+1)
+    xy=np.float32([x,y])+uv[:,None,:]*(r+steps[:,None])
+    band=cv2.remap(raw,np.float32(xy),None,cv2.INTER_LINEAR).astype(float)
+    g=band[:,:,1]
+    if np.percentile(g[:,-3:],10)<170:
+        return None
+    # A narrow, dark trough between the bright scanner bed and pale paper.
+    i=g[:,span-1:span+round(.36*ppm)].argmin(axis=1)+span-1
+    low=g[np.arange(len(g)),i]
+    outer=np.median(g[:,-3:],axis=1)
+    rim=(outer-low>14)&(outer>165)&(i<span+round(.36*ppm)-1)
+    light=(g[:,span]>205)&(g[:,span]-low>12)&(i>span+1)&rim
+    if light.sum()<24 or rim.sum()<275 or np.min(rim.reshape(8,-1).sum(axis=1))<10:
+        return None
+    design=np.column_stack([uv,np.ones(len(angles))])
+    use=rim
+    for _ in range(3):
+        model=np.linalg.lstsq(design[use],steps[i[use]],rcond=None)[0]
+        use=rim&(abs(design@model-steps[i])<.095*ppm)
+    dx,dy,dr=model
+    if (use.sum()<250 or np.hypot(dx,dy)>.14*ppm or not .055*ppm<dr<.23*ppm
+            or (r+dr)/ppm>3.98 or np.mean((design@model)[light]>1)<.9):
+        return None
+    return [float(x+dx),float(y+dy),float(r+dr),confidence]
+
+
+def registered_outer_lip(raw,circle,ppm):
+    """Reject a short inner arc only with a complete, independently observed paper lip."""
+    x,y,r,conf=circle
+    if ppm<12 or r/ppm>=3.55 or min(x,y,raw.shape[1]-x,raw.shape[0]-y)<5*ppm:
+        return None
+    angles=np.arange(360)*np.pi/180
+    uv=np.column_stack([np.cos(angles),np.sin(angles)])
+    steps=np.arange(round(2.8*ppm),round(4.7*ppm))
+    xy=np.float32([x,y])+uv[:,None,:]*steps[:,None]
+    g=cv2.remap(raw,np.float32(xy),None,cv2.INTER_LINEAR).astype(float)[:,:,1]
+    outer=np.median(g[:,-4:],axis=1)
+    diff=g[:,4:]-g[:,:-4]
+    i=diff.argmax(axis=1)
+    rim=(outer>175)&(diff.max(axis=1)>22)
+    pts=uv*(steps[i]+2)[:,None]
+    use=rim
+    for cut in [.22,.14,.10,.08,.08]:
+        if use.sum()<280 or min(use.reshape(8,45).sum(axis=1))<18:
+            return None
+        mat=np.column_stack([2*pts,np.ones(360)])
+        a,b,s=np.linalg.lstsq(mat[use],(pts**2).sum(axis=1)[use],rcond=None)[0]
+        rad=np.sqrt(s+a*a+b*b)
+        use=rim&(abs(np.linalg.norm(pts-[a,b],axis=1)-rad)<cut*ppm)
+    if (use.sum()>=280 and min(use.reshape(8,45).sum(axis=1))>=18
+                    and 3.55<rad/ppm<4.02 and np.hypot(a,b)<.4*ppm
+                    and .13*ppm<rad-r<.65*ppm and rad-r>np.hypot(a,b)):
+        return [float(x+a),float(y+b),float(rad),conf]
+    return None
+
+
+def refine_registered_rim(result,path,dpi):
+    if not result or not path or len(result.get('spindle_arc_sources',()))<3:
+        return result
+    raw=cv2.imread(str(path),cv2.IMREAD_COLOR|cv2.IMREAD_IGNORE_ORIENTATION)
+    if raw is not None:
+        refined=registered_outer_lip(raw,result['source_spindle'],dpi/25.4) or pale_spindle_rim(raw,result['source_spindle'],dpi/25.4)
+        if refined:
+            result=dict(result,source_spindle=refined)
+    return result
+
+
+def spindle_from_other_label(image, facts, dpi, candidates, *, target_path=None):
+    """Transfer an observed spindle through the print of the same label."""
+    from scan_discogs import matches
+
+    def preview(label):
+        factor = min(1., 1200 / max(label.shape[:2]))
+        small = cv2.resize(label[:, :, :3], None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+        # Match paper details around the opening, independent of the trial alpha edge.
+        grey = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        cv2.circle(grey, (grey.shape[1]//2, grey.shape[0]//2), round(min(grey.shape)*.075),
+                   int(np.median(grey)), -1)
+        return cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR), factor
+
+    if not facts.get('source_bounds'):
+        return {}
+    target, target_scale = preview(image)
+    left, top = facts['source_bounds'][:2]
+    measured = []
+    target_arc = facts.get('spindle_arc')
+    arcs = []
+    if target_path and target_arc:
+        arcs.append((os.path.basename(target_path), np.asarray(target_arc['circle']),
+                     np.asarray(target_arc['points']), 0))
+    for path, donor, evidence, donor_dpi in candidates:
+        spindle = evidence.get('source_spindle')
+        arc = evidence.get('spindle_arc') if arcs else None
+        if spindle is None and arc is None:
+            continue
+        source, source_scale = preview(donor)
+        found = matches(source, [target], with_coverage=True)
+        if not found:
+            continue
+        points, _, transform, coverage = found[0]
+        source_left, source_top = evidence['source_bounds'][:2]
+        scale = np.hypot(*transform[:, 0]) * source_scale / target_scale
+        physical_scale = dpi / donor_dpi
+        if points < 100 or coverage < .18 or abs(scale / physical_scale - 1.) > .012:
+            continue
+        if arc is not None:
+            cx,cy,radius = arc['circle']
+            offset = np.array([source_left,source_top])
+            def register(positions):
+                return ((np.asarray(positions)-offset)*source_scale @ transform[:,:2].T
+                        + transform[:,2])/target_scale + [left,top]
+            x,y = register([cx,cy])
+            arcs.append((os.path.basename(path),np.array([x,y,radius*physical_scale]),
+                         register(arc['points']),points))
+        if spindle is None:
+            continue
+        x, y, radius, confidence = spindle
+        x, y = (transform @ np.array([(x-source_left)*source_scale, (y-source_top)*source_scale, 1.])) / target_scale
+        if np.hypot(x-image.shape[1]/2, y-image.shape[0]/2) > 2.5*dpi/25.4:
+            continue
+        measured.append((confidence, points, os.path.basename(path),
+                         [float(x+left), float(y+top), float(radius*physical_scale), confidence]))
+    if not measured:
+        return refine_registered_rim(corroborate_spindle_arcs(arcs,dpi),target_path,dpi)
+    middle = np.median([row[3][:3] for row in measured], axis=0)
+    agreeing = [row for row in measured if abs(row[3][2]-middle[2]) <= .09*dpi/25.4
+                and np.hypot(row[3][0]-middle[0], row[3][1]-middle[1]) <= .35*dpi/25.4]
+    if len(agreeing)*2 <= len(measured):
+        return {}
+    _, points, path, spindle = max(agreeing, key=lambda row: (row[0], row[1]))
+    return {'source_spindle': spindle, 'spindle_source': path, 'spindle_registration_points': points}
+
+
+def spindle_from_raw_overlaps(path, dpi, facts, scans, release_dpi):
+    """Use registered partial label scans when only one scan shows the whole label."""
+    from scan_label import spindle_arc
+    from scan_spindle_overlap import confirmed_opening
+
+    anchor = facts.get('spindle_arc')
+    ellipse = facts.get('source_label_ellipse')
+    if len(set(scans)-{path}) < 2 or not (anchor or ellipse and facts.get('edge_coverage', 0) >= .8):
+        return {}
+
+    def prepare(filename):
+        raw = cv2.imread(str(filename), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if raw is None:
+            return None, None, None, None
+        scale = min(1., 2800/max(raw.shape[:2]))
+        preview = cv2.resize(raw, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        points, features = sift.detectAndCompute(cv2.cvtColor(preview, cv2.COLOR_BGR2GRAY), None)
+        return raw, scale, points, features
+
+    sift = cv2.SIFT_create(nfeatures=4200)
+    matcher = cv2.BFMatcher()
+    raw, scale, points, descriptors = prepare(path)
+    if descriptors is None:
+        return {}
+    origin = np.asarray(anchor['circle'][:2] if anchor else ellipse[:2], dtype=float)
+    arcs = [(os.path.basename(path), np.asarray(anchor['circle']), np.asarray(anchor['points']), 0)] if anchor else []
+    width = int(round(12.2*dpi/25.4))
+    half = (width-1)/2
+    registered = []
+
+    def add_tile(image, transform, name):
+        centre = transform[:, :2] @ origin + transform[:, 2]
+        dx, dy = half * np.sum(np.abs(transform[:, :2]), axis=1)
+        h, w = image.shape[:2]
+        x, y = centre
+        if not (dx <= x < w-dx and dy <= y < h-dy):
+            return
+        local = transform.copy()
+        local[:, 2] = centre - transform[:, :2] @ [half, half]
+        pixels = cv2.warpAffine(image, local, (width, width), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+        registered.append((os.path.basename(name), cv2.cvtColor(pixels, cv2.COLOR_BGR2LAB)))
+
+    add_tile(raw, np.eye(2, 3), path)
+    del raw
+    for donor in dict.fromkeys(scans):
+        if donor == path:
+            continue
+        donor_dpi = scan_resolution(donor, release_dpi)
+        if not donor_dpi:
+            continue
+        raw, donor_scale, donor_points, features = prepare(donor)
+        if features is None:
+            continue
+        matches = [a for pair in matcher.knnMatch(descriptors, features, k=2) if len(pair) == 2
+                   for a, b in [pair] if a.distance < .72*b.distance]
+        if len(matches) < 100:
+            continue
+        ref_xy = np.float32([points[m.queryIdx].pt for m in matches])/scale
+        copy_xy = np.float32([donor_points[m.trainIdx].pt for m in matches])/donor_scale
+        matrix, inliers = cv2.estimateAffinePartial2D(ref_xy, copy_xy, method=cv2.RANSAC,
+                                                      ransacReprojThreshold=.17*donor_dpi/25.4)
+        if matrix is None or inliers is None:
+            continue
+        inlier_count = int(inliers.sum())
+        physical_scale = donor_dpi/dpi
+        if inlier_count < 100 or abs(np.hypot(*matrix[:, 0])/physical_scale-1.) > .012:
+            continue
+        centre = matrix[:, :2] @ origin + matrix[:, 2]
+        # Evidence must span the hole, not merely match a piece of distant artwork.
+        area = cv2.convexHull(copy_xy[inliers.ravel() > 0])
+        if cv2.pointPolygonTest(area, tuple(map(float, centre)), True) < -.5*donor_dpi/25.4:
+            continue
+        add_tile(raw, matrix, donor)
+        arc = spindle_arc(raw, centre, donor_dpi/25.4)
+        if arc is None:
+            continue
+        inv = cv2.invertAffineTransform(matrix)
+        x, y, radius = arc['circle']
+        xy = inv[:, :2] @ [x, y] + inv[:, 2]
+        samples = np.asarray(arc['points']) @ inv[:, :2].T + inv[:, 2]
+        arcs.append((os.path.basename(donor), np.r_[xy,radius/physical_scale], samples, inlier_count))
+    measured = corroborate_spindle_arcs(arcs, dpi)
+    if measured:
+        return refine_registered_rim(measured,path,dpi)
+    tiles = [tile for _, tile in registered]
+    joint = confirmed_opening(tiles, dpi)
+    if not joint:
+        from scan_spindle_contour import circular_bore
+        joint = circular_bore(tiles, dpi)
+    if not joint:
+        from scan_spindle_dark import confirmed_dark_bore
+        joint = confirmed_dark_bore(tiles, dpi)
+    if not joint and anchor and facts.get('edge_coverage', 0) >= .8 and not facts.get('why'):
+        from scan_spindle_overlap import corroborate_visible_rim
+        joint = corroborate_visible_rim(tiles, dpi, facts.get('hole_mm'))
+    if not joint:
+        return {}
+    x_mm, y_mm, radius_mm, coverage = joint
+    x, y = origin + np.array([x_mm, y_mm])*dpi/25.4
+    return {'source_spindle':[float(x), float(y), float(radius_mm*dpi/25.4), float(coverage)],
+            'spindle_source':os.path.basename(path), 'spindle_arc_sources':[name for name, _ in registered]}
+
+
 def sharpest_label(scans, release_dpi):
     """All vinyl: which scan of this side has the sharpest complete label. Per scan, scan_label.extract cuts out the
     label (own edge and hole measured); a weak edge on one side (doubt) is allowed. Sharpness = Laplace variance
@@ -724,7 +1138,7 @@ def sharpest_label(scans, release_dpi):
         if not dpi:
             continue
         try:
-            lab, facts = scan_label.extract(f, dpi)
+            lab, facts = scan_label.extract(f, dpi, vinyl=True)
         except Exception:
             continue
         if lab is None or not facts.get('diameter_mm'):
@@ -743,6 +1157,11 @@ def sharpest_label(scans, release_dpi):
         return None
     scores = [(os.path.basename(c[1]), round(c[0], 1), c[3]['diameter_mm']) for c in cands]
     sc, f, lab, facts, dpi = max(cands, key=lambda c: c[0])
+    if not facts.get('source_spindle'):
+        facts.update(spindle_from_other_label(lab, facts, dpi,
+                                              (c[1:] for c in cands if c[1] != f),target_path=f))
+    if not facts.get('source_spindle'):
+        facts.update(spindle_from_raw_overlaps(f, dpi, facts, scans, release_dpi))
     return f, lab, facts, dpi, scores, [c[1] for c in cands if c[1] != f]   # the other complete labels: for compose_label
 
 
@@ -815,7 +1234,7 @@ def compose_label(piece, centre, others, dpi):
         try:
             with open_srgb(path) as s:
                 src = cv2.cvtColor(np.asarray(s), cv2.COLOR_RGB2BGR)
-            f = scan_label.label_boundary(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q)
+            f = scan_label.label_boundary(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q, vinyl=True)
             if f is None:
                 notes.append(f'{name}: no label edge'); continue
             if os.environ.get('SLEEVE_LIGHT_COLUMNS'):
@@ -913,7 +1332,111 @@ def compose_label(piece, centre, others, dpi):
     return out, f'label combined from the sharpest scan per spot ({share}; rim text up to {ratio.max():.2f}x sharper, nowhere below {ratio.min():.2f}x; ' + '; '.join(notes) + ')'
 
 
-def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None):
+def _rim_offset(t):
+    """Unit displacement with a short easing at both ends, constant slope between."""
+    t = np.clip(t, 0., 1.)
+    return np.where(t < .1, 5*t*t, np.where(t > .9, .9 - 5*(1-t)**2, t - .05)) / .9
+
+
+def _rim_shadow_inset(crop, aligned, paper, centre, radius, pm, gain):
+    """Measure a dark fringe in the label scan absent from the merged record.
+
+    Return the extra sampling depth per direction in pixels. The paper mask
+    and the output geometry stay fixed. Require light vinyl in both views,
+    agreement inside the paper and a sustained dip only in the label scan.
+    """
+    cx, cy = centre
+    angles = 1440
+    phi = (np.arange(angles) * (2*np.pi / angles))[:, None]
+    def sample(img, r):
+        mx = (cx + np.cos(phi) * r).astype(np.float32)
+        my = (cy + np.sin(phi) * r).astype(np.float32)
+        return cv2.remap(img, mx, my, cv2.INTER_LINEAR)
+    offsets = np.linspace(-.9, .9, 73) * pm
+    mask = sample(paper, radius + offsets)
+    valid = (mask[:, 0] > 240) & (mask[:, -1] < 15)
+    edge = radius + offsets[np.argmax(mask < 128, axis=1), None]
+    delta = np.linspace(-.8, 1.8, 105)
+    r = edge + delta * pm
+    native = (sample(aligned, r) * gain).mean(2)
+    record = sample(crop, r)
+    valid &= (record[:, :, 3] == 255).all(axis=1)
+    def smooth(v):
+        return cv2.GaussianBlur(np.pad(v, ((6, 6), (0, 0)), mode='wrap'),
+                                (3, 11), .65, sigmaY=1.6)[6:-6]
+    native = smooth(native)
+    merged = smooth(record[:, :, :3].mean(2))
+    inner = (delta >= -.75) & (delta <= -.5)
+    level = np.median(native[:, inner], axis=1)
+    valid &= (level > 24) & (np.abs(level - np.median(merged[:, inner], axis=1)) < 10)
+    valid &= np.ptp(native[:, inner], axis=1) < 18
+    for view in (native, merged):
+        valid &= np.median(view[:, delta > 1.3], axis=1) > level + 30
+    band = (delta >= -.45) & (delta <= .025)
+    dip = ((native[:, band] < level[:, None] - np.maximum(9, .15*level[:, None]))
+           & (merged[:, band] > level[:, None] - 6))
+    # A thin printed border visible in both views is not a shadow.
+    valid &= np.min(merged[:, (delta >= -.5) & (delta <= .15)], axis=1) > level - 9
+    valid &= dip.sum(axis=1) >= 2
+    depth = np.where(valid, .1 - delta[band][dip.argmax(axis=1)], 0.)
+    # Isolated marks or letter strokes cannot establish a shadow arc.
+    depth = np.median(np.lib.stride_tricks.sliding_window_view(
+        np.pad(depth, 5, mode='wrap'), 11), axis=1)
+    return np.convolve(np.pad(depth, 6, mode='wrap'), np.ones(13)/13, mode='valid') * pm
+
+
+def expand_label_rim(crop, aligned, cover, paper, centre, radius, pm, gain):
+    """Extend the measured outer edge by 1 mm. Never resample the label centre.
+
+    Work in registered coordinates. Within the outer 1.5 mm of paper, start the
+    displacement at zero with zero slope. Reach 1 mm at the new edge.
+    The inverse mapping remains monotone (minimum derivative 5/9).
+    """
+    cx, cy = centre
+    if not (pm > 0 and radius > 10 * pm):
+        raise ValueError('invalid label scale')
+    yy, xx = np.ogrid[:crop.shape[0], :crop.shape[1]]
+    distance = np.hypot(xx - cx, yy - cy)
+    # Allow for an elliptical paper mask, but never touch an inner ring.
+    y, x = np.nonzero((distance > radius - 1.5 * pm) & (distance < radius + 2 * pm)
+                      & (crop[..., 3] != 0))
+    if not len(x):
+        raise ValueError('paper edge outside the record')
+    r = distance[y, x]
+    t = (r - radius + 1.5 * pm) / (2.5 * pm)
+    shift = pm * _rim_offset(t) / r
+    inset = _rim_shadow_inset(crop, aligned, paper, centre, radius, pm, gain)
+    if inset.any():
+        phase = np.arctan2(y - cy, x - cx) * len(inset) / (2 * np.pi)
+        # Interpolate rather than jumping at sector boundaries. Move only
+        # the colour samples inward. Alpha still follows the measured edge.
+        shift_rgb = shift + np.interp(phase, np.arange(len(inset)), inset,
+                                      period=len(inset)) * _rim_offset(t) / r
+    else:
+        shift_rgb = None
+    # Keep both dimensions of remap below OpenCV's signed short limit.
+    changed = False
+    for start in range(0, len(x), 24000):
+        sl = slice(start, start + 24000)
+        ix, iy = x[sl], y[sl]
+        mx = (ix - (ix - cx) * shift[sl]).astype(np.float32)[:, None]
+        my = (iy - (iy - cy) * shift[sl]).astype(np.float32)[:, None]
+        alpha = cv2.remap(paper, mx, my, cv2.INTER_LINEAR)[:, 0] / 255.
+        valid = (alpha > 0) & cover[iy, ix]
+        if not valid.any():
+            continue
+        if shift_rgb is not None:
+            mx = (ix - (ix - cx) * shift_rgb[sl]).astype(np.float32)[:, None]
+            my = (iy - (iy - cy) * shift_rgb[sl]).astype(np.float32)[:, None]
+        rgb = cv2.remap(aligned, mx, my, cv2.INTER_LANCZOS4)[:, 0][valid]
+        ix, iy = ix[valid], iy[valid]
+        weight = alpha[valid, None]
+        crop[iy, ix, :3] = np.clip(rgb * gain * weight + crop[iy, ix, :3] * (1 - weight), 0, 255)
+        changed |= bool(np.any(distance[iy, ix] > radius + .5 * pm))
+    return changed
+
+
+def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None, spindle_measurements=None):
     """Puts the label from the scan with the sharpest label on the stitched image.
     
     - Piece: the scan around the label (label edge + 3 mm), aligned with SIFT, similarity (shift, rotate, scale 1),
@@ -934,14 +1457,15 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     if im is None or im.ndim != 3 or im.shape[2] != 4:
         return None, 'the merged image could not be read'
     pm = dpi / 25.4; q = 4
+    spindle_facts = label_data[1] if label_data is not None else {}
+    label_facts = spindle_facts
     if expand_mm:
         # Reuse the native material cut. A Hough print ring is not a paper mask.
         # Confirm a lasting material change independently of the print-circle finder.
-        label_data = scan_label.extract(scan_path, dpi, material_only=True)
-        label_pixels, label_facts = label_data
-        if (label_pixels is None or not label_facts.get('source_bounds')
-                or not label_facts.get('source_label_ellipse')
-                or label_facts.get('edge_coverage', 0) < .8):
+        rim_pixels, rim_facts = scan_label.extract(scan_path, dpi, material_only=True, vinyl=True)
+        if (rim_pixels is None or not rim_facts.get('source_bounds')
+                or not rim_facts.get('source_label_ellipse')
+                or rim_facts.get('edge_coverage', 0) < .8):
             return None, 'retouch not applied: native paper boundary was not measured'
     # label circle in the label scan and in the stitched image (at 1/4)
     with open_srgb(scan_path) as src_img:
@@ -949,11 +1473,11 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     # measure the label edge on the raw scan (the edge finder is sensitive: with the light correction it no longer
     # found the label in Together Alone clear 0013), then the same light correction as in stitching (otherwise the
     # stripes return)
-    fs = scan_label.label_boundary(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q)
+    fs = scan_label.label_boundary(cv2.resize(src, None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA), pm / q, vinyl=True)
     for q2 in ((5, 3) if fs is None else ()):
         # The circle finder sometimes picks a wrong candidate at one scale (US white B, label scan 0015: nothing at
         # 1/4, the same edge at 1/5 and 1/3). Then use another scale, converted back to 1/4.
-        f2 = scan_label.label_boundary(cv2.resize(src, None, fx=1/q2, fy=1/q2, interpolation=cv2.INTER_AREA), pm / q2)
+        f2 = scan_label.label_boundary(cv2.resize(src, None, fx=1/q2, fy=1/q2, interpolation=cv2.INTER_AREA), pm / q2, vinyl=True)
         if f2 is not None:
             fs = (f2[0], f2[1] * q2 / q, f2[2] * q2 / q, f2[3] * q2 / q, f2[4])
             break
@@ -978,12 +1502,12 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
         scan_light_columns.apply(src, scan_light_columns.load_profile(os.environ['SLEEVE_LIGHT_COLUMNS']))
     small = cv2.resize(im[..., :3], None, fx=1/q, fy=1/q, interpolation=cv2.INTER_AREA)
     small[cv2.resize(im[..., 3], (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) == 0] = 255
-    fr = scan_label.label_boundary(small, pm / q)
+    fr = scan_label.label_boundary(small, pm / q, vinyl=True)
     for q2 in ((5, 3) if fr is None else ()):
         # same as for the label scan: at another scale the circle finder sometimes does find the edge (FBOW 2023 red)
         sm2 = cv2.resize(im[..., :3], None, fx=1/q2, fy=1/q2, interpolation=cv2.INTER_AREA)
         sm2[cv2.resize(im[..., 3], (sm2.shape[1], sm2.shape[0]), interpolation=cv2.INTER_NEAREST) == 0] = 255
-        f2 = scan_label.label_boundary(sm2, pm / q2)
+        f2 = scan_label.label_boundary(sm2, pm / q2, vinyl=True)
         if f2 is not None:
             fr = (f2[0], f2[1] * q2 / q, f2[2] * q2 / q, f2[3] * q2 / q, f2[4]); break
     if fr is None and fs is not None:
@@ -1005,7 +1529,7 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
                     gx, gy = T @ np.array([lab4.shape[1] / 2, lab4.shape[0] / 2, 1.0])
                     c0, c1 = max(0, int(gx) - r4), max(0, int(gy) - r4)
                     sub = small[c1:int(gy) + r4, c0:int(gx) + r4]
-                    f2 = scan_label.label_boundary(sub, pm / q)
+                    f2 = scan_label.label_boundary(sub, pm / q, vinyl=True)
                     if f2 is not None:
                         fr = (f2[0], f2[1] + c0, f2[2] + c1, f2[3], f2[4])
                     else:
@@ -1015,9 +1539,6 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     if fs is None or fr is None:
         return None, 'the label edge could not be found'
     sx, sy, sr = fs[1] * q, fs[2] * q, fs[3] * q
-    if expand_mm:
-        sx, sy, da_, db_, angle_ = label_facts['source_label_ellipse']
-        sr = (da_ + db_) / 4
     rx, ry, rr = fr[1] * q, fr[2] * q, fr[3] * q
     m = int(sr + 8 * pm)                                 # wide: the circle can be an inner ring (92 mm on a 100 mm label)
     a0, b0 = max(0, int(sx) - m), max(0, int(sy) - m)
@@ -1050,7 +1571,6 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     A, n = match(match_piece, pmask, crop, 1.5); match_piece = None
     if A is None or n < 50 or abs(float(np.hypot(A[0, 0], A[1, 0])) - 1) > .01:
         return None, 'the sharpest label could not be laid precisely on the record'
-    original_label_piece = piece if expand_mm else None
     w = cv2.warpAffine(piece, A, (x1 - x0, y1 - y0), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
     cover = cv2.warpAffine(np.full(piece.shape[:2], 255, np.uint8), A, (x1 - x0, y1 - y0), flags=cv2.INTER_NEAREST) > 0
     piece = None
@@ -1146,35 +1666,13 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
     dist = np.hypot(xx - cx, yy - cy)
     e = edge[(((np.arctan2(yy - cy, xx - cx) + 2 * np.pi) % (2 * np.pi)) * (N / (2 * np.pi))).astype(np.int32) % N]
     # Explicit user retouch: enlarge the measured PAPER, never an inner print ring.
-    if expand_mm:
-        cx, cy = A @ np.array([sx-a0, sy-b0, 1.])
-        rr = sr * float(np.hypot(A[0, 0], A[1, 0]))
-        yy, xx = np.ogrid[:y1-y0, :x1-x0]
-        dist = np.hypot(xx-cx, yy-cy)
-        scale = (rr + float(expand_mm) * pm) / rr
-        transform = np.array([[scale, 0, cx*(1-scale)], [0, scale, cy*(1-scale)]], np.float64)
-        enlarged_A = transform @ np.vstack([A, [0., 0., 1.]])
-        w = cv2.warpAffine(original_label_piece, enlarged_A, (w.shape[1], w.shape[0]), flags=cv2.INTER_LANCZOS4)
-        cover = cv2.warpAffine(np.ones(original_label_piece.shape[:2], np.uint8), enlarged_A, (w.shape[1], w.shape[0]), flags=cv2.INTER_NEAREST) > 0
-        original_label_piece = None
-        # The alpha belongs to extract()'s refined native material ellipse,
-        # in its own crop coordinates. Transform it with the SAME source map.
-        left_, top_ = label_facts['source_bounds'][:2]
-        mask_A = enlarged_A.copy()
-        mask_A[:, 2] += enlarged_A[:, :2] @ np.array([left_-a0, top_-b0])
-        paper_alpha = cv2.warpAffine(label_pixels[..., 3].astype(np.float32)/255., mask_A,
-                                    (w.shape[1], w.shape[0]), flags=cv2.INTER_LINEAR)
-        e = e * scale
     al = (np.clip(e - .1 * pm - dist + .5, 0, 1) * cover * (crop[..., 3] > 0)).astype(np.float32)[..., None]
-    if expand_mm:
-        al = (paper_alpha * cover * (crop[..., 3] > 0) * (dist > 6*pm))[..., None]
-
     inner = (dist < .9 * rr) & cover & (crop[..., 3] == 255)
     gain = crop[..., :3][inner].astype(np.float64).mean(0) / np.maximum(w[inner].astype(np.float64).mean(0), 1)
     gain = np.clip(gain, .8, 1.25)
     crop[..., :3] = np.clip(w * gain * al + crop[..., :3] * (1 - al), 0, 255).astype(np.uint8)
     shadow_note = ''
-    if not expand_mm and os.environ.get('SLEEVE_LIGHT_COLUMNS') and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF'):   # off: for comparison
+    if os.environ.get('SLEEVE_LIGHT_COLUMNS') and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF'):   # off: for comparison
         # Transparent vinyl: shadow of the label edge on the vinyl just outside the label (Together Alone clear B, 20
         # Nov: all four side scans had a dark, blurred band of up to 43 grey levels on the same side; the label scan
         # did not). In the strip up to 3 mm outside the edge only brighten, towards what the label scan shows there
@@ -1224,15 +1722,49 @@ def paste_label(raw, scan_path, dpi, others=(), expand_mm=None, label_data=None)
             if float(np.percentile(lift[near > 0], 99)) > 5:
                 crop[..., :3] = np.clip(crop[..., :3].astype(np.float32) + lift[..., None], 0, 255).astype(np.uint8)
                 shadow_note += f'; edge band beside the label lifted to the nearby vinyl (up to +{float(np.percentile(lift[near > 0], 99.9)):.0f})'
+    elif (label_data is not None and label_data[1].get('edge_coverage', 0) >= .8
+          and not os.environ.get('SLEEVE_LABEL_SHADOW_OFF')):
+        from scan_label_shadow import lift_shadow
+        label_pixels, material = label_data
+        left, top = material['source_bounds'][:2]
+        mask_transform = A.copy()
+        mask_transform[:, 2] += A[:, :2] @ np.array([left-a0, top-b0])
+        paper = cv2.warpAffine(label_pixels[:, :, 3], mask_transform, crop.shape[1::-1],
+                               flags=cv2.INTER_LINEAR)
+        amount = lift_shadow(crop, paper, cx, cy, rr, edge, pm)
+        if amount:
+            shadow_note = f'; directional label shadow on pale vinyl lifted (up to +{amount} within 1.65 mm)'
+    if expand_mm:
+        ex, ey, da, db, _ = rim_facts['source_label_ellipse']
+        centre = A @ np.array([ex - a0, ey - b0, 1.])
+        radius = (da + db) / 4 * float(np.hypot(A[0, 0], A[1, 0]))
+        mask_A = A.copy()
+        left, top = rim_facts['source_bounds'][:2]
+        mask_A[:, 2] += A[:, :2] @ np.array([left - a0, top - b0])
+        paper = cv2.warpAffine(rim_pixels[..., 3], mask_A, crop.shape[1::-1], flags=cv2.INTER_LINEAR)
+        if not expand_label_rim(crop, w, cover, paper, centre, radius, pm, gain):
+            return None, 'retouch not applied: insufficient outer paper coverage'
     im[y0:y1, x0:x1] = crop
     if not cv2.imwrite(raw, im, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
         return None, 'the merged image could not be saved'
+    if not label_facts.get('source_spindle'):
+        label_facts = spindle_facts
+    spindle = label_facts.get('source_spindle')
+    if spindle_measurements is not None and spindle is not None:
+        hx, hy, radius, coverage = spindle
+        # A registers the original scan. The optional enlargement applies to
+        # the printed label around the spindle and does not scale its opening.
+        x, y = A @ np.array([hx-a0,hy-b0,1.])
+        scale = np.hypot(A[0,0],A[1,0])
+        spindle_measurements[raw] = ([x+x0,y+y0,radius*scale,coverage],
+                                     label_facts.get('spindle_source',os.path.basename(scan_path)),
+                                     label_facts.get('spindle_arc_sources'))
     dev = (edge - rr) / pm
     cut_note = (f'cut at the label edge of the merged image ({dev.min():+.2f} to {dev.max():+.2f} mm from the circle'
                 + (f', {int(weak.sum())} of {N} directions without a clear edge' if weak.any() else '') + ')')
     if expand_mm:
         cut_note = 'cut from the native source paper mask; inner printed rings not used'
-        shadow_note += '; user retouch: paper label and printing enlarged 1 mm radially (2 mm diameter); centre hole preserved'
+        shadow_note += '; user retouch: paper label rim enlarged 1 mm radially (2 mm diameter); centre preserved'
     return (f'{n} matching points, tone x{gain[2]:.3f}/{gain[1]:.3f}/{gain[0]:.3f} (R/G/B), ' + cut_note
             + shadow_note + (f'; {compose_note}' if compose_note else '')), None
 
@@ -1243,6 +1775,10 @@ def note_fast_reading(result):
     certain then."""
     import scan_upright as R_
     reads = (result.get('upright') or {}).get('read_upright') or []
+    directory = os.environ.get('SLEEVE_VINYL_READ_DIR')
+    if directory and (Path(directory) / 'ocr-fallback').exists():
+        # The bridge reports the actual reader, including failed attempts.
+        return
     if any(line.startswith('tracklist confirmed with Tesseract: ') for line in reads):
         result['ocr_precision'] = 'tesseract-tracklist'
     elif getattr(R_, 'FAST_READS', 0) or (R_.TESSERACT_RECORD and reads):
@@ -1313,6 +1849,32 @@ def facts_levelled(crop):
         return False
 
 
+def restore_label_rim(image, radius, pm):
+    """Undo just expand_label_rim's displacement for a label taken from a plate."""
+    h, w = image.shape[:2]
+    trim = round(pm)
+    if not (radius > 10 * pm and 0 < 2 * trim < min(h, w)):
+        raise ValueError('invalid label rim dimensions')
+    cx, cy = (w - 1) / 2, (h - 1) / 2
+    out = image[trim:-trim, trim:-trim].copy()
+    yy, xx = np.ogrid[trim:h-trim, trim:w-trim]
+    dist = np.hypot(xx - cx, yy - cy)
+    y, x = np.nonzero(dist > radius - 1.5 * pm)
+    # Tabulate the inverse of the monotone displacement in pixels.
+    t = np.linspace(0., 1., 1025)
+    delta = pm * _rim_offset(t)
+    original = radius - 1.5 * pm + 2.5 * pm * t - delta
+    for start in range(0, len(x), 24000):
+        ix, iy = x[start:start+24000], y[start:start+24000]
+        r = dist[iy, ix]
+        factor = np.interp(r, original, delta) / r
+        mx = ix + trim + (ix + trim - cx) * factor
+        my = iy + trim + (iy + trim - cy) * factor
+        out[iy, ix] = cv2.remap(image, mx.astype(np.float32)[:, None],
+                                my.astype(np.float32)[:, None], cv2.INTER_LINEAR)[:, 0]
+    return out
+
+
 def label_route(a, decision):
     import scan_label
     import scan_upright
@@ -1337,21 +1899,85 @@ def label_route(a, decision):
         print(json.dumps(result))
         return
     step('measuring the printed label edge and centre hole')
-    image, facts = scan_label.extract(source, dpi)
+    image, facts = scan_label.extract(source, dpi, trim_paper_shadow=True, vinyl=True)
+    if image is not None and not facts.get('source_spindle') and a.spindle_scans:
+        def alternates():
+            for path in a.spindle_scans:
+                if path == source:
+                    continue
+                native_dpi = scan_resolution(path, a.release_dpi)
+                if not native_dpi:
+                    continue
+                try:
+                    pixels, evidence = scan_label.extract(path, native_dpi, vinyl=True)
+                except (OSError, ValueError, cv2.error):
+                    continue
+                if pixels is not None and (evidence.get('source_spindle') or evidence.get('spindle_arc')):
+                    yield path, pixels, evidence, native_dpi
+
+        spindle = spindle_from_other_label(image, facts, dpi, alternates(), target_path=source)
+        if not spindle:
+            spindle = spindle_from_raw_overlaps(source, dpi, facts, a.spindle_scans, a.release_dpi)
+        if spindle:
+            image, facts = scan_label.extract(source, dpi, vinyl=True, registered_spindle=spindle['source_spindle'],
+                                              trim_paper_shadow=True)
+            if facts.get('source_spindle'):
+                facts['spindle_source'] = spindle['spindle_source']
+                if spindle.get('spindle_arc_sources'):
+                    facts['spindle_arc_sources'] = spindle['spindle_arc_sources']
+    facts.pop('spindle_arc',None)
     result.update(facts)
+    if facts.get('source_spindle'):
+        # Even a fit supplied by an overlapping donor is expressed in
+        # the selected label scan's coordinates, not in the donor's.
+        result['spindle_target'] = source
     if image is None:
         print(json.dumps(result))
         return
+    if facts.get('paper_shadow_trimmed'):
+        result['applied'] = 'cast shadow outside the paper label left out'
+    parent = a.parent_spindle
+    inherited = None
+    if parent and facts.get('source_bounds'):
+        left, top = facts['source_bounds'][:2]
+        inherited = scan_label.transparent_hole(source,left,top,image.shape,dpi/25.4,alpha_threshold=128)
+        if inherited is not None and abs(2*inherited[2]*25.4/dpi - parent['diameter_mm']) > .12:
+            inherited = None
     grow = getattr(a, 'label_enlarged_mm', 0.0) or 0.0
+    if inherited is not None:
+        # A half-opacity measurement on the parent includes the antialiased
+        # opening. Extraction can leave a narrower ring of opaque pixels.
+        if (not grow or getattr(a, 'label_rim_only', False)) and parent['diameter_mm'] - facts['hole_mm'] > 25.4 / dpi:
+            from scan_facts import cut_label_spindle
+
+            x, y, _ = inherited
+            cut_label_spindle(image, x, y, parent['diameter_mm'] * dpi / 50.8)
+            result['hole_mm'] = parent['diameter_mm']
     if grow > 0 and facts.get('diameter_mm'):
         # Fact: a label has its own size (99-100 mm); enlarging it by 1 mm all around is a retouch of the side
         # (paste_label: the paper scaled around the centre of the label). A separate label from that side (no scan
         # shows the whole label: For Bitter Or Worse 2021 gold, 101.0 mm) gets that scale back, so it is the same size
         # as a label from a separate label scan.
         d = float(facts['diameter_mm']); k = (d - 2 * grow) / d
-        image = cv2.resize(image, (max(1, round(image.shape[1] * k)), max(1, round(image.shape[0] * k))), interpolation=cv2.INTER_AREA)
+        height,width = image.shape[:2]
+        if getattr(a, 'label_rim_only', False):
+            pm = dpi / 25.4
+            image = restore_label_rim(image, (d / 2 - grow) * pm, grow * pm)
+        else:
+            # Projects produced by the older full-label scaling method.
+            image = cv2.resize(image, (max(1, round(width*k)), max(1, round(height*k))), interpolation=cv2.INTER_AREA)
+            if inherited is not None:
+                from scan_facts import cut_label_spindle
+                x,y,_ = inherited
+                x = (x+.5)*image.shape[1]/width-.5
+                y = (y+.5)*image.shape[0]/height-.5
+                cut_label_spindle(image,x,y,parent['diameter_mm']*dpi/50.8)
         result['diameter_mm'] = round(d - 2 * grow, 2)
         result['applied'] = (result.get('applied', '') + f' label enlargement of the side undone ({d:.2f} -> {d - 2 * grow:.2f} mm): the label at its own size').strip()
+    if parent:
+        result['vinyl_label_spindle'] = parent
+    if inherited is not None:
+        result['applied'] = (result.get('applied', '') + ' confirmed spindle diameter retained from the record').strip()
     os.makedirs(a.work, exist_ok=True)
     os.makedirs(a.out, exist_ok=True)
     raw = os.path.join(a.work, 'label.png')
@@ -1364,7 +1990,7 @@ def label_route(a, decision):
         except Exception:
             words = []
         step('reading the tracklist on the loose label')
-        angle, scores, hits = scan_upright.disc_angle(raw, words, dpi / 25.4)
+        angle, scores, hits = scan_upright.disc_angle(raw, words, dpi / 25.4, record_side=a.part[-1])
         other = [value for degree, value in scores.items()
                  if abs(((degree - angle + 180) % 360) - 180) >= 30]
         enough = 1 if words else scan_upright.READABLE_MIN
@@ -1391,6 +2017,7 @@ def label_route(a, decision):
         side_name = scan_name.release_name(a.discogs, 'side' + a.part[-1], a.variant, a.year) if a.discogs and not a.own_names else ''
     except Exception:
         side_name = ''
+    result['namesApplied'] = bool(side_name and not a.target)
     if a.own_names:                                        # the name of the scan, with the side behind it
         side_name = re.sub(r'_side[a-d]$', '', Path(source).stem) + '_side' + a.part[-1]
     filename = (side_name + '_label') if side_name else Path(source).stem + '_cut'
@@ -1419,11 +2046,15 @@ def main():
     p.add_argument('--seam-level', action='store_true')       # option: even out the tone along the seams (edges from the normal run)
     p.add_argument('--level-vinyl', action='store_true')     # option: even out the brightness of plain light vinyl (scan_even)
     p.add_argument('--occurrence', type=int, default=1)    # Sleeve 0.5.53: the rank of this part among those with this name in scan order (insert, insert_2, ...)
+    p.add_argument('--label-rim-only', action='store_true')
     p.add_argument('--label-enlarged-mm', type=float, default=0.0)   # separate label from a side on which the label was already enlarged this many mm all around
+    p.add_argument('--spindle-scans', nargs='+', default=[])
+    p.add_argument('--parent-spindle', type=json.loads)
     p.add_argument('--target', default='')                 # decision: replace exactly this file (not another part with the same name)
+    p.add_argument('--keep-booklet-stitch', action='store_true', help='keep the stitched booklet for the final source check')
     a = p.parse_args()
     folder = os.path.dirname(os.path.abspath(a.scans[0]))
-    decision = json.loads(a.decision) if a.decision else remembered(folder, a.scans)
+    decision = json.loads(a.decision) if a.decision else remembered(folder, a.scans, a.part)
     if a.decision:
         save_decision(folder, a.scans, a.part, decision)
     if a.part == 'sticker':
@@ -1465,6 +2096,7 @@ def main():
     # size can still have lid around it (white sleeve on white lid, placed at an angle): first really search for
     # edges; only if that finds nothing, 'already cut out'.
     opaque_fallback = None
+    scans_in = a.scans
     label_pick = None                                       # scan with the sharpest label (searched once)
     if already and not already[1].get('transparent'):
         opaque_fallback, already = already, None
@@ -1489,7 +2121,6 @@ def main():
         if not dpi0:
             result['why'].append('the scan has no resolution (dpi) stored; 300 dpi assumed for the size facts')
     else:
-        scans_in = a.scans
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = None
         total_px = 0
@@ -1564,10 +2195,20 @@ def main():
         if edge_circle is not None and st.returncode == 0:
             # put the cut of the sheet version on the lid version: both show the same record and the same label
             mapped = map_circle(edge_raw, raw, edge_circle)
-            if mapped is None:
-                result['why'].append('option A: the two merges could not be laid on each other; cut on the scans with the white lid')
-            else:
+            if mapped is not None and stitch_covers_circle(raw, mapped):
                 cut_circle = mapped
+            else:
+                # The sheet scans may contain unique parts of the record. A
+                # circle measured on those scans proves its shape, not that
+                # the lid scans cover it.
+                step('the scans with the white lid do not confirm full coverage; merging all record scans')
+                st = subprocess.run([PY, os.path.join(HERE, 'scan_stitch.py'), raw] + a.scans
+                                    + ['--shape', 'raw', '--record-part'] + tone_args + light_args,
+                                    capture_output=True, text=True)
+                scans_in = a.scans
+                if st.returncode == 0:
+                    cut_circle = map_circle(edge_raw, raw, edge_circle)
+                    result['applied'] = 'all record scans used to keep the areas missing from the white-lid scans'
         if a.seam_level and st.returncode == 0:
             # Option: stitch once more with the tone along the seams evened out. The edges are searched on the normal
             # version (evening out shifted the edge before: Queen insert 1.2 mm); only the pixels come from this
@@ -1620,6 +2261,7 @@ def main():
     if not already and (st.returncode != 0 or not os.path.exists(raw)):
         result.update(verdict='FAILED', why=[(st.stderr or st.stdout).strip().splitlines()[-1] if (st.stderr or st.stdout).strip() else 'merging failed'])
         print(json.dumps(result)); return
+    spindle_measurements = {}
     if not already and fmt == 'vinyl' and fact_part.startswith('side') and len(a.scans) > 1 and not image_side:
         # all vinyl: the whole label from the scan with the sharpest complete label (paste_label)
         step('placing the sharpest label')
@@ -1636,7 +2278,8 @@ def main():
                 step('combining the sharpest parts of the label')
             for target in [raw] + ([level_raw] if levelled else []):
                 try:
-                    note, err = paste_label(target, lpath, ldpi, lothers, label_data=(lab, lfacts))
+                    note, err = paste_label(target, lpath, ldpi, lothers, label_data=(lab, lfacts),
+                                            spindle_measurements=spindle_measurements)
                 except Exception as e:                  # never let the whole side fail because of the label
                     note, err = None, f'error while placing ({e})'
                 if err:
@@ -1650,7 +2293,7 @@ def main():
             print('label placement: ' + msg, file=sys.stderr, flush=True)
     if (fmt == 'vinyl' and fact_part.startswith('side')
             and not image_side and os.environ.get('SLEEVE_LABEL_EXPAND_MM') == '1'
-            and 'user retouch: paper label and printing enlarged' not in result.get('applied', '')):
+            and 'user retouch: paper label rim enlarged' not in result.get('applied', '')):
         result['why'].append('label enlargement requested but not applied: no independently confirmed paper mask was placed')
     if result.get('light_correction'):
         skipped = [x for x in result['light_correction'] if 'not corrected' in x]
@@ -1664,8 +2307,11 @@ def main():
             and not a.window_detail and decision.get('crop') not in ('keep', 'square')):
         try:
             from scan_vinyl_jacket import crop_jacket
+            measured_margins = {}
+            barcode_fields = {}
             jacket, jacket_dpi = crop_jacket(raw, scans_in if len(a.scans) > 1 else a.scans,
-                                            level_raw if levelled else None)
+                                            level_raw if levelled else None, measured_margins,
+                                            barcodes=barcode_fields)
             if not cv2.imwrite(crop, jacket):
                 raise OSError('Could not write the jacket crop')
             del jacket
@@ -1673,6 +2319,10 @@ def main():
                 json.dump({'verdict': 'GOOD', 'why': [], 'dpi': jacket_dpi}, stream)
             jacket_cut = True
             result['crop_backend'] = 'opencv_vinyl_jacket'
+            if barcode_fields:
+                result['vinyl_barcode_fields'] = barcode_fields
+            if measured_margins:
+                result['vinyl_source_margin_mm'] = measured_margins
         except Exception as error:
             for unfinished in (crop, crop + '.facts.json'):
                 try:
@@ -1683,8 +2333,10 @@ def main():
     if jacket_cut:
         fe = subprocess.CompletedProcess([], 0, '', '')
     else:
+        spindle_args = ['--vinyl-label-spindle', *map(str,spindle_measurements[raw][0])] if raw in spindle_measurements else []
         fe = subprocess.run([PY, os.path.join(HERE, 'scan_facts.py'), raw, fact_part, '--format', fmt, '--out', crop] + (['--pixels', level_raw] if levelled else [])
-                            + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else []), capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
+                            + (['--cut-circle', ','.join(f'{v:.2f}' for v in cut_circle)] if cut_circle else [])
+                            + spindle_args, capture_output=True, text=True) if not already else subprocess.CompletedProcess([], 0, '', '')
     if levelled and facts_levelled(crop):
         result['applied'] = (result.get('applied', '') + ' tone levelled across the seams').strip()
     try:
@@ -1804,10 +2456,35 @@ def main():
         print(json.dumps(result)); return
     dpi = facts.get('dpi') or 300.0
     why = result['why'] + list(facts.get('why', []))
+    if facts.get('vinyl_label_spindle') and raw in spindle_measurements:
+        _,source,arcs = spindle_measurements[raw]
+        result['vinyl_label_spindle'] = dict(facts['vinyl_label_spindle'],source=source)
+        if arcs:
+            result['vinyl_label_spindle']['arc_sources'] = arcs
     if facts.get('message'):
         result['message'] = facts['message']
     img = cv2.imread(crop, cv2.IMREAD_UNCHANGED)
     render_crop = crop
+    if fmt == 'vinyl' and cut_circle is not None and img is not None:
+        tone_notes = [note for note in why if note.startswith('record tone near the cut:')]
+        if tone_notes:
+            from scan_rim import confirm_source_rim_tone
+            sectors = [sector for note in tone_notes for sector in re.findall(r'\d+° \([\d.]+\)', note)]
+            angles = sorted({int(sector.split('°')[0]) for sector in sectors})
+            try:
+                supported = confirm_source_rim_tone(img, scans_in, dpi, angles)
+            except (OSError, ValueError, cv2.error):
+                supported = {}
+            if supported:
+                result['source_rim_tone_evidence'] = supported
+                result['source_edge_notes'] = [
+                    'darker rim also present in the original scans at '
+                    + ', '.join(f'{angle}°' for angle in sorted(supported))]
+                why = [note for note in why if note not in tone_notes]
+                remaining = [sector for sector in sectors if int(sector.split('°')[0]) not in supported]
+                if remaining:
+                    why.append('record tone near the cut: darker than the nearby vinyl at ' + ', '.join(remaining)
+                               + ' (levels out of 255; not corroborated by the source scans)')
     if (not already and fmt == 'vinyl' and img is not None and cut_circle is None
             and facts.get('cut_circle_px') and decision.get('crop') != 'keep'):
         import scan_rim
@@ -1851,6 +2528,8 @@ def main():
     check_shape = img.shape
     check_rotation = 0
     words_note = None
+    words = None
+    vinyl_insert = fmt == 'vinyl' and fact_part == 'insert'
     disc = SF.SHAPES[fmt][fact_part][0] == 'disc'
     if image_side:
         if decision.get('rotate') in (0, *ROTATE):
@@ -1861,29 +2540,64 @@ def main():
         else:
             result['upright'] = {'rotate_clockwise': 0, 'verdict': 'DOUBT', 'read_upright': []}
             why.insert(0, 'which way is up: picture side without a paper label or tracklist; choose the orientation from the image')
-    elif not (jacket_cut and decision.get('rotate') in (0, *ROTATE)):
+    elif not ((jacket_cut or vinyl_insert) and decision.get('rotate') in (0, *ROTATE)):
         try:
             words = release_words(a.discogs, disc=disc) if a.discogs else []
         except Exception as e:
             words = []
             words_note = f'which way is up: the text of the release could not be fetched from Discogs ({e})'
-        args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json'), '--out', up]
+        args = [PY, os.path.join(HERE, 'scan_upright.py'), crop, '--words', os.path.join(a.work, 'words.json')]
+        if not vinyl_insert:
+            args += ['--out', up]
         json.dump(words, open(os.path.join(a.work, 'words.json'), 'w'))
         if disc:
             args += ['--disc', '--dpi', str(dpi)] + (['--lanczos'] if fmt == 'vinyl' else [])   # sharper rotation (vinyl)
+            if fmt == 'vinyl' and re.fullmatch(r'side[a-d]',fact_part):
+                args += ['--record-side',fact_part[-1]]
+        elif vinyl_insert:
+            args += ['--loose-vinyl-sheet']
+            if len(scans_in) > 1:
+                args += ['--booklet-overlap']
         if render_crop != crop:
             args += ['--pixels', render_crop]
+        credit = False, None
+        if vinyl_insert and len(scans_in) > 1:
+            from scan_leaf_orientation import early_booklet_credit
+            credit = early_booklet_credit(img)
         import scan_upright as _R
         step('macOS text recognition is not answering: setting it upright with the Discogs photo' if _R.ocr_unavailable()
              else 'reading text to set it upright (macOS text recognition)' + (' and straightening the label' if disc else ''))
         ro = subprocess.run(args, stdout=subprocess.PIPE, text=True)
         try:
             upright = json.loads(ro.stdout.strip().splitlines()[-1])
+            if vinyl_insert and (ro.returncode or not isinstance(upright, dict)
+                    or upright.get('verdict') not in ('GOOD', 'READABLE', 'DOUBT')
+                    or (upright.get('verdict') != 'DOUBT' and upright.get('rotate_clockwise') not in (0, *ROTATE))):
+                raise ValueError('incomplete insert orientation')
         except (ValueError, IndexError):
             upright = {'verdict': 'DOUBT'}
+            if vinyl_insert:
+                import scan_vinyl_ocr
+                reader = scan_vinyl_ocr.current()
+                if reader is not None:
+                    reader.mark('booklet-incomplete')
         result['upright'] = {k: upright.get(k) for k in ('rotate_clockwise', 'verdict', 'read_upright')}
         turned = cv2.imread(up, cv2.IMREAD_UNCHANGED) if os.path.exists(up) else None
-        if upright.get('verdict') == 'GOOD':
+        if vinyl_insert:
+            # Only transfer the measured angle. Rotate this exact crop once,
+            # irrespective of whether a temporary orientation image exists.
+            turn, evidence, note = insert_orientation(img, upright, credit, a.discogs, len(scans_in) > 1)
+            if turn is None:
+                result['upright'] = dict(rotate_clockwise=0, verdict='DOUBT', read_upright=[])
+                why.append('which way is up: ' + note)
+            else:
+                check_rotation = int(turn)
+                if check_rotation:
+                    img = cv2.rotate(img, ROTATE[check_rotation])
+                result['upright'] = dict(rotate_clockwise=check_rotation, verdict='GOOD', read_upright=evidence)
+                if note:
+                    result['applied'] = (result.get('applied', '') + ' ' + note).strip()
+        elif upright.get('verdict') == 'GOOD':
             if turned is not None:
                 img = turned
                 check_rotation = upright.get('rotate_clockwise')
@@ -1944,6 +2658,9 @@ def main():
             check_rotation = decision['rotate']
         if jacket_cut:
             result['upright'] = {'rotate_clockwise': check_rotation, 'verdict': 'GOOD', 'read_upright': []}
+        elif vinyl_insert:
+            result['upright'] = dict(rotate_clockwise=check_rotation, verdict='GOOD',
+                                     read_upright=['booklet orientation chosen by you'])
         result['applied'] = (result.get('applied', '') + f' rotated {decision["rotate"]}').strip()
     else:
         why.append(words_note or 'which way is up: no Discogs release, so no known text to read')
@@ -1996,6 +2713,12 @@ def main():
         print_boxes = []
         if any(proposed_cut):
             import scan_upright as _margin_text
+            if words is None and a.discogs:
+                # Choosing the direction still leaves the printed margin to protect.
+                try:
+                    words = release_words(a.discogs, disc=False)
+                except Exception:
+                    words = []
             lines = _margin_text.faint_known_lines(img, words)
             read_scale = min(1., 1600 / max(img.shape[:2]))
             print_boxes = [tuple(float(v) / read_scale for v in line['box']) for line in lines]
@@ -2044,6 +2767,36 @@ def main():
             result['applied'] = (result.get('applied', '') + ' opening restored from the complete detail scan').strip()
         except ValueError as error:
             why.append('detail scan: ' + str(error))
+    if (fmt == 'vinyl' and fact_part == 'insert' and len(scans_in) > 1 and not already
+            and facts.get('raw_to_crop_px') and decision.get('crop') not in ('keep', 'square')):
+        from scan_final_check import quarter_turn_matrix
+        from scan_vinyl_booklet import booklet_source_frames, is_large_sheet, recover_booklet_edge
+        try:
+            geometry = quarter_turn_matrix(check_shape, check_rotation)
+            geometry = geometry @ np.vstack([facts['raw_to_crop_px'], [0, 0, 1]])
+            geometry[0, 2] -= check_trim_left
+            img, recovered = recover_booklet_edge(img, level_raw if levelled else raw, scans_in, geometry, dpi)
+        except (OSError, ValueError, KeyError, MemoryError, np.linalg.LinAlgError, cv2.error) as error:
+            print(f'Booklet print recovery unavailable: {error}', file=sys.stderr, flush=True)
+        else:
+            if recovered:
+                result['booklet_edge_restored_mm'] = recovered
+                where = recovered['side']
+                result['applied'] = (result.get('applied', '') +
+                                     f' recovered source print along the {where} booklet edge').strip()
+                if where == 'left':
+                    check_trim_left -= recovered['pixels']
+                elif where == 'top':
+                    check_trim_top -= recovered['pixels']
+            if is_large_sheet(img, dpi / 25.4):
+                geometry[0,2] += recovered['pixels'] if recovered and recovered['side']=='left' else 0
+                geometry[1,2] += recovered['pixels'] if recovered and recovered['side']=='top' else 0
+                try:
+                    result['booklet_source_frames'] = booklet_source_frames(
+                        level_raw if levelled else raw, scans_in, geometry)
+                    result['booklet_stitch_check'] = dict(path=str(level_raw if levelled else raw),frame=geometry.tolist())
+                except (OSError,ValueError,KeyError,cv2.error) as error:
+                    print(f'Booklet tile geometry unavailable: {error}',file=sys.stderr,flush=True)
     if (fmt == 'vinyl' and not disc and result.get('seamDetails')
             and facts.get('raw_to_crop_px') and img is not None):
         import scan_final_check
@@ -2096,6 +2849,7 @@ def main():
                     nm = N.release_name(a.discogs, side_part, a.variant, a.year)
                 except Exception:
                     pass
+            named = bool(nm)
             nm = nm or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{side_part}'
             os.makedirs(a.out, exist_ok=True)
             pth = os.path.join(a.out, nm + '.png'); n = 2
@@ -2110,7 +2864,7 @@ def main():
                     im.load(); im.save(pth, dpi=(dpi, dpi))
             except Exception:
                 pass
-            paths.append({'path': pth, 'part': side_part, 'paper_internal_edges': [fold],
+            paths.append({'path': pth, 'part': side_part, 'namesApplied': named, 'paper_internal_edges': [fold],
                           'size_mm': [round(pimg.shape[1] / dpi * 25.4, 1), round(pimg.shape[0] / dpi * 25.4, 1)]})
         result['path'] = paths[0]['path']; result['panels'] = paths; result['dpi'] = dpi
         if result.get('why_note'):
@@ -2128,6 +2882,7 @@ def main():
             name = N.release_name(a.discogs, a.part, a.variant, a.year)
         except Exception as e:                             # no connection or the like: neutral name
             result['name_note'] = str(e)
+    result['namesApplied'] = bool(name and not a.target)
     name = name or f'{os.path.splitext(os.path.basename(a.scans[0]))[0]}_{a.part}'
     os.makedirs(a.out, exist_ok=True)
     # Sleeve 0.5.53, fact: the n-th part with the same name in scan order gets _n. Two parts run at once; whichever
@@ -2152,19 +2907,26 @@ def main():
             result['applied'] = (result.get('applied', '') + ' vinyl tone not levelled: ' + lv_.get('why', '')).strip()
     if disc and img.ndim == 3 and img.shape[2] == 4:
         img = img.copy(); img[img[:, :, 3] == 0, :3] = 255                 # same (the edge can be black after straightening)
-    cv2.imwrite(path, img)
-    try:                                                   # set the dpi in the file
-        from PIL import Image
-        with Image.open(path) as im:
-            im.load(); im.save(path, dpi=(dpi, dpi))
-    except Exception:
-        pass
+    if vinyl_insert:
+        save_insert(path, img, dpi)
+    else:
+        cv2.imwrite(path, img)
+        try:                                               # set the dpi in the file
+            from PIL import Image
+            with Image.open(path) as im:
+                im.load(); im.save(path, dpi=(dpi, dpi))
+        except Exception:
+            pass
     result['path'] = path; result['dpi'] = dpi
     if result.get('why_note'):
         result['applied'] = (result.get('applied', '') + ' ' + result['why_note']).strip()
     result['size_mm'] = [round(img.shape[1] / dpi * 25.4, 1), round(img.shape[0] / dpi * 25.4, 1)]
+    booklet_stitch = result.get('booklet_stitch_check', {}).get('path')
+    if not a.keep_booklet_stitch or result['verdict'] not in ('GOOD', 'DOUBT'):
+        booklet_stitch = None
+        result.pop('booklet_stitch_check', None)
     for f in (raw, raw + '.scans.json', level_raw, level_raw + '.scans.json', edge_raw, edge_raw + '.scans.json', edge_crop, edge_crop + '.facts.json', crop, crop + '.facts.json', up, render_crop):   # clean up intermediate files (1200 dpi: about 1.5 GB)
-        if os.path.exists(f):
+        if f != booklet_stitch and os.path.exists(f):
             os.remove(f)
     note_fast_reading(result)
     print(json.dumps(result, ensure_ascii=False))

@@ -179,6 +179,15 @@ assert parts([disc, round_print, credit_leaf, flap], {'packaging': 'maxi', 'disc
 }
 assert parts([disc, round_print, credit_leaf, flap], {'packaging': 'maxi', 'disc_count': 2})['round print'] != 'extra'
 
+ambiguous_circle = C.Scan('disc-sized print', 137, 137, disc=120, round_print=True)
+assert parts([disc, ambiguous_circle], {'packaging': 'cardsleeve'}) == {
+    'disc': 'cd', 'disc-sized print': 'extra',
+}
+assert parts([ambiguous_circle], {'packaging': 'cardsleeve'}) == {'disc-sized print': 'cd'}
+assert parts([disc, ambiguous_circle], {'packaging': 'cardsleeve', 'disc_count': 2}) == {
+    'disc': 'cd1', 'disc-sized print': 'cd2',
+}
+
 reverse_leaves = [C.Scan('reverse insert', 136, 135, compact_maxi='insert', maxi_mm=(137, 120)),
                   C.Scan('reverse flap', 156, 120, compact_maxi='front', maxi_mm=(156.5, 120))]
 assert parts([*reverse_leaves, credit_leaf, disc, flap]) == {

@@ -104,6 +104,168 @@ def outer_offset(im, rect, ang):
     return best[0], best[1], rot, (L, T, Rr, B)
 
 
+def trim_sticker_sides(crop, mask, radius, px_mm, palettes):
+    """Continue a measured backing transition smoothly past the corner."""
+    reach = round(.40 * px_mm)
+    if reach < 3 or not palettes:
+        return 0
+    bg, fg = np.median(palettes, axis=0)
+    trimmed = 0
+    for turn in range(4):
+        image = np.rot90(crop, turn)
+        edge = np.rot90(mask, turn)
+        shoulder = round(.74 * radius)
+        source = np.ascontiguousarray(image[:round(1.45 * px_mm), shoulder:image.shape[1]-shoulder, :3])
+        strip = cv2.cvtColor(source, cv2.COLOR_BGR2LAB).astype(np.float32)
+        strip = cv2.GaussianBlur(strip, (0, 0), max(.8, .14 * px_mm), sigmaY=max(.6, .05 * px_mm))
+        ink = np.median(strip[round(.72 * px_mm):], axis=0)
+        hue = ink[:, 1:] - bg[1:]
+        strength = np.sum(hue**2, axis=1)
+        same_ink = (strength >= 19.**2) & (np.linalg.norm(ink[:, 1:] - fg[1:], axis=1) <= 16.)
+        fraction = np.sum((strip[:, :, 1:] - bg[1:]) * hue, axis=2) / np.maximum(strength, 1.)
+        stays = (fraction >= .61)
+        stays = stays[:-2] & stays[1:-1] & stays[2:]
+        depths = np.argmax(stays, axis=0).astype(np.float32)
+        usable = same_ink & stays.any(axis=0) & (depths >= 2.) & (depths <= reach)
+        # A long run of measured backing can move a side. Ignore isolated
+        # highlights, then smooth the depth so the corner has no step.
+        continuous = cv2.morphologyEx(np.uint8(usable)[None], cv2.MORPH_OPEN,
+                                      np.ones((1, max(3, round(2.4 * px_mm))), np.uint8))[0] > 0
+        if continuous.sum() < max(round(5 * px_mm), round(.045 * len(depths))):
+            continue
+        depths *= continuous
+        profile = cv2.GaussianBlur(depths[None], (0, 0), max(1., .42 * px_mm))[0]
+        # Limit the adjustment where it meets the measured rounded mask.
+        # If both cuts already agree at a shoulder, keep the full profile.
+        along = np.arange(len(profile))
+        first = np.argmax(edge[:, shoulder:edge.shape[1]-shoulder] >= 128, axis=0)
+        near_start = first[0] + np.minimum(along / max(1., .42 * px_mm), 1.) * reach
+        near_end = first[-1] + np.minimum(along[::-1] / max(1., .42 * px_mm), 1.) * reach
+        profile = np.minimum(profile, np.minimum(near_start, near_end))
+        alpha = edge[:reach+1, shoulder:edge.shape[1]-shoulder]
+        keep = np.uint8(np.rint(np.clip(np.arange(reach+1)[:, None] - profile + .5, 0., 1.) * 255))
+        keep[:, profile <= .5] = 255
+        replacement = np.minimum(alpha, keep)
+        trimmed += np.count_nonzero(replacement != alpha)
+        alpha[:] = replacement
+    return trimmed
+
+
+def trim_corner_backing(crop, mask, radius, px_mm):
+    """Keep the rounded shape, clearing only the backing at a measured corner."""
+    reach = max(3, round(.40 * px_mm))
+    size = min(round(radius + 1.6 * px_mm), min(mask.shape) // 4)
+    if size < 4 * reach:
+        return 0
+    trimmed = 0
+    palettes = []
+    for ys in (slice(0, size), slice(-size, None)):
+        for xs in (slice(0, size), slice(-size, None)):
+            alpha = mask[ys, xs]
+            inside = np.uint8(alpha >= 128)
+            depth = cv2.distanceTransform(inside, cv2.DIST_L2, 5)
+            exterior = cv2.distanceTransform(1 - inside, cv2.DIST_L2, 5)
+            lab = cv2.cvtColor(crop[ys, xs, :3], cv2.COLOR_BGR2LAB).astype(np.float32)
+            bg_samples = lab[(exterior >= reach) & (exterior <= 2 * reach)]
+            fg_samples = lab[(depth >= 2 * reach) & (depth <= 3 * reach)]
+            if min(len(bg_samples), len(fg_samples)) < 30:
+                continue
+            bg, fg = np.median(bg_samples, axis=0), np.median(fg_samples, axis=0)
+            # Neutral backing must be distinguishable from the local print
+            # in both luminance and chroma. Foil highlights are kept.
+            if bg[0] - fg[0] < 23 or np.linalg.norm(fg[1:] - bg[1:]) < 22:
+                continue
+            palettes.append((bg, fg))
+            smooth = cv2.GaussianBlur(lab, (0, 0), max(.65, .05 * px_mm))
+            bg_dist = np.linalg.norm(smooth - bg, axis=2)
+            fg_dist = np.linalg.norm(smooth - fg, axis=2)
+            hue = fg[1:] - bg[1:]
+            chroma = (smooth[:, :, 1:] - bg[1:]) @ hue / float(hue @ hue)
+            likely = ((alpha > 0) & (depth <= reach) & (smooth[:, :, 0] > fg[0] + 10)
+                      & ((bg_dist < .76 * fg_dist) | (chroma <= .48)))
+            reachable = np.uint8((alpha == 0) | likely)
+            y, x = np.unravel_index(exterior.argmax(), exterior.shape)
+            cv2.floodFill(reachable, None, (int(x), int(y)), 2, flags=8)
+            remove = likely & (reachable == 2)
+            if np.count_nonzero(remove) < reach * 2:
+                continue
+            shape = np.uint8(inside & ~remove)
+            signed = (cv2.distanceTransform(shape, cv2.DIST_L2, 5)
+                      - cv2.distanceTransform(1 - shape, cv2.DIST_L2, 5))
+            edge = cv2.GaussianBlur(signed, (0, 0), max(.7, .055 * px_mm))
+            keep = np.uint8(np.rint(np.clip(edge + .5, 0., 1.) * 255))
+            near = cv2.dilate(np.uint8(remove), np.ones((5, 5), np.uint8)) > 0
+            replacement = np.where(near, np.minimum(alpha, keep), alpha)
+            # A rounded sticker cannot have a concave bite in a shoulder.
+            # Reject the corner proposal rather than filling in a flat step.
+            if any(np.any((np.maximum.accumulate(replacement, axis=axis) >= 128)
+                          & (np.flip(np.maximum.accumulate(np.flip(replacement, axis), axis=axis), axis) >= 128)
+                          & (replacement < 128)) for axis in (0, 1)):
+                continue
+            trimmed += np.count_nonzero(replacement != alpha)
+            alpha[:] = replacement
+    return trimmed + trim_sticker_sides(crop, mask, radius, px_mm, palettes)
+
+
+def trim_white_fringe(crop, mask, radius, px_mm):
+    """Refine a straight cut or a rounded shoulder, never individual columns."""
+    reach = round(.18 * px_mm)
+    h, w = mask.shape
+    if reach < 2 or not .6 * px_mm <= radius < min(h, w) / 5:
+        return 0
+    original = mask.copy()
+    for turn in range(4):
+        image = np.rot90(crop, turn)
+        edge = np.rot90(original, turn)
+        n = edge.shape[1]
+        span = int(np.ceil(radius + .55 * px_mm))
+        if span * 3 >= n:
+            continue
+        # Compare mixed edge pixels with the local stock, and require
+        # a light neutral backing visible outside the rounded silhouette.
+        start = (edge[:span] >= 128).argmax(axis=0)
+        columns = np.arange(n)
+        sample = image[start + np.arange(3 * reach)[:, None], columns, :3].astype(np.float32)
+        ink = np.median(sample[2 * reach:], axis=0)
+        white = sample[:reach].min(axis=2)
+        bright = (white > 155) & (white > ink.min(axis=1) + 40)
+        depth = np.logical_and.accumulate(bright, axis=0).sum(axis=0)
+        central = depth[span:-span]
+        # A foil highlight may cross the cut, but must not move the edge.
+        long = (np.mean(central > 0) >= .08 and np.mean(central == reach) < .01
+                and np.percentile(ink[span:-span], 95, axis=0).max() < 220)
+        for flip in (False, True):
+            sl = slice(None, None, -1 if flip else 1)
+            corner = image[:reach, sl, :3][:, :reach].astype(np.float32)
+            backing = np.median(corner, axis=(0, 1))
+            if backing.min() < 170 or np.ptp(backing) > 30:
+                continue
+            target = np.rot90(mask, turn)[:, sl]
+            if long:
+                inset = min(reach, int(np.percentile(central[central > 0], 99)) + 1)
+                # Refit both tangent corners to the same straight line.
+                outline = round_rect_mask(n, 2 * span, radius)
+                target[:inset] = 0
+                np.minimum(target[inset:inset + span], outline[:span], out=target[inset:inset + span])
+                break
+            # A thin white crescent close to a tangent on dark neutral
+            # stock. Fade the correction out before the straight section.
+            shoulder = slice(round(.45 * radius), span)
+            local = depth[sl][shoulder]
+            tone = np.median(ink[sl][shoulder], axis=0)
+            if (tone.max() > 90 or np.ptp(tone) > 20 or np.any(local >= reach)
+                    or np.count_nonzero(local) < max(5, round(.25 * px_mm))):
+                continue
+            inset = min(reach, int(local.max()) + 1)
+            y, x = np.mgrid[:span, :span] + .5
+            distance = radius - np.hypot(np.maximum(radius - x, 0), np.maximum(radius - y, 0))
+            t = np.clip((x - radius) / (span - radius), 0, 1)
+            shift = inset * (1 - t*t*(3 - 2*t)) * np.clip((radius-y)/radius, 0, 1)
+            alpha = np.rint(255 * np.clip(distance - shift + .5, 0, 1)).astype(np.uint8)
+            np.minimum(target[:span, :span], alpha, out=target[:span, :span])
+    return int(np.count_nonzero(mask != original))
+
+
 def round_rect_mask(cw, ch, r):
     m = np.zeros((ch * 4, cw * 4), np.uint8); rr = max(1, int(r * 4))
     cv2.rectangle(m, (rr, 0), (cw * 4 - rr, ch * 4), 255, -1); cv2.rectangle(m, (0, rr), (cw * 4, ch * 4 - rr), 255, -1)
@@ -155,8 +317,16 @@ def circle_crop(full, cx, cy, r):
     return crop
 
 
+def oversized_probe(cw, ch, width, height, dpi):
+    """The last colour check can trim at most 1.5 mm per edge."""
+    margin = 2*math.ceil(1.5*(dpi or 300.)/25.4)
+    return round(max(0,cw-margin)*max(0,ch-margin)/(width*height),4) > .15
+
+
 def main():
     p = argparse.ArgumentParser(); p.add_argument('scan'); p.add_argument('--out', required=True); p.add_argument('--dpi', type=float, default=0.0)
+    p.add_argument('--vinyl', action='store_true', help='check the scanner backing at framed vinyl sticker edges')
+    p.add_argument('--small-probe',action='store_true',help='reject oversized sticker candidates before rendering')
     a = p.parse_args()
     full = load(a.scan); H, W = full.shape[:2]
     dpi = a.dpi
@@ -221,7 +391,15 @@ def main():
         _, rim, cx, cy, r = choice
         cx, cy, r = cx / s, cy / s, r / s
         crop = circle_crop(full, cx, cy, r)
-        # a circle is not skewed: no rotation here (same fields as for a rectangle)
+        if rim < .75 and dpi and not a.vinyl:
+            from scan_cd_sheet import refine_sticker_edge
+
+            ppm = dpi / 25.4
+            measured = refine_sticker_edge(full, cx, cy, r, ppm)
+            if measured is not None and abs(measured[2] - r / ppm) <= .2:
+                crop, rim, radius_mm = measured
+                r = radius_mm * ppm
+                res['rim_seen_native'] = round(rim, 3)
         res.update(shape='circle', angle=0.0, rim_seen=round(rim, 2), area_frac=round(math.pi * r * r / (W * H), 4))
         if rim < .75:
             res['verdict'] = 'DOUBT'; res['why'].append(f'the round edge is visible on only {100 * rim:.0f}% of the circle')
@@ -364,6 +542,9 @@ def main():
                 framed = False
         crop = rotf[max(0, int(round(T))):int(round(B)), max(0, int(round(L))):int(round(Rr))]
         ch, cw = crop.shape[:2]
+        if a.small_probe and oversized_probe(cw,ch,W,H,dpi):
+            print(json.dumps(dict(verdict='FAILED',why=['too large for a small sticker'])))
+            return
         # the shape of the frame itself (with its real corners), o larger all around: the shape of the sticker
         cf = (np.c_[cont.reshape(-1, 2) / s, np.ones(len(cont))] @ R.T) - [max(0, int(round(T))), max(0, int(round(L)))][::-1]
         m4 = np.zeros((ch * 4, cw * 4), np.uint8)
@@ -465,6 +646,11 @@ def main():
             mask = round_rect_mask(crop.shape[1], crop.shape[0], max(1.0, res.get('corner_radius_px') or (r_in / s))) if framed \
                 else mask[t_:mask.shape[0] - b_, l_:mask.shape[1] - r_]
             res['edge_trim_px'] = cut_
+        if framed and a.vinyl:
+            cleared = trim_corner_backing(crop, mask, r_c, pmm_)
+            cleared += trim_white_fringe(crop, mask, r_c, pmm_)
+            if cleared:
+                res['corner_backing_pixels'] = cleared
         crop = np.dstack([crop, mask])
         res['angle'] = round(ang, 2)
         res['area_frac'] = round(crop.shape[0] * crop.shape[1] / (W * H), 4)

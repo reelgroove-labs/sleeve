@@ -144,7 +144,7 @@ for readings, corrected in (
     result = orientation_result()
     turns = []
     with patch.object(B, 'checked_photo_print_angle', side_effect=readings):
-        image = R.correct_maxi_cd_on_print(original, result, 600, lambda turn: turns.append(turn) or level)
+        image = R.correct_cd_on_print(original, result, 600, lambda turn: turns.append(turn) or level)
     if corrected:
         assert image is level and turns == [58.75]
         assert result['verified_print_angle']['rows'] == 4
@@ -229,6 +229,39 @@ assert R.vote_orientation([(32, 0, M0, .3), (25, 5, M0, .2), (8, 2, M90, .01)]) 
 assert R.vote_orientation([(32, 0, M0, .3), (28, 5, M90, .2)]) is None          # disagree
 assert R.vote_orientation([(32, 0, M0, .3)]) is None                            # one photo: too few
 assert R.vote_orientation([(22, 0, M0, .3), (21, 0, M0, .3)]) is None           # the same photo counts once
+
+# Weak version matches can combine only when their original angles agree.
+# In particular, rounding to a quarter turn must not undo the first rejection.
+def photo(index, points, degrees, coverage=.4):
+    return points, index, cv2.getRotationMatrix2D((0, 0), -degrees, 1), coverage
+
+for group in (
+    [photo(0, 50, 0), photo(1, 48, 20)],
+    [photo(0, 31, 31), photo(1, 29, 32)],
+    [photo(0, 31, 8), photo(1, 29, -8)],
+    [photo(0, 31, 0), photo(1, 29, -8), photo(2, 28, 8)],
+):
+    assert R.vote_orientation(group) is None
+    with patch.object(D, 'matches', side_effect=[[], group]) as match:
+        assert R.discogs_orientation(scan, url) is None
+        assert match.call_count == 2  # no second registration to vote
+
+conflict = [photo(0, 50, 0), photo(1, 48, 20)]
+with patch.object(D, 'matches', return_value=conflict), patch.object(R, 'version_photos') as versions:
+    assert R.discogs_orientation(scan, url) is None
+    versions.assert_not_called()
+with patch.object(R, 'release_photos', return_value=[]), patch.object(R, 'version_photos', return_value=[]), \
+        patch.object(R, '_small_for_match') as preview:
+    assert R.discogs_orientation(scan, url) is None
+    preview.assert_not_called()
+for base in (0, 90, 180, 270):
+    weak = [photo(0, 31, base - 2), photo(1, 27, base + 2),
+            photo(0, 27, base - 2), photo(2, 22, np.nan)]
+    with patch.object(D, 'matches', side_effect=[[], weak]):
+        assert R.discogs_orientation(scan, url) == (base, 58, 'several photos of other versions agree')
+assert D.matched_orientation([photo(0, 70, 179), photo(1, 68, -179)]) == (180, 70)
+assert D.matched_orientation([photo(0, 70, 0), photo(1, 68, -8), photo(2, 67, 8)]) is None
+assert D.matched_orientation([photo(0, 70, 0), photo(1, 68, 90, .02)]) == (0, 70)
 
 # Free-angle text levelling keeps a cutout complete and preserves a solid rectangle.
 import numpy as np, cv2

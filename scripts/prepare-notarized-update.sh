@@ -44,6 +44,7 @@ sign --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
 sign "$sparkle/Autoupdate"
 sign "$sparkle/Updater.app"
 sign "$framework"
+zsh scripts/sign-runtime.sh "$app/Contents/Resources/ImageRuntime" --sign "$identity" --options runtime --timestamp
 sign "$app/Contents/Resources/Tools/sleeve_ocr_vision"
 sign "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
