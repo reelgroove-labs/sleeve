@@ -230,6 +230,28 @@ def seed_image(image, *, white_ppm=None):
     return (cut if score>reverse_score else reverse), mixed, "printed text"
 
 
+def _panel_fit(image, details, dpi, square):
+    """Resolve the panel from its size and the physical end of both notches."""
+    width, height = (pixels * 25.4 / dpi for pixels in image.shape[1::-1])
+    if not 113 <= height <= 129:
+        return None, False
+    if 149 <= width <= 173:
+        part = 'front'
+    elif 123 <= width <= 139 or (square and 114 <= width <= 128):
+        part = 'insert'
+    else:
+        return None, False
+    # The lower edge is measured from right to left. Ambiguous or
+    # one-sided notches cannot overrule the text reading.
+    top = set(details['edges']['top']['ends'])
+    bottom = set(details['edges']['bottom']['ends'])
+    if top == {'start'} and bottom == {'end'}:
+        return part, part == 'front'
+    if top == {'end'} and bottom == {'start'}:
+        return part, part == 'insert'
+    return None, False
+
+
 def scanned_panel(source, dpi):
     if source is None or source.ndim != 3 or source.shape[2] != 3 or source.dtype != np.uint8:
         return None
@@ -246,33 +268,37 @@ def scanned_panel(source, dpi):
             seed, mixed, upright = seed_image(source, white_ppm=dpi/25.4)
         seed_width, seed_height = (pixels * 25.4 / dpi for pixels in seed.shape[1::-1])
         square = 115 <= min(seed_width, seed_height) <= max(seed_width, seed_height) <= 128 and abs(seed_width-seed_height) <= 3
-        image, details = crop_to_measured_edges(source, seed, dpi, mixed_backing=mixed,
-                                                near_corner=square, white_backing=white)
-        width, height = (pixels * 25.4 / dpi for pixels in image.shape[1::-1])
-        if not 113 <= height <= 129:
+
+        def measure(candidate):
+            return crop_to_measured_edges(source, candidate, dpi, mixed_backing=mixed,
+                                          near_corner=square, white_backing=white)
+
+        image, details = measure(seed)
+        part, aligned = _panel_fit(image, details, dpi, square)
+        if part is None:
             return None
-        ends = set(details['edges']['top']['ends'])
-        if 149 <= width <= 173:
-            if ends == {'end'}:
+        if not aligned:
+            if part == 'front':
                 rotated = barcode_flap_orientation(seed)
                 if rotated is seed:
                     return None
-                image, details = crop_to_measured_edges(source, rotated, dpi, mixed_backing=mixed,
-                                                        white_backing=white)
                 upright = 'barcoded flap'
-                ends = set(details['edges']['top']['ends'])
-            part = 'front' if ends == {'start'} else None
-        else:
-            measured_insert = 123 <= width <= 139 or (square and 114 <= width <= 128)
-            part = 'insert' if measured_insert and ends == {'end'} else None
+            elif upright == 'printed text':
+                rotated = cv.rotate(seed, cv.ROTATE_180)
+                upright = 'paired insert notches'
+            else:
+                return None
+            # Refit from the original scan, not from already inset pixels.
+            # The second fit must independently confirm the same panel.
+            image, details = measure(rotated)
+            if _panel_fit(image, details, dpi, square) != (part, True):
+                return None
     except (ImportError, ValueError, OSError, subprocess.SubprocessError, cv.error,
             np.linalg.LinAlgError) as error:
         print(f'Separate maxi scan not confirmed: {error}', file=sys.stderr)
         return None
 
-    if part:
-        return part, image, {'upright': upright, 'mixed_backing': mixed, **details}
-    return None
+    return part, image, {'upright': upright, 'mixed_backing': mixed, **details}
 
 
 def crop(source, part, dpi):

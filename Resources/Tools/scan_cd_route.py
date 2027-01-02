@@ -3672,6 +3672,11 @@ def main():
                 result['applied'] = (result.get('applied', '') + f' card levelled on the straight lines of its print ({ftilt:+.2f}°)').strip()
     if not opencv_kind and disc and isinstance(facts, dict) and img is not None:
         img = finish_legacy_disc_crop(img, facts, dpi, fmt.startswith('cd'))
+        if fmt.startswith('cd') and facts.get('stack_ring') == 'kept':
+            # The legacy route can deliberately expose a larger transparent hub.
+            result['cd_spindle_check'] = dict(
+                diameter_mm=facts.get('hole_diameter_mm') if facts.get('hole_on_wall') else HOLE_CUT_MM,
+                remove_stack_ring=os.environ.get('SLEEVE_CD_STACK_RING') == 'remove')
     if legacy_photo_rotation is not None:
         original, turn = legacy_photo_rotation
 

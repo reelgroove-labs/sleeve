@@ -19,6 +19,25 @@ import SwiftUI
         let a=root.appendingPathComponent("record_sidea.png"),b=root.appendingPathComponent("record_sideb.png"),cover=root.appendingPathComponent("cover_front.png")
         for url in [a,b,cover] {try FileManager.default.copyItem(at:sample,to:url)}
         let original=try Data(contentsOf:sample)
+        let interrupted=StudioModel(libraryDirectory:root.appendingPathComponent("Interrupted"))
+        interrupted.inputs=[MediaItem(url:cover,part:"front")]
+        interrupted.outputs=[MediaItem(url:a,part:"front"),MediaItem(url:b,part:"back",partial:true)]
+        interrupted.showResults=true;interrupted.lastJobFolder=root
+        let pending=interrupted.outputs
+        for next in [WorkMode.colour,.names] {
+            interrupted.changeMode(next)
+            try check(interrupted.mode == .scans && interrupted.inputs.map(\.url)==[cover] && interrupted.outputs==pending)
+            try check(interrupted.errorMessage != nil && interrupted.lastJobFolder==root,"Lost the resume state")
+        }
+        interrupted.openColourFromReview()
+        try check(interrupted.reviewBeforeColour==nil && interrupted.mode == .scans)
+        interrupted.outputs[1].partial=false
+        interrupted.changeMode(.colour)
+        try check(interrupted.mode == .colour && interrupted.inputs.map(\.url)==[a,b])
+        interrupted.outputs=[MediaItem(url:cover,part:"front",source:a,partial:true,previousVersion:a)]
+        try check(interrupted.colourTargets.first?.url==a,"An incomplete color copy replaced its source")
+        interrupted.changeMode(.names)
+        try check(interrupted.inputs.map(\.url)==[a,b],"A partial color result reached Rename")
         let model=StudioModel(libraryDirectory:root.appendingPathComponent("Library"))
         model.inputs=[MediaItem(url:cover,part:"front"),MediaItem(url:a,part:"sidea"),MediaItem(url:b,part:"sideb")]
         model.changeMode(.colour);model.referenceURL=resources.appendingPathComponent("Samples/Orange-reference.png")

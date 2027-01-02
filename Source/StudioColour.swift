@@ -6,8 +6,9 @@ extension StudioModel {
     func openColourFromReview() {
         guard mode == .scans,!busy,!queueRunning else{return}
         let workspace=captureWorkspace()
-        showReview=false
         changeMode(.colour)
+        guard mode == .colour else{return}
+        showReview=false
         reviewBeforeColour=workspace
     }
 
@@ -45,7 +46,7 @@ extension StudioModel {
     }
     var colourResults:[MediaItem] {outputs.filter{colourScope=="vinyl" ? ($0.part.hasPrefix("side") || $0.part=="unknown") : (!$0.part.hasPrefix("side") && !$0.part.hasPrefix("cd"))}}
     var colourTargets:[MediaItem] {colourCandidates.filter{colourSelection.contains($0.id)}.map{input in
-        if let edited=outputs.first(where:{$0.previousVersion != nil && ($0.colourSource ?? $0.source).map{colourKey($0)}==colourKey(input.url)}) {return MediaItem(id:input.id,url:edited.url,part:input.part,source:input.url)}
+        if let edited=outputs.first(where:{!$0.partial && $0.previousVersion != nil && ($0.colourSource ?? $0.source).map{colourKey($0)}==colourKey(input.url)}) {return MediaItem(id:input.id,url:edited.url,part:input.part,source:input.url)}
         return input
     }}
     var mergedColourInputs:[MediaItem] {

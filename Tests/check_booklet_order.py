@@ -148,6 +148,21 @@ with tempfile.TemporaryDirectory() as temp:
                                         root, root/'ocr-work', fmt='vinyl')
     assert incomplete.get('ocr_incomplete') == 'Booklet text reading was interrupted.'
 
+    # A verified margin credit explains the recovery. Preserve the interrupted
+    # read in the diagnostic record and never overrule a separate edge doubt.
+    stub.write_text("import sys, json\nfrom pathlib import Path\n"
+                    "(Path(sys.argv[sys.argv.index('--work')+1])/'ocr-failed').touch()\n"
+                    "print(json.dumps(dict(part='insert', verdict='DOUBT', why=['edge uncertain'],"
+                    "upright=dict(verdict='GOOD', read_upright=['verified booklet margin credit']))))\n")
+    with patch.object(bridge, 'tool', return_value=stub), patch.object(bridge, 'emit') as emit, \
+         patch('scan_dpi.derived_by', return_value=None):
+        recovered = bridge.facts_part(dict(format='vinyl'), 'insert', layout[0]['files'],
+                                      root, root/'margin-work', fmt='vinyl')
+    assert recovered['ocr_incomplete'] and recovered['verdict']=='DOUBT'
+    assert recovered['why']==['edge uncertain']
+    assert any(call.args[0]=='log' and 'printed margin credit' in call.kwargs.get('message','')
+               for call in emit.call_args_list)
+
     # Keep and an unresolved edge cannot bypass content checks. Neither
     # state is proof that the page passed its source comparison.
     jobs = [('insert', layout[0]['files'])]

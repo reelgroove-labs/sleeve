@@ -21,6 +21,22 @@ with tempfile.TemporaryDirectory() as td:
     im.save(path)
     original=path.read_bytes()
     assert audit_export(item) is None and path.read_bytes()==original
+    for damage in [(450,0,550,70),(0,0,999,50)]:
+        broken=im.copy()
+        ImageDraw.Draw(broken).rectangle(damage,fill=(0,0,0,0))
+        broken.save(path)
+        bad=path.read_bytes()
+        assert audit_export(item) and path.read_bytes()==bad
+    shifted=Image.new('RGBA',(1000,1000))
+    mask=ImageDraw.Draw(shifted)
+    mask.ellipse((0,2,991,995),fill='red')
+    mask.ellipse((463,463,537,537),fill=(0,0,0,0))
+    shifted.save(path)
+    assert audit_export(dict(item,source_label_ellipse=[0,0,994,991,90])) is None
+    assert audit_export(dict(item,source_label_ellipse=[0,0,1011,1014,90],diameter_mm=99.25)) is None
+    assert audit_export(dict(item,source_label_ellipse=[0,0,994,991,90],diameter_mm=101.25))
+    assert audit_export(dict(item,source_label_ellipse=[0,0,995,1015,90]))
+    im.save(path)
     im.putpixel((500,500),(0,0,0,255))
     im.save(path)
     damaged=path.read_bytes()

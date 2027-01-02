@@ -84,7 +84,13 @@ struct StudioRetryView:View {
     @State private var chosen:Set<URL>
     @State private var seamLevel=false
     @State private var levelVinyl=false
-    init(model:StudioModel,target:MediaItem){self.model=model;self.target=target;let original=model.scanSettings(for:target);settings=original;_candidates=State(initialValue:original.inputs.filter{!$0.reference});_chosen=State(initialValue:Set(original.inputs.filter{!$0.reference && $0.part==target.part}.map{$0.url}))}
+    init(model:StudioModel,target:MediaItem){
+        self.model=model;self.target=target
+        let original=model.scanSettings(for:target)
+        settings=original
+        _candidates=State(initialValue:original.inputs.filter{!$0.reference})
+        _chosen=State(initialValue:model.retrySources(for:target,settings:original))
+    }
     var valid:Bool{!chosen.isEmpty && Set(chosen.map{$0.deletingLastPathComponent()}).count==1 && chosen.allSatisfy{FileManager.default.fileExists(atPath:$0.path)}}
     var body:some View {
         VStack(alignment:.leading,spacing:16) {

@@ -712,19 +712,33 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
   printed_face=paper_format if paper_format in ('cd-maxi','cd-cardsleeve') else ''
   scans=result.get('scans') or []
   dpi=result.get('dpi')
+  rectification=None
   try:
    trimmed_edge=result.get('paper_source_card_edge') if straight_card else None
    if paper_format=='vinyl' and part=='insert' and len(scans)>1:
     cv2.setRNGSeed(1)
-   review=verify_and_repair(result['path'],scans,dpi,straight_card=straight_card,flat_cd=flat_cd,
-                            trimmed_edge=trimmed_edge,printed_face=printed_face,front=part=='front',
-                            card_back=straight_card and part=='back',
-                            loose_sheet=bool(printed_face and part.startswith('booklet_')),**options)
+   rectification=((result.get('paper_border_audit') or {}).get('rectification')
+                  if paper_format=='vinyl' and part=='insert' else None)
+   if rectification:
+    # A rectified page has a nonlinear map; never remeasure or repair it
+    # using the original homographies as though it were still a flat crop.
+    from scan_booklet_rectify import verify_rectified_booklet
+    previous=result['paper_border_audit']
+    review=verify_rectified_booklet(result['path'],scans,rectification,float(dpi or 0.)/25.4)
+    if review['status']=='verified':
+     for key in ('repaired','size_mm'):
+      if key in previous:review[key]=previous[key]
+   else:
+    review=verify_and_repair(result['path'],scans,dpi,straight_card=straight_card,flat_cd=flat_cd,
+                             trimmed_edge=trimmed_edge,printed_face=printed_face,front=part=='front',
+                             card_back=straight_card and part=='back',
+                             loose_sheet=bool(printed_face and part.startswith('booklet_')),**options)
   except (OSError,ValueError,MemoryError,cv2.error) as error:
    review=dict(status='unmeasured',reason='the raw-scan comparison could not be completed')
    emit('log',message=f'{part}: source border check failed: {error}')
   booklet_stitch=result.pop('booklet_stitch_check',None)
-  if paper_format=='vinyl' and part=='insert' and not excluded and allow_repair and review['status']!='verified':
+  if (paper_format=='vinyl' and part=='insert' and not rectification and not excluded
+      and allow_repair and review['status']!='verified'):
    from scan_vinyl_booklet import verify_booklet_gaps
    try:
     review=verify_booklet_gaps(result['path'],scans,dpi,review,
@@ -873,7 +887,7 @@ def verify_paper_file(result, *, excluded=(), allow_repair=True, check_text=True
   emit('log',message=f'{part}: {note}')
  dpi=dpi or 0
  margin_issues=[]
- if (printed_face or review.get('saved_png_recheck')) and check_text and (margin.get('reason') or margin.get('unread_rotations')
+ if check_text and (margin.get('reason') or margin.get('unread_rotations')
        or (margin.get('status')=='unmeasured' and 'recognized_export_regions' not in margin)):
   margin_issues.append('Printed margin check incomplete. Retry text recognition.')
  margin_notes=[]
@@ -1051,6 +1065,31 @@ def check_saved_maxi(result):
   incomplete_check(result,'Final maxi cut: '+audit.get('reason','the saved outline could not be confirmed.'))
 
 
+def check_maxi_outline_if_missing(result):
+ # Earlier reports and the broad, separate-panel check may lack the local
+ # outline measurement. Only register the original TIFF if a cut is suspect.
+ from PIL import Image
+ from scan_maxi_final import probes, audit_final_png, record_audit
+ previous=result.get('maxi_final_edge_audit') or {}
+ if previous.get('candidate_steps') is not None or previous.get('steps'):return
+ try:
+  with Image.open(result['path']) as image:
+   if 'A' not in image.getbands():return
+   samples=probes(numpy.asarray(image.getchannel('A')),result['dpi']/25.4)
+   if not any(s['jump'] for s in samples):return
+  audit=audit_final_png(result['path'],result['scans'],result['dpi'])
+ except (OSError,ValueError,MemoryError,cv2.error,numpy.linalg.LinAlgError,KeyError) as error:
+  incomplete_check(result,'Final maxi outline: '+str(error))
+  return
+ result.setdefault('choices',[])
+ result.setdefault('why',[])
+ record_audit(result,audit,keep=False)
+ if previous:
+  previous['steps']=audit
+  if audit['status']=='contradicted':previous['status']='contradicted'
+  result['maxi_final_edge_audit']=previous
+
+
 def panel_for_review(result,panel):
  # A resumed panel already has its own verdict and reasons. Isolate
  # its mutable lists from both the parent and the neighbouring panel.
@@ -1087,11 +1126,12 @@ def verify_source_result(result, fmt):
   try:
    verify_paper_file(result,allow_repair=(result.get('decision') or {}).get('crop')!='square',
                      check_text=fmt.startswith('cd'),straight_card=fmt=='cd-cardsleeve',flat_cd=flat_cd,paper_format=fmt)
-   if (fmt=='cd-maxi' and result['part'] in ('front','insert','inside','inside_01','inside_02')
-       and ((result.get('paper_border_audit') or {}).get('saved_png_recheck')
-            or (result.get('paper_border_audit') or {}).get('repaired')
-            or (result.get('paper_text_audit') or {}).get('repaired'))):
-    check_saved_maxi(result)
+   if fmt=='cd-maxi' and result['part'] in ('front','insert','inside','inside_01','inside_02'):
+    border=result.get('paper_border_audit') or {}
+    if border.get('saved_png_recheck') or border.get('repaired') or (result.get('paper_text_audit') or {}).get('repaired'):
+     check_saved_maxi(result)
+    else:
+     check_maxi_outline_if_missing(result)
   finally:
    if booklet_work:
     result.pop('booklet_stitch_check',None)
@@ -1204,13 +1244,18 @@ def facts_part(req,part,files,output,work,decision=None,fmt='',release_dpi=0.0,t
     result['ocr_fallback']='Tesseract' if (work/'ocr-used-local').exists() else 'unavailable'
     if result['ocr_fallback']=='Tesseract':
      result['applied']=' '.join(filter(None,[result.get('applied'),'Local Tesseract used for text recognition.']))
-   if part=='insert' and 'two booklet text regions' in ((result.get('upright') or {}).get('read_upright') or []):
-    emit('log',message='Booklet orientation confirmed by two text regions after the full-page read timed out.')
+   reading=(result.get('upright') or {}) if part=='insert' else {}
+   evidence=(reading.get('read_upright') or []) if reading.get('verdict')=='GOOD' else []
+   if 'two booklet text regions' in evidence:
+    emit('log',message='Booklet orientation confirmed by two independent text regions.')
    elif (work/'ocr-expired').exists() or (work/'ocr-failed').exists() or (work/'ocr-booklet-incomplete').exists():
     reason='Text recognition time limit reached.' if (work/'ocr-expired').exists() else 'Local text reader unavailable.'
     if (work/'ocr-booklet-incomplete').exists():reason='Booklet text reading was interrupted.'
     result['ocr_incomplete']=reason
-    emit('warning',message=f'{part}: {reason}')
+    if evidence==['verified booklet margin credit']:
+     emit('log',message=f'Full-page reading interrupted. Booklet orientation confirmed by the printed margin credit. ({reason})')
+    else:
+     emit('warning',message=f'{part}: {reason}')
     if result.get('path') and part.startswith(('side','label')) and not decision:
      incomplete_check(result,'which way is up: '+reason)
   stitch=result.get('booklet_stitch_check') if keep_booklet else None
@@ -1247,6 +1292,7 @@ def facts_file(result):
  if 'paper_border_audit' in result:facts['paper_border_audit']=result['paper_border_audit']
  if 'paper_text_audit' in result:facts['paper_text_audit']=result['paper_text_audit']
  if 'printed_rim_audit' in result:facts['printed_rim_audit']=result['printed_rim_audit']
+ if 'cd_spindle_check' in result:facts['cd_spindle_check']=result['cd_spindle_check']
  return facts
 
 def warm_up_text_recognition(work):
@@ -1491,7 +1537,7 @@ def facts_scan(req,rows,layout,work):
   if is_page(r):
    if not r.get('path'):continue
    if id(r) not in checked_pages and waits_for_source_check(r):verify_source_result(r,fmt)
-  elif waits_for_source_check(r) or any(r is item for item in pending):
+  elif waits_for_source_check(r) or r['part'] in CD_DISC_PARTS or any(r is item for item in pending):
    verify_source_result(r,fmt)
   else:continue
   final_files=paper_files(r)
@@ -2152,24 +2198,80 @@ def verify_cd_opening(result):
  from PIL import Image
  try:
   with Image.open(result['path']) as image:
-   if 'A' in image.getbands():
-    mask,(x,y),(a,b)=disc_outline(image)
-    if cd_centre_open(mask,x,y,(a+b)/4):return
+   audit=disc_geometry(image,result['part'],result.get('cd_spindle_check'))
  except (OSError,ValueError,cv2.error):
   incomplete_check(result,'The CD centre could not be measured in the saved file.')
   return
- incomplete_check(result,'No enclosed transparent CD centre detected.')
+ if audit['message']:incomplete_check(result,audit['message'])
 
 
-def cd_centre_open(mask,cx,cy,radius):
- # Flood only the transparent component containing the fitted centre.
+def cd_centre_issue(mask,cx,cy,radius,ppm,source):
+ # Inspect the actual opening independently of the circular outer contour.
  x,y=round(cx),round(cy)
  h,w=mask.shape
- if radius<=0 or not (0<=x<w and 0<=y<h) or mask[y,x]:return False
+ missing='No enclosed transparent CD centre detected.'
+ if radius<=0 or not (0<=x<w and 0<=y<h) or mask[y,x]:return missing
  transparent=(~mask).astype(numpy.uint8)
  area,_,_,(left,top,width,height)=cv2.floodFill(transparent,None,(x,y),2)
- return bool(left>0 and top>0 and left+width<w and top+height<h
-             and min(width,height)>=.10*radius and area>=.008*radius**2)
+ if min(left,top,w-left-width,h-top-height)<=0:return missing
+ r=float(numpy.sqrt(area/numpy.pi))
+ ring=bool(source.get('remove_stack_ring'))
+ # Without reliable physical scale allow for smaller discs and legacy hub crops.
+ if not .10*radius<=r<=(.43 if ring else .27)*radius:
+  return 'The transparent CD centre is outside the expected size range.'
+ if ppm:
+  diameter=2*r/ppm
+  if not 12<=diameter<=(48 if ring else 25):
+   return 'The transparent CD centre is outside the expected size range.'
+  expected=source.get('diameter_mm')
+  if expected and not ring and abs(diameter-expected)>max(.20,2.5/ppm):
+   return f'The CD centre measures {diameter:.2f} mm, compared with {expected:.2f} mm in the scan.'
+ hole=numpy.uint8(transparent[top:top+height,left:left+width]==2)
+ contour=max(cv2.findContours(hole,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_NONE)[0],key=cv2.contourArea)
+ (hx,hy),_=cv2.minEnclosingCircle(contour)
+ if numpy.hypot(left+hx-cx,top+hy-cy)>max(2,.04*radius):
+  return 'The transparent CD centre is displaced.'
+ distances=numpy.linalg.norm(contour[:,0]-[hx,hy],axis=1)
+ if numpy.max(abs(distances-r))>max(2,.04*r):
+  return 'The transparent CD centre is not round.'
+ # Ignore tiny antialias artefacts. A second enclosed hole can fall entirely
+ # inside the central area excluded by the missing-interior check.
+ contours,hierarchy=cv2.findContours(mask.astype(numpy.uint8),cv2.RETR_CCOMP,cv2.CHAIN_APPROX_SIMPLE)
+ if hierarchy is not None and sum(parent>=0 and cv2.contourArea(c)>max(6,(.006*radius)**2)
+                                  for c,(_,_,_,parent) in zip(contours,hierarchy[0]))>1:
+  return 'The CD has more than one transparent opening.'
+ return None
+
+
+def disc_geometry(image,part,source=None):
+ """Use the same measurements for the saved verdict and the app's Final Check."""
+ if 'A' not in image.getbands():
+  return dict(round=None,missingInteriorPercent=None,
+              message=('No enclosed transparent CD centre detected.' if part in CD_DISC_PARTS
+                       else 'Roundness can’t be measured automatically without a transparent crop.'))
+ width=image.width
+ dpi=(image.info.get('dpi') or (0,))[0]
+ mask,(cx,cy),(a,b)=disc_outline(image)
+ radius=(a+b)/4
+ result=dict(round=bool(min(a,b)>0 and max(a,b)/min(a,b)<1.005),message='')
+ yy,xx=numpy.ogrid[:mask.shape[0],:mask.shape[1]]
+ distance=numpy.hypot(xx-cx,yy-cy)
+ inner=.32
+ if part in CD_DISC_PARTS:
+  ppm=dpi/25.4*mask.shape[1]/width
+  if ppm and not 70<=2*radius/ppm<=125:ppm=0
+  issue=cd_centre_issue(mask,cx,cy,radius,ppm,source or {})
+  result.update(centreOpen=not issue,message=issue or '')
+  if (source or {}).get('remove_stack_ring'):inner=.45
+ annulus=(distance>inner*radius)&(distance<.97*radius)
+ missing=float(100*(annulus&~mask).sum()/max(1,annulus.sum()))
+ result['missingInteriorPercent']=round(missing,4)
+ if result['missingInteriorPercent']>=.2:
+  warning=f'About {missing:.1f}% is missing inside the disc. Check the source image.'
+ elif not result['round']:warning='The outer edge wasn’t measured as reliably round.'
+ else:warning=''
+ result['message']=' '.join(filter(None,[result['message'],warning]))
+ return result
 
 
 def audit_files(req,files,action):
@@ -2200,24 +2302,10 @@ def audit_files(req,files,action):
      image.load()
     if part.startswith('side') or part.startswith('cd'):
      if image.tell():image.seek(0)
-     if 'A' in image.getbands():
-      mask,(cx,cy),(a,b)=disc_outline(image)
-      result['round']=bool(min(a,b)>0 and max(a,b)/min(a,b)<1.005)
-      yy,xx=np.ogrid[:mask.shape[0],:mask.shape[1]];radius=(a+b)/4;distance=np.hypot(xx-cx,yy-cy)
-      if part in CD_DISC_PARTS:
-       # Require a central opening separated from the background by the disc.
-       result['centreOpen']=cd_centre_open(mask,cx,cy,radius)
-      annulus=(distance>.32*radius)&(distance<.97*radius)
-      missing=float(100*(annulus&~mask).sum()/max(1,annulus.sum()))
-      result['missingInteriorPercent']=round(missing,4)
-      if missing>=.2:result['message']=f'About {missing:.1f}% is missing inside the disc; check the source image.'
-      elif not result['round']:result['message']='The outer edge wasn’t measured as reliably round.'
-     else:result['message']='Roundness can’t be measured automatically without a transparent crop.'
+     result.update(disc_geometry(image,part,file.get('cd_spindle_check')))
    if action=='scan' and req.get('discogs') and req.get('useNames',True) and not result['namesApplied']:
     emit('warning',message=f'{p.name}: Discogs file name not confirmed. Check the saved name.')
-   if part in CD_DISC_PARTS and not result.get('centreOpen'):
-    result['centreOpen']=False
-    result['message']=' '.join(filter(None,[result['message'],'No enclosed transparent CD centre detected.']))
+   if part in CD_DISC_PARTS:result.setdefault('centreOpen',False)
    after=p.stat()
    if before.st_size!=after.st_size or before.st_mtime_ns!=after.st_mtime_ns:raise ValueError('The file changed during the check.')
    result['signature']=f'{after.st_size}:{after.st_mtime_ns//10**9}:{after.st_mtime_ns%10**9}'

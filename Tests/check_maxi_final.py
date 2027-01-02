@@ -14,7 +14,7 @@ from scan_loose_maxi_geometry import (
     fit_pale_straight_edge, recovery_crosses_notch_backing, refit_recovered_notch, rounded_shoulder,
 )
 from scan_maxi_geometry import correct_panel_folds
-from scan_maxi_final import audit_final_png, print_crossings, record_audit, trim_confirmed_shadows
+from scan_maxi_final import audit_final_png, audit_saved_cut, print_crossings, probes, record_audit, trim_confirmed_shadows
 
 
 def source(folder, name, paper, step, inset=0):
@@ -256,3 +256,73 @@ with tempfile.TemporaryDirectory() as work:
     path = folder / 'scanner-backing.png'
     cv.imwrite(str(path), raw)
     assert print_crossings(candidate, path, 300) == []
+
+
+def check_curved_loss(folder, dpi, *, wide=False):
+    """Same saved silhouette, two raw edges: straight paper and a real recess."""
+    rng = np.random.default_rng(42)
+    paper = cv.GaussianBlur(rng.integers(32, 217, (660, 940, 3), dtype=np.uint8), (3, 3), .7)
+    backing = (185, 140, 212) if dpi == 300 else (239, 221, 158)
+    w, h = (64, 26) if dpi == 600 else (32, 13)
+    if wide:
+        w, h = 140, 65
+    x = 340
+    inward = np.rint(h * np.sin(np.linspace(0, np.pi, w))).astype(int)
+    # A monotone flap transition with antialiasing and minor edge noise
+    # must not itself open a new review.
+    ledge = h * np.clip((np.arange(paper.shape[1]) - x) / w, 0, 1)
+    ledge[x-32:x-18] = 1
+    ramp = np.uint8(255 * np.clip(np.arange(paper.shape[0])[:, None] + 1 - ledge, 0, 1))
+    assert not any(p['jump'] for p in probes(ramp, dpi / 25.4))
+    alpha = np.full(paper.shape[:2], 255, np.uint8)
+    alpha[:h, x:x+w] = np.where(np.arange(h)[:, None] < inward, 0, 255)
+    flat = folder / 'straight.tif'
+    notch = folder / 'curved.tif'
+    saved = folder / 'export.png'
+    noise = 10 if dpi == 600 else 0
+    shape = (paper.shape[0] + 180, paper.shape[1] + 180, 3)
+    raw = (backing + rng.integers(-noise, noise + 1, shape)).astype(np.uint8)
+    raw[90:-90, 90:-90] = paper
+    Image.fromarray(raw).save(flat, dpi=(dpi, dpi))
+    raw[90:-90, 90:-90][alpha == 0] = backing
+    Image.fromarray(raw).save(notch, dpi=(dpi, dpi))
+    rgba = np.dstack((paper, alpha))
+    rgba[alpha == 0, :3] = 255
+    for turn, side in enumerate(('top', 'left', 'bottom', 'right')):
+        Image.fromarray(np.rot90(rgba, turn)).save(saved, dpi=(dpi, dpi))
+        before = saved.read_bytes()
+        audit = audit_final_png(saved, [flat], dpi)
+        assert audit['status'] == 'contradicted', (dpi, side, audit)
+        assert audit['candidate_steps'] == 0 and audit['candidate_recesses'] == 1, audit
+        assert any(hit['side'] == side for hit in audit['missing_paper']), audit
+        record = dict(verdict='GOOD', choices=[], why=[])
+        record_audit(record, audit, keep=False)
+        assert record['verdict'] == 'DOUBT' and side in ' '.join(record['why'])
+        if not turn:
+            assert audit_saved_cut(saved, [flat], dpi)['status'] != 'verified'
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Resources'))
+            import studio_bridge as bridge
+            with patch.object(bridge,'verify_paper_file'):
+                for source_path, expected in ((flat,'DOUBT'),(notch,'GOOD')):
+                    for previous in ({}, dict(separate_panel=True, status='verified')):
+                        row=dict(part='front',path=str(saved),dpi=dpi,scans=[str(source_path)],
+                                 maxi_final_edge_audit=previous,verdict='GOOD',why=[],choices=[])
+                        bridge.verify_source_result(row,'cd-maxi')
+                        assert row['verdict']==expected,row
+                        assert saved.read_bytes()==before
+            supported = audit_final_png(saved, [notch], dpi)
+            assert supported['status'] == 'within_tolerance' and supported['confirmed_recesses'] == 1, supported
+            intact = dict(verdict='GOOD', choices=[], why=[])
+            record_audit(intact, supported, keep=False)
+            assert intact['verdict'] == 'GOOD' and not intact['why']
+            assert audit_saved_cut(saved, [notch], dpi)['status'] == 'verified'
+            assert audit_final_png(saved, [flat, notch], dpi)['status'] == 'unconfirmed'
+            assert audit_final_png(saved, [folder / 'missing.tif'], dpi)['status'] == 'unmeasured'
+        assert saved.read_bytes() == before
+
+
+with tempfile.TemporaryDirectory() as work:
+    for dpi in (300, 600):
+        check_curved_loss(Path(work), dpi)
+    check_curved_loss(Path(work), 600, wide=True)
+print('Saved maxi: local curved losses checked against straight and genuinely notched TIFFs.')

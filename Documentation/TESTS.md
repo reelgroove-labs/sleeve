@@ -1,5 +1,18 @@
 # Reference test for the facts route (0.5.27, 12 November 2026)
 
+Run `python3 Tests/facts/reference.py list` to locate source sets.
+The reference, sorting and stitch comparisons require every input in the selected scope.
+Missing or empty scans and empty comparisons cause a nonzero exit. Select specific
+release names to run a subset. The stitch comparison only uses multi-scan parts.
+It reads or creates a choice map even for identical stitch code.
+The historical revision must contain the stitch script. Recording or
+comparing a reference requires actual output for each selected part.
+Every panel must be present, distinct and readable. Older multi-panel
+references store an image fingerprint for the first panel only. New
+reference recordings store one per panel.
+The sorting test exits with 0 for a full match, 1 for errors and 2 for
+intact scans that still need naming or regrouping.
+
 `python3 Tests/facts/reference.py run` makes the recorded releases again through the bridge
 (the same path as the app) and compares every part: verdict, size in mm (within 0.3 mm), upright
 angle (within 1 degree) and a small image print. The scans are not in the repository; they are

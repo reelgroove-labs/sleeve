@@ -87,10 +87,10 @@ def crop(path, part, fmt, dpi, *, separate_maxi=True):
         try:
             image = cd_uitsnijden.crop_disc(source, dpi, hole_audit=spindle)[0]
         except ValueError:
-            image = cd_uitsnijden.dark_print_on_light_backing(source, dpi)
+            image = cd_uitsnijden.dark_print_on_light_backing(source, dpi, hole_audit=spindle)
             if image is None:
                 raise
-            return image, 'disc'
+            return image, 'disc', [], spindle
         if all(111 <= pixels * 25.4 / dpi <= 123 for pixels in image.shape[:2]):
             if spindle:
                 notes = []

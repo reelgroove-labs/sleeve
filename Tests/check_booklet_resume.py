@@ -117,9 +117,13 @@ image = np.zeros((2600, 2600, 3), dtype=np.uint8)
 sample = '90\t0.95\tOriginal credits for the booklet\n90\t0.91\tMore words about the record'
 second = sample.replace('credits', 'lyrics')
 with patch.object(up.vinyl_ocr, 'current', return_value=reader), \
-     patch('cd_ocr.recognize.recognize', side_effect=[sample, second]) as read:
+     patch('cd_ocr.recognize.recognize', side_effect=[sample, second, '', '']) as read:
     assert up.booklet_timeout_text(image)['rotate_clockwise'] == 90
+    assert read.call_count == 4
     assert all(call.kwargs['deadline'] == reader.end for call in read.call_args_list)
+with patch.object(up.vinyl_ocr, 'current', return_value=reader), \
+     patch('cd_ocr.recognize.recognize', side_effect=[sample, second, second.replace('90\t', '270\t')]):
+    assert up.booklet_timeout_text(image) is None
 with patch.object(up.vinyl_ocr, 'current', return_value=reader), \
      patch('cd_ocr.recognize.recognize', side_effect=[sample, second.replace('90\t', '270\t')]) as read:
     assert up.booklet_timeout_text(image) is None

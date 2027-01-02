@@ -16,6 +16,43 @@ def longest(mask, circular=False):
     return max((int(b-a) for a,b in endpoints.reshape(-1,2)),default=0)
 
 
+def label_outline_issue(alpha, item, ppm, audit):
+    """Measure a loose label on its own axes. The print and spindle can be eccentric."""
+    outlines = cv.findContours(np.uint8(alpha >= 128), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)[0]
+    border = max(outlines, key=cv.contourArea, default=None)
+    if border is None or len(border) < 5:
+        return 'The saved label has no measurable outside edge.'
+    centre, axes, angle = cv.fitEllipse(border)
+    if min(axes) <= 0:
+        return 'The saved label has no measurable outside edge.'
+    # A merged side may have an enlarged paper rim. Its ellipse describes that
+    # rendering, whereas diameter_mm already undoes the enlargement for export.
+    # Compare mean diameters, allowing some eccentricity and removal of shadow.
+    original = item.get('source_label_ellipse')
+    expected = item.get('diameter_mm')
+    if not expected and original and len(original) == 5:
+        expected = sum(original[2:4]) / (2 * ppm)
+    if expected:
+        change = abs(sum(axes)/2 - float(expected)*ppm)
+        audit['label_diameter_change_mm'] = round(change / ppm, 3)
+        if change > max(4, .55*ppm):
+            return 'The saved label outline differs from the original label scan.'
+    # Long arcs outside a centred reference circle can be completely smooth.
+    # A local inward dent instead departs from the neighbouring contour's hull.
+    defects = cv.convexityDefects(border, cv.convexHull(border, returnPoints=False))
+    depth = float(defects[:,0,3].max())/256 if defects is not None else 0.
+    audit['label_dent_px'] = round(depth, 2)
+    if depth > max(2, .20*ppm):
+        return 'The saved label has a local indentation. Check the original label.'
+    # A straight truncation is convex, so also check the fitted contour.
+    u,v = (border[:,0]-centre).T
+    c,s = np.cos(np.radians(angle)),np.sin(np.radians(angle))
+    radial = np.hypot((u*c+v*s)*2/axes[0], (v*c-u*s)*2/axes[1])
+    if longest((1-radial)*min(axes)/2 > max(3, .50*ppm), True) > max(5, ppm):
+        return 'Part of the label perimeter is cut short. Check the original label.'
+    return None
+
+
 def circle_checks(im, item, ppm, audit):
     if 'A' not in im.getbands():
         return 'The saved circular image has no transparency.'
@@ -30,6 +67,10 @@ def circle_checks(im, item, ppm, audit):
         return a[np.rint((h-1)/2+v*r).astype(int),np.rint((w-1)/2+u*r).astype(int)]
     bad=longest(ring(radius-margin)<128,True)
     audit.update(perimeter_samples=len(u),inward_gap_px=bad)
+    if item['part'].startswith('label'):
+        issue = label_outline_issue(a, item, ppm, audit)
+        if issue:
+            return issue
     if item['part'].startswith('side'):
         if abs(w-h)>max(4,.3*ppm) or bad>ppm:
             return 'The exported record has a gap or an uneven outside edge.'
@@ -117,7 +158,9 @@ def corner_cast(im,item,ppm,turn,*,repair=False,target=None):
     """Distinguish a mixed scanner transition from a solid strip of backing."""
     from scan_vinyl_overlap import edge_mappings
     from scan_booklet_material import tile_key
-    frames=item.get('booklet_source_frames') or {}
+    model=((item.get('paper_border_audit') or {}).get('rectification') if item.get('part')=='insert' else None)
+    if model and repair:return  # A second trim would invalidate the source map.
+    frames=model['frames'] if model else (item.get('booklet_source_frames') or {})
     if not frames:return
     w,h=im.size
     length,depth=round(3*ppm),round(.5*ppm)
@@ -140,7 +183,13 @@ def corner_cast(im,item,ppm,turn,*,repair=False,target=None):
         mapping=np.linalg.inv(frame)@axis@np.array([[1,0,0],[0,1,-zero],[0,0,1.]])
         raw=cv.imread(str(name),cv.IMREAD_COLOR|cv.IMREAD_IGNORE_ORIENTATION)
         if raw is None:continue
-        band=cv.warpPerspective(raw,mapping,(width,depth+zero),flags=cv.WARP_INVERSE_MAP|cv.INTER_LINEAR)
+        if model:
+            from scan_booklet_rectify import rectified_band
+            sample=rectified_band(raw,frame,axis,zero,depth,width,model)
+            if sample is None or not sample[1].all():continue
+            band=sample[0]
+        else:
+            band=cv.warpPerspective(raw,mapping,(width,depth+zero),flags=cv.WARP_INVERSE_MAP|cv.INTER_LINEAR)
         del raw
         if not band.all():continue
         rgb=band[:,:,::-1].astype(float)

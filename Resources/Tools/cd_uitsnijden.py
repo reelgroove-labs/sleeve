@@ -1072,7 +1072,7 @@ def trim_dark_outer_line(image, dpi):
     return trim
 
 
-def dark_print_on_light_backing(scan, dpi):
+def dark_print_on_light_backing(scan, dpi, *, hole_audit=None):
     """Cut where a dark printed face meets the rim on a light backing."""
     ppm = dpi / 25.4
     height, width = scan.shape[:2]
@@ -1139,6 +1139,8 @@ def dark_print_on_light_backing(scan, dpi):
     center = tuple(np.rint((hole[:2]-(x,y))*(1<<shift)).astype(int))
     mask = np.full(image.shape[:2], 255, np.uint8)
     cv.circle(mask, center, round(hole[2]*(1<<shift)), 0, -1, cv.LINE_AA, shift=shift)
+    if hole_audit is not None:
+        hole_audit.update(status='measured', diameter_mm=float(2*hole[2]/ppm))
     np.minimum(alpha, (mask.astype(np.uint32)*np.iinfo(scan.dtype).max//255).astype(scan.dtype), out=alpha)
     return image
 
@@ -1258,8 +1260,9 @@ def crop_disc(scan, dpi, *, hole_audit=None):
     if wall is not None:
         hole = wall
     hole, audit = recover_spindle_wall(scan, hole, seed / scale, dpi)
-    if audit and hole_audit is not None:
-        hole_audit.update(audit)
+    if hole_audit is not None:
+        hole_audit.update(audit or {'status': 'measured'})
+        hole_audit['diameter_mm'] = float(2*hole[2]*25.4/dpi)
 
     x, y, w, h = cv.boundingRect(outline.astype(np.float32))
     padding = 2

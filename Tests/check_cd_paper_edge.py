@@ -475,6 +475,42 @@ for role in ('front', 'insert'):
         assert cut[4, 90 if role == 'front' else -90, 3] == 0
         assert cut[8, cut.shape[1]//2, 3] == 255
         assert cut[350, 8, 3] == 255
+        if role == 'insert':
+            # A confident but upside-down text reading must not discard
+            # the measured pair of notches or switch crop algorithms.
+            with patch('scan_loose_maxi.upright_score', side_effect=[0, 2000]):
+                corrected = scanned_panel(source, 300)
+            assert corrected is not None and corrected[0] == 'insert'
+            assert corrected[2]['upright'] == 'paired insert notches'
+            assert np.array_equal(corrected[1], cut)
+        else:
+            # A front needs a decoded barcode to overrule the text.
+            with patch('scan_loose_maxi.upright_score', side_effect=[0, 2000]):
+                assert scanned_panel(source, 300) is None
     assert scanned_panel(scan[:,39:],300) is None
 
 print('White maxi scans retain pale print and both notches, while frame-clipped paper is refused.')
+
+# A missing or ambiguous notch cannot trigger a second fit. A retry must
+# confirm the original role, the correct end and both long edges.
+def panel_fit(upper, lower, width=1495):
+    return (np.empty((1416, width, 4), np.uint8),
+            {'edges': {'top': {'ends': upper}, 'bottom': {'ends': lower}}})
+
+
+insert_scan = pale_maxi_scan('insert')
+reverse_fit = panel_fit({'start'}, {'end'})
+for attempts in (
+    [panel_fit({'start'}, set())],
+    [panel_fit({'start'}, {'start'})],
+    [panel_fit({'start', 'end'}, {'end', 'start'})],
+    [reverse_fit, reverse_fit],
+    [reverse_fit, panel_fit({'end'}, set())],
+    [reverse_fit, panel_fit({'start'}, {'end'}, width=1810)],
+):
+    with patch('scan_loose_maxi.upright_score', side_effect=[0, 2000]), \
+            patch('scan_loose_maxi_geometry.crop_to_measured_edges', side_effect=attempts) as measure:
+        assert scanned_panel(insert_scan, 300) is None
+        assert measure.call_count == len(attempts)
+
+print('Paired insert notches correct reversed text only after a second source fit.')

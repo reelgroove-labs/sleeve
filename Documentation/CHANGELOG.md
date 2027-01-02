@@ -1,3 +1,16 @@
+# 0.5.103 — Project safety and final image checks
+
+- Check both notches on a loose maxi insert when the printed text suggests a different orientation. Confirm the new cut against the original scan.
+- Read the four possible orientations of booklet text together. Use separate text blocks or a verified margin credit when full-page reading is interrupted.
+- Recover print near a curved paper edge when overlapping scans confirm the missing strip.
+- Straighten slight paper curvature while keeping the page rectangular. Check the saved PNG against the original scans before accepting the correction.
+- Keep the original result and flag uncertainty when the scans cannot confirm a safe correction.
+- Protect newer saved projects when opening queue snapshots. Keep the naming and CD ring preferences that were selected when the job was queued.
+- Select the original scans of a repeated part when reprocessing it. Keep unfinished results out of color adjustments.
+- Check booklet corners, fine print and straight lines before accepting an edge correction. Try independent text regions if a stitched page returns no readable text.
+- Compare local dips in maxi edges with the paper in the original scan. Report incomplete text checks across CD packaging types.
+- Verify CD openings and the outer contour of loose vinyl labels. Account for intentional changes in the hub and label sizes.
+
 # 0.5.102 — Source checks for sleeves and labels
 
 - Use the same built-in image components and offline text reader for CD and vinyl scans on every Mac, including after updates.

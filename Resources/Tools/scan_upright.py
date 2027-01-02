@@ -193,7 +193,31 @@ def centre_tile_text(path, side=1400, *, min_confidence=None):
     return None
 
 
-def booklet_text_regions(image):
+def _text_patch(gray, glyphs):
+    """Keep the original letter scale but read less paper, in either layout."""
+    side = 352
+    offsets = np.linspace(0, gray.shape[0]-side, 4, dtype=int)
+    left, top, width, height, _ = glyphs.T
+    right, bottom = left + width, top + height
+    best = None
+    for y in offsets:
+        for x in offsets:
+            inside = (left >= x) & (top >= y) & (right <= x+side) & (bottom <= y+side)
+            if np.count_nonzero(inside) < 35:
+                continue
+            # Repeated baselines create peaks in the histogram. Texture
+            # may have many similarly sized components but few aligned ones.
+            score = max(np.std(np.bincount((axis[inside]-origin)//3, minlength=(side+2)//3))
+                        for axis, origin in ((right, x), (bottom, y)))
+            if best is None or score > best[0]:
+                best = score, gray[y:y+side, x:x+side]
+    if best is None:
+        return None
+    score, patch = best
+    return score, (255-patch if np.median(patch) < 120 else patch)
+
+
+def booklet_text_regions(image, *, compact=False):
     """Prioritise tiles with repeated letter-sized components in either orientation."""
     h, w = image.shape[:2]
     side = min(h, w) // 3
@@ -207,10 +231,15 @@ def booklet_text_regions(image):
             edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 55, 120)
             stats = cv2.connectedComponentsWithStats(edges)[2][1:]
             widths, heights = stats[:, 2], stats[:, 3]
-            score = np.count_nonzero((np.minimum(widths, heights) >= 3)
-                                     & (np.maximum(widths, heights) >= 9)
-                                     & (np.maximum(widths, heights) <= 42))
-            candidates.append((score, tile))
+            letters = ((np.minimum(widths, heights) >= 3) & (np.maximum(widths, heights) >= 9)
+                       & (np.maximum(widths, heights) <= 42))
+            if compact:
+                # Only one patch per disjoint tile can contribute a vote.
+                patch = _text_patch(gray, stats[letters])
+                if patch is not None:
+                    candidates.append(patch)
+            else:
+                candidates.append((np.count_nonzero(letters), tile))
     for _, tile in sorted(candidates, key=lambda pair: -pair[0])[:4]:
         yield tile
 
@@ -218,6 +247,7 @@ def booklet_text_regions(image):
 def _booklet_consensus(regions):
     """Two separate, complete four-way readings with distinct lines of text."""
     votes = {}
+    confirmed = None
     for lines in regions:
         scores, hits = readable_text_score(lines)
         best, second, *_ = sorted(scores, key=scores.get, reverse=True)
@@ -226,34 +256,35 @@ def _booklet_consensus(regions):
             continue
         if votes and best not in votes:
             return None
-        if best in votes and words.difference(norm(line) for line in votes[best]):
-            return dict(rotate_clockwise=best, verdict='READABLE',
-                        read_upright=votes[best][:3]+hits[best][:3]+['two booklet text regions'])
+        if confirmed is None and best in votes and words.difference(norm(line) for line in votes[best]):
+            # A later, independently readable block can still contradict this pair.
+            confirmed = dict(rotate_clockwise=best, verdict='READABLE',
+                             read_upright=votes[best][:3]+hits[best][:3]+['two booklet text regions'])
         votes[best] = hits[best]
-    return None
+    return confirmed
 
 
 def native_booklet_text(image):
-    """After Vision stalls, try small non-overlapping native OCR tiles before Node."""
+    """Try small independent tiles if Vision times out or returns no usable text."""
     import scan_leaf_orientation as leaf
     reader = vinyl_ocr.current()
     if reader is None or not leaf._tesseract() or reader.remaining() < 15:
         return None
     # Leave at least one regular local OCR attempt within the same part budget.
-    deadline = min(time.monotonic() + 11, reader.end - 12)
+    deadline = min(time.monotonic() + 15, reader.end - 12)
     sparse = leaf.sparse_booklet_text(image, min(deadline, time.monotonic() + 4))
     if sparse:
         return sparse
 
     def regions():
-        for tile in booklet_text_regions(image):
+        for tile in booklet_text_regions(image, compact=True):
             if time.monotonic() >= deadline:
                 return
+            pages = leaf.booklet_word_rotations(tile, deadline)
+            if pages is None or time.monotonic() >= deadline:
+                return
             lines = {}
-            for angle in ROTATE:
-                words = leaf._read_words(np.rot90(tile, -angle//90), 11, deadline, limit=2)
-                if words is None or time.monotonic() >= deadline:
-                    return
+            for angle, words in zip(ROTATE, pages, strict=True):
                 rows = {}
                 for line, word, confidence, _, _ in words:
                     if 100*BOOKLET_CONFIDENCE <= confidence <= 100:
@@ -1509,6 +1540,14 @@ def main():
         reader.before_local = before_local
         try:
             result, best = sheet_reading(a, words, im0)
+            # Vision can finish successfully without reading a single line.
+            # Only use the unused, budgeted fallback in that case. Never
+            # override a decision or competing text in different directions.
+            if (reader.before_local is not None and result['verdict'] == 'DOUBT'
+                    and not result.get('read_upright')
+                    and not any((result.get('known_text_per_rotation') or {}).values())):
+                reader.before_local = None
+                before_local()
         except ConfirmedBooklet as done:
             result = done.args[0]
             best = result['rotate_clockwise']

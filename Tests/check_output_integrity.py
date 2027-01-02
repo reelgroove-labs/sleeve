@@ -47,6 +47,28 @@ with tempfile.TemporaryDirectory() as temp, patch.object(bridge,'emit',side_effe
     im.save(f)
     assert not audit(dict(path=str(f),part='cd'))['centreOpen']
 
+    # Both preflight and Final Check must reject the same damaged output.
+    for shape in ('round','rectangle','big','extra','bite','wall','ring'):
+        im=Image.new('RGBA',(1400,1400))
+        draw=ImageDraw.Draw(im)
+        draw.ellipse((4,4,1396,1396),fill='white')
+        gap=(0,0,0,0)
+        draw.ellipse((613,613,787,787),fill=gap)
+        if shape=='rectangle':draw.rectangle((570,603,830,797),fill=gap)
+        if shape in ('big','ring'):draw.ellipse((490,490,910,910),fill=gap)
+        if shape=='extra':draw.ellipse((818,665,875,723),fill=gap)
+        if shape=='bite':draw.rectangle((0,620,50,780),fill=gap)
+        im.save(f,dpi=(300,300))
+        saved=f.read_bytes()
+        row=dict(path=str(f),part='cd',verdict='GOOD',why=[],
+                 cd_spindle_check=dict(diameter_mm=17 if shape=='wall' else 14.8, remove_stack_ring=shape=='ring'))
+        bridge.verify_source_result(row,'cd')
+        check=audit(bridge.facts_file(row),'scan')
+        good=shape in ('round','ring')
+        assert (row['verdict']=='GOOD')==good and (not check['message'])==good, (shape,row,check)
+        assert check['centreOpen']==(good or shape=='bite')
+        assert f.read_bytes()==saved
+
     for named in [True,False]:
         record=dict(path=str(f),part='front',scans=['01.tif'],verdict='GOOD')
         if named:record['namesApplied']=True

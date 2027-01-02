@@ -45,6 +45,32 @@ extension StudioModel {
         if let recipe=run.scanRecipe {value.inputs=recipe.inputs;value.discogs=recipe.discogs;value.variant=recipe.variant;value.useNames=recipe.useNames;value.useColour=recipe.useColour;value.enlargeLabel=(recipe.labelExpandMM ?? 0)==1}
         return value
     }
+    func retrySources(for item:MediaItem,settings:WorkspaceSnapshot) -> Set<URL> {
+        let sources=settings.inputs.filter{!$0.reference}
+        func key(_ url:URL) -> String {url.resolvingSymlinksInPath().standardizedFileURL.path}
+        if let scans=item.scans,!scans.isEmpty {
+            // The bridge records the actual scans for this output, even if the
+            // source was auto-assigned or a previous retry used different files.
+            let paths=Set(scans.map{key(URL(fileURLWithPath:$0))})
+            let matches=sources.filter{paths.contains(key($0.url))}
+            guard matches.count==paths.count,Set(matches.map{key($0.url)})==paths else{return []}
+            return Set(matches.map(\.url))
+        }
+        // Older results may lack scan paths. Only preselect an unambiguous slot.
+        let candidates=sources.filter{$0.part==item.part}
+        let group=item.group ?? item.source.flatMap{source in candidates.first{key($0.url)==key(source)}?.group}
+        if let group,!group.isEmpty {
+            return Set(candidates.filter{$0.group==group}.map(\.url))
+        }
+        if let occurrence=item.occurrence,candidates.allSatisfy({$0.occurrence != nil}) {
+            let matches=candidates.filter{$0.occurrence==occurrence}
+            if Set(matches.map(\.group)).count==1 {return Set(matches.map(\.url))}
+        }
+        guard settings.outputs.filter({$0.part==item.part}).count<=1,
+              candidates.count==1 || (candidates.first?.group?.isEmpty==false && Set(candidates.map(\.group)).count==1)
+        else{return []}
+        return Set(candidates.map(\.url))
+    }
     func prepareEditing(_ item:MediaItem,retry:Bool)->Bool {
         guard !busy,!queueRunning,activeQueueID==nil else{return false}
         if outputFolder==nil{chooseOutput();guard outputFolder != nil else{return false}}

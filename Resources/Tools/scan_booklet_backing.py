@@ -62,7 +62,7 @@ def witness(traces, start, end, ppm, *, require_pair=False):
     return None
 
 
-def straight_gain(distances, assembled, delta, pad, ppm):
+def straight_gain(distances, assembled, delta, pad, ppm, *, clearance_mm=.23):
     """Find one safe displacement, corroborated along the entire assembled side."""
     if len(distances) < 2 or not np.isfinite(assembled).all():
         return 0
@@ -75,13 +75,38 @@ def straight_gain(distances, assembled, delta, pad, ppm):
             or np.nanmax(np.abs(d - assembled)) > .8 * ppm):
         return 0
     nearest = np.minimum(assembled, np.where(np.isfinite(d), d, np.inf).min(axis=0))
-    clearance = round(.23 * ppm)
+    clearance = max(2, round(clearance_mm * ppm))
     gain = int(nearest.min()) - clearance
     if gain <= 0 or np.max(assembled - gain) > 1.25 * ppm:
         return 0
     if (delta[pad - gain:pad + 1] <= 8).any():
         return 0
     return gain
+
+
+def preserved_straight_progress(before, after, original, fixed, side, gain, ppm):
+    """Keep a source-checked small extension without losing an existing pixel."""
+    if not 0 < gain <= .15 * ppm or after.get('reason') or after.get('unmeasured'):
+        return False
+    turn = SIDES.index(side)
+    old, new = np.rot90(original, turn), np.rot90(fixed, turn)
+    if (new.shape != (len(old) + gain, *old.shape[1:])
+            or not np.array_equal(new[gain:], old) or not np.all(new[:gain, :, 3] == 255)):
+        return False
+    if any(f.get('kind') != 'missing_paper' for f in after.get('findings', ())):
+        return False
+    if any(f.get('side') != side and f not in before.get('findings', ())
+           for f in after.get('findings', ())):
+        return False
+    support = after.get('source_samples', {}).get(side, 0)
+    if support <= 0 or support < before.get('source_samples', {}).get(side, 0):
+        return False
+    def loss(review):
+        return sum((f['span_px'][1] - f['span_px'][0] + 1) * f.get('depth_mm', 0.)
+                   for f in review.get('findings', ()) if f['side'] == side)
+    # A newly measured endpoint of the same side can move outwards, even
+    # though every old pixel was retained. Keep the renewed DOUBT, too.
+    return after.get('status') == 'conflict' and 0 < loss(after) < loss(before)
 
 
 def improved_cut(before, after, side, ppm):
@@ -186,7 +211,7 @@ def remaining_raster(image, scans, frames, atlas, side, ppm, audit, evidence):
     return None
 
 
-def review_backing(path, scans, ppm, review, frames, stitch, *, candidate=None):
+def review_backing(path, scans, ppm, review, frames, stitch, *, candidate=None, _small_progress=False):
     from scan_paper_border_review import save
     from scan_vinyl_booklet import (audit_booklet_recovery, expanded_booklet_frames,
                                     printed_extension, is_large_sheet)
@@ -243,7 +268,7 @@ def review_backing(path, scans, ppm, review, frames, stitch, *, candidate=None):
     atlas = (cv.imread(str(stitch['path']), cv.IMREAD_UNCHANGED), np.asarray(stitch['frame']))
     if atlas[0] is None or atlas[0].ndim != 3 or atlas[0].shape[2] != 4:
         return review
-    gains = {}
+    gains, small_gains = {}, {}
     for t in sorted(turns):
         if SIDES[t] not in expand:
             continue
@@ -253,8 +278,15 @@ def review_backing(path, scans, ppm, review, frames, stitch, *, candidate=None):
             continue
         d, _, delta = trace(*band, pad, ppm)
         gain = straight_gain([x[0] for x in traces[t]], d, delta, pad, ppm)
+        if not gain and _small_progress:
+            small = straight_gain([x[0] for x in traces[t]], d, delta, pad, ppm,
+                                  clearance_mm=.10)
+            if 0 < small <= .15 * ppm:
+                small_gains[t] = small
         if gain:
             gains[t] = gain
+    if not gains:
+        gains = small_gains
     if not gains:
         return review
 
@@ -286,7 +318,10 @@ def review_backing(path, scans, ppm, review, frames, stitch, *, candidate=None):
         observed = {}
         measured = audit_booklet_recovery(fixed, scans, shifted, side, ppm, None,
                                           registered_print=True, edge_evidence=observed)
-        if measured is None or not improved_cut(result, measured[0], side, ppm):
+        if measured is None:
+            continue
+        if not (improved_cut(result, measured[0], side, ppm)
+                or (_small_progress and preserved_straight_progress(result, measured[0], image, fixed, side, gain, ppm))):
             continue
         image, frames, atlas, result = fixed, shifted, shifted_atlas, measured[0]
         audit, evidence = measured, observed
@@ -307,3 +342,27 @@ def review_backing(path, scans, ppm, review, frames, stitch, *, candidate=None):
                   size_mm=[round(s/ppm, 1) for s in image.shape[1::-1]])
     save(Path(path), image, opaque=True)
     return result
+
+
+def recover_small_straight_margin(path, scans, ppm, review, frames, stitch):
+    """Try the narrow straight recovery only after the existing route is finished."""
+    findings = review.get('findings', ())
+    if (review.get('status') not in ('conflict', 'unmeasured') or not findings
+            or not frames or not stitch or len(set(scans)) < 2 or not 12 <= ppm <= 78
+            or any(f['kind'] != 'missing_paper' for f in findings)):
+        return review
+    from scan_vinyl_booklet import audit_booklet_recovery, is_large_sheet
+    image = cv.imread(str(path), cv.IMREAD_UNCHANGED)
+    if image is None or not is_large_sheet(image, ppm):
+        return review
+    opaque = image if image.shape[2] == 4 else cv.cvtColor(image, cv.COLOR_BGR2BGRA)
+    checked = audit_booklet_recovery(opaque, scans, frames, findings[0]['side'], ppm, None,
+                                      registered_print=True)
+    if checked is None or checked[0].get('reason') or checked[0].get('unmeasured'):
+        return review
+    renewed = checked[0]
+    if (renewed.get('status') != 'conflict' or not renewed.get('findings')
+            or any(f['kind'] != 'missing_paper' for f in renewed['findings'])):
+        return review
+    repaired = review_backing(path, scans, ppm, renewed, frames, stitch, _small_progress=True)
+    return repaired if repaired is not renewed and repaired.get('repaired') else review

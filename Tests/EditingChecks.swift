@@ -8,8 +8,30 @@ import CryptoKit
         let deadline=Date().addingTimeInterval(90)
         while m.busy {if Date()>deadline{m.cancel();fatalError("The edit hung")};try await Task.sleep(nanoseconds:50_000_000)}
     }
+    @MainActor static func checkRetrySources(_ root:URL) {
+        let model=StudioModel(libraryDirectory:root.appendingPathComponent("RetrySelection"))
+        for part in ["insert","sticker"] {
+            var settings=model.captureWorkspace()
+            for page in [1,2] {
+                let scans=(1...(part=="insert" ? 4 : 1)).map{ root.appendingPathComponent("\(part)-\(page)-\($0).tif") }
+                settings.inputs += scans.map{MediaItem(url:$0,part:part,group:"slot-\(page)",occurrence:page)}
+                settings.outputs.append(MediaItem(url:root.appendingPathComponent("\(part)-\(page).png"),part:part,source:scans[0],scans:scans.map(\.path),occurrence:page))
+            }
+            settings.inputs.reverse()
+            let expected=Set(settings.inputs.filter{$0.occurrence==2}.map(\.url))
+            var second=settings.outputs[1]
+            require(model.retrySources(for:second,settings:settings)==expected,"Retry combined multiple slots")
+            second.scans?.append(root.appendingPathComponent("elsewhere/missing.tif").path)
+            require(model.retrySources(for:second,settings:settings).isEmpty,"Retry preselected an incomplete set")
+            second.scans=nil
+            require(model.retrySources(for:second,settings:settings)==expected,"Legacy retry ignored original slot")
+            second.source=nil;second.occurrence=nil
+            require(model.retrySources(for:second,settings:settings).isEmpty,"Ambiguous legacy slots must be selected by the user")
+        }
+    }
     @MainActor static func main() async throws {
         let root=URL(fileURLWithPath:CommandLine.arguments[1]);try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        checkRetrySources(root)
         let sample=Bundle.main.resourceURL!.appendingPathComponent("Samples/Sample_sidea.png")
         let front=root.appendingPathComponent("front.png");try FileManager.default.copyItem(at:sample,to:front)
         let m=StudioModel(libraryDirectory:root.appendingPathComponent("Library"));m.outputFolder=root;m.inputs=[MediaItem(url:sample,part:"sidea"),MediaItem(url:front,part:"front")]

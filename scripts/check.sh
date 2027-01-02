@@ -21,6 +21,7 @@ if [[ ! -x "$text_runtime/node" ]]; then
 fi
 "$RUNTIME_PY" -IB scripts/verify-text-runtime.py "$text_runtime"
 export SLEEVE_CD_OCR_DIR="$text_runtime"
+"$RUNTIME_PY" Tests/check_reference_inputs.py
 "$RUNTIME_PY" Tests/check_image_runtime.py
 "$RUNTIME_PY" Tests/check_names.py
 "$RUNTIME_PY" Tests/check_placement.py
@@ -34,6 +35,8 @@ export SLEEVE_CD_OCR_DIR="$text_runtime"
 "$RUNTIME_PY" Tests/check_booklet_credits.py
 "$RUNTIME_PY" Tests/check_booklet_straight_recovery.py
 "$RUNTIME_PY" Tests/check_booklet_recovery_audit.py
+"$RUNTIME_PY" Tests/check_booklet_small_straight.py
+"$RUNTIME_PY" Tests/check_booklet_rectify.py
 "$RUNTIME_PY" Tests/check_booklet_direction.py
 "$RUNTIME_PY" Tests/check_booklet_order.py
 "$RUNTIME_PY" Tests/check_booklet_visible_edge.py
@@ -92,6 +95,11 @@ export SLEEVE_CD_OCR_DIR="$text_runtime"
 "$RUNTIME_PY" Tests/check_paper_text.py
 "$RUNTIME_PY" Tests/check_maxi_shared_fold.py
 "$RUNTIME_PY" Tests/check_foldout_panels.py
+"$RUNTIME_PY" Tests/facts/line_sources.py
+"$RUNTIME_PY" Tests/facts/text_orientation.py
+for check in glass_marks print_readback spindle_backing spindle_visible_rim sticker_heading_ocr vinyl_dark_fold vinyl_faint_edges vinyl_label_rim vinyl_ocr_isolation vinyl_plain_seam vinyl_print_names vinyl_source_refinements vinyl_sticker_fringe; do
+ "$RUNTIME_PY" "Tests/check_${check}.py"
+done
 for check in bridge audits progress cancel circle_edit memory scratch scratch_work release_advice blend fields handoff preview_cache workers facts_fixes source_checks label_material label_orientation paper_detail; do
  "$RUNTIME_PY" "Tests/check_${check}.py" "$CHECK_DIR/$check"
 done

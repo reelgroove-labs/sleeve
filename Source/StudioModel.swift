@@ -202,8 +202,8 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
     // Sleeve 0.5.60: own name template (parts joined with _), kept between sessions; empty or default = collection scheme
     static let defaultNameTemplate = "year_title_format_label_country_variant_part"
     // CD: by default the stacking ring stays (only the 16 mm spindle hole transparent); on = the whole transparent centre removed (owner, 29 Nov)
-    @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}
-    @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}
+    @Published var removeStackRing = UserDefaults.standard.bool(forKey:"removeStackRing") {didSet{if !restoringProject {UserDefaults.standard.set(removeStackRing,forKey:"removeStackRing")}}}
+    @Published var nameTemplate = UserDefaults.standard.string(forKey:"nameTemplate") ?? StudioModel.defaultNameTemplate {didSet{if !restoringProject {UserDefaults.standard.set(nameTemplate,forKey:"nameTemplate")}}}
     @Published var enlargeLabel = true    // user-approved default; stored projects keep their setting
     @Published var lightCorrection = false   // light correction per scanner column; off by default, set per release (Discogs 'transparent' or your choice in the release screen)
     // Fact from the user: CD or vinyl ("auto" = from Discogs, or CD if there is a CD slot).
@@ -251,6 +251,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
     @Published var lastJobFolder: URL?
     var interruptedScan: StudioProject?
     var interruptedScanURL: URL?
+    var interruptedScanRevision: String?
     var canResumeScan: Bool { mode == .scans && scanCheckpointExists(lastJobFolder) }
     @Published var measuredProgress: Double?
     @Published var currentPart: Int?
@@ -279,6 +280,8 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
     @Published var demo = false
     @Published var editionTitle = ""
     @Published var projectURL: URL?
+    // The exact on-disk project we opened or last saved, never a queue snapshot's date.
+    var projectRevision: String?
     var unsavedProjectError: String?
     @Published var projectSaveText = "Not saved yet"
     @Published var projectID = UUID()
@@ -354,6 +357,12 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
             if newMode == mode {return}
             showReview=false
         }
+        // An interrupted process or rename must keep its inputs, partial results
+        // and resume information. Color already falls back to the original input.
+        if mode != .colour && outputs.contains(where:{ $0.partial }) {
+            errorMessage="Some results are incomplete. Finish processing or start a new release before switching tasks."
+            return
+        }
         let preferredURL=selected?.url
         cancelReleaseAdvice(clear:true)
         if newMode != mode && !outputs.isEmpty {inputs=mode == .colour ? mergedColourInputs : outputs.map{MediaItem(url:$0.url,part:$0.part,occurrence:$0.occurrence)};outputs=[];proposals=[];stateText="Result images ready for the next step"}
@@ -365,7 +374,8 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         guard !busy,saveExistingProject() else{return false}
         cancelReleaseAdvice(clear:true);cancelReleaseLoading();cancelSuggestion()
         reviewBeforeColour=nil;restoringProject=true;defer{restoringProject=false}
-        panel=nil;projectID=UUID();projectURL=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
+        restoreProcessingPreferences()
+        panel=nil;projectID=UUID();projectURL=nil;projectRevision=nil;editionTitle="";runs=[];reviews=[:];projectSaveText="Not saved yet"
         reduceReflections=false;errorMessage=nil;logText="";cancelled=false;startedAt=nil;inputs=[];outputs=[];emptySlots=[];suggestStatus="";slotNotes=[:];selectedID=nil;showResults=false;discogs="";variant="";referenceURL=nil;processCover=nil;processDisc=nil;references=[];proposals=[];colourSelection=[];demo=false;stateText="Ready for a new release";lastJobFolder=nil
         releaseInfo=nil;releaseYear="";packaging="auto";releaseConfirmed=false;releaseStatus="";mediaFormat="auto";lightCorrection=false;enlargeLabel=true
         strength=1;colourLightness=0;colourVividness=1   // the colour sliders belong to one record
@@ -696,7 +706,7 @@ func startBridgeProcess(_ process: Process, reader: PipeReader,
         saveExistingProject()
         if activeAction=="scan" && activeQueueID==nil && !wasPartEdit {
             if success {
-                interruptedScan=nil;interruptedScanURL=nil;persistLibrary()
+                interruptedScan=nil;interruptedScanURL=nil;interruptedScanRevision=nil;persistLibrary()
             } else if canResumeScan {saveScanDestination()}
         }
         finishQueueItem(success:success,detail:stateText)

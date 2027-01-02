@@ -26,7 +26,13 @@ with patch.object(bridge,'emit'), tempfile.TemporaryDirectory() as tmp:
             assert made.call_args.args[6:8]==(fmt,600)
             assert checked.call_args.args[1]==fmt
         assert bridge.earlier_facts(dict(req,packaging='digipak'))[0]['packaging']=='digipak'
-    with patch.object(edges,'verify_and_repair',return_value=dict(status='verified')):
+    with patch.object(edges,'verify_and_repair',return_value=dict(status='verified')), patch.object(bridge,'check_maxi_outline_if_missing'):
+        for fmt in ('cd','cd-slimjewel','cd-digipak','cd-cardsleeve','cd-maxi'):
+            result=item()
+            timeout=dict(status='unmeasured',findings=[],recognized_export_regions=0,unread_rotations=4)
+            with patch.object(text,'verify_text_margin',return_value=timeout):
+                bridge.verify_source_result(result,fmt)
+            assert result['verdict']=='DOUBT' and 'Printed margin check incomplete' in result['why'][0]
         for margin,expected in [(OSError('reader failed'),'DOUBT'),
             (dict(status='checked',findings=[],unread_rotations=1),'DOUBT'),
             (dict(status='unmeasured',findings=[],recognized_export_regions=0,unread_rotations=0),'GOOD')]:

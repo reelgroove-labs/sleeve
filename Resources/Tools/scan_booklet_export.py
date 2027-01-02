@@ -35,7 +35,7 @@ def strips(im, ppm):
             yield turn, tile, cut, spans
 
 
-def source_mask(item, transform, tile, cut, spans, ppm):
+def source_mask(item, transform, tile, cut, spans, ppm, *, model=None):
     """Every removed sample must join the local backing in both files."""
     depth, width = tile.shape[:2]
     zero = max(4, round(ppm))
@@ -56,7 +56,11 @@ def source_mask(item, transform, tile, cut, spans, ppm):
         raw = cv.imread(str(source), cv.IMREAD_COLOR | cv.IMREAD_IGNORE_ORIENTATION)
         if raw is None:
             return None
-        sample = aligned_band(raw, t, zero, depth, width)
+        if model is not None:
+            from scan_booklet_rectify import rectified_band
+            sample = rectified_band(raw, frame, transform, zero, depth, width, model)
+        else:
+            sample = aligned_band(raw, t, zero, depth, width)
         del raw
         if sample is None:
             continue
@@ -97,11 +101,28 @@ def source_mask(item, transform, tile, cut, spans, ppm):
 
 def inspect(im, item, ppm, audit, *, repair=False):
     """Return a warning and optionally a source-confirmed alpha-only repair."""
+    model = (item.get('paper_border_audit') or {}).get('rectification')
+    if model:
+        from scan_booklet_rectify import pixel_hash, verify_rectified_booklet
+        pixels = np.asarray(im.convert('RGBA'))
+        if (not (pixels[:,:,3] == 255).all()
+                or pixel_hash(np.ascontiguousarray(pixels[:,:,:3][:,:,::-1])) != model.get('pixel_hash')):
+            return 'The rectified booklet pixels changed after their source check.', None
+        checked = verify_rectified_booklet(item.get('path'), item.get('scans') or [], model, ppm)
+        audit['rectified_source_check'] = {k: v for k, v in checked.items() if k != 'rectification'}
+        if checked['status'] != 'verified':
+            return 'Cannot confirm the rectified booklet against every original TIFF.', None
+        return None, None
+    return inspect_backing(im, item, ppm, audit, repair=repair)
+
+
+def inspect_backing(im, item, ppm, audit, *, repair=False, model=None):
+    """Find backing on every edge, including the sides next to a corrected edge."""
     w, h = im.size
     axes = edge_mappings(h, w)
     corrections = []
     for turn, tile, cut, spans in strips(im, ppm):
-        area = source_mask(item, axes[turn], tile, cut, spans, ppm)
+        area = source_mask(item, axes[turn], tile, cut, spans, ppm, model=model)
         if area is None:
             return 'Cannot confirm the saved booklet edge against the registered TIFFs.', None
         if not area.any():

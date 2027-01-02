@@ -1,4 +1,4 @@
-"""Check abrupt changes of the saved maxi-paper outline against the original scans."""
+"""Check steps and local recesses in the saved maxi outline against the original scans."""
 from pathlib import Path
 
 import cv2 as cv
@@ -7,6 +7,33 @@ from PIL import Image
 
 from scan_final_check import quarter_turn_matrix
 from scan_review_tiles import features, registration
+
+
+def recesses(depths, ppm):
+    """Find a short dip between level shoulders, including dips made of 1 px steps."""
+    # Opening the depth profile leaves a monotone ramp or a long ledge alone.
+    # This is only a way to locate probes, never a replacement alpha mask.
+    radius = max(3, round(5 * ppm))
+    line = depths[None].astype(np.float32)
+    base = cv.morphologyEx(line, cv.MORPH_OPEN, np.ones((1, 2 * radius + 1), np.uint8),
+                           borderType=cv.BORDER_REPLICATE)[0]
+    spans = np.flatnonzero(np.diff(np.r_[False, depths - base > 1, False]))
+    flank = max(2, round(.35 * ppm))
+    for start, end in spans.reshape(-1, 2):
+        if end - start < max(4, .35 * ppm):
+            continue
+        x = int((start + end) // 2)
+        width = int(end - x) + 2 * flank
+        if x < width or x + width > len(depths):
+            continue
+        span = depths[x-width:x+width]
+        shoulders = np.r_[span[:flank], span[-flank:]]
+        if span.min() < 0 or np.ptp(shoulders) > 1:
+            continue
+        origin = int(np.median(shoulders))
+        height = int(span.max()) - origin
+        if height >= max(3, .26 * ppm):
+            yield x, origin, height, span - origin
 
 
 def probes(alpha, ppm):
@@ -32,6 +59,11 @@ def probes(alpha, ppm):
             jump = float(np.median(right) - np.median(left))
             if abs(jump) >= 2:
                 sites[int(x)] = jump
+        for x, origin, height, profile in recesses(depths, ppm):
+            here = to_output @ [x, origin + height, 1]
+            samples.append(dict(side=side, point=here[:2].astype(int).tolist(),
+                                x=x, depth=origin, jump=height, rotate=quarter, matrix=to_output,
+                                recess=profile))
         # Controls give actual source coverage on smooth sides as well. They
         # are samples, not a certificate for every pixel of the perimeter.
         for x in np.rint(np.array([.15, .5, .85]) * (len(depths)-1)).astype(int):
@@ -268,16 +300,45 @@ def read_paper(patch, ppm):
     return float(np.mean(jumps)), max(error, float(np.ptp(jumps))), float(np.mean(offsets))
 
 
+def read_recess(patch, ppm, saved, up):
+    """Distinguish a real die cut from lost paper across the full width of a dip."""
+    # Each strip is much narrower than a step sample. Suppress scanner grain
+    # in the measurement only, requiring a distinct, sustained transition.
+    patch = cv.GaussianBlur(patch, (0, 0), .10 * ppm)
+    bins = max(7, len(saved) // max(2, round(.17 * ppm)))
+    raw, cut = [], []
+    for section in np.array_split(np.arange(len(saved)), bins):
+        edge = paper_transition(np.median(patch[:, section], axis=1), ppm, minimum_contrast=20.)
+        if edge is None:
+            return None
+        raw.append(edge)
+        cut.append(np.median(saved[section]))
+    # Both contrast levels and the two shoulders must agree. Compare the
+    # shapes independently of a small uniform inset from the physical edge.
+    raw = np.asarray(raw) - up
+    offset = np.median(raw[[0, -1]])
+    if not -1.6 * ppm < offset < .20 * ppm:
+        return None
+    error = np.max(abs(raw - offset - np.asarray(cut)[:, None]))
+    matches = error <= max(1.5, .15 * ppm)
+    # A paper fibre or a narrow scanner halo can vary slightly along a
+    # straight edge. Subtract the entire observed variation from the loss.
+    variation = float(np.max(abs(raw - offset)))
+    flat = variation <= min(.20 * ppm, .25 * max(cut))
+    loss = max(cut) - variation - max(0., offset) if flat and not matches else 0.
+    return bool(matches), float(loss)
+
+
 def observe(source, plane, final_gray, probe, ppm):
     """Align artwork immediately inside the two ledges before measuring the raw exterior."""
     x, depth = probe['x'], probe['depth']
     gray = np.rot90(final_gray, probe['rotate'])
-    width = max(4, round(2 * ppm))
+    width = len(probe['recess']) // 2 if 'recess' in probe else max(4, round(2 * ppm))
     slack = max(3, round(.8 * ppm))
     up = max(8, round(2 * ppm))
     inside = depth + int(abs(probe['jump'])) + max(3, round(1.5 * ppm))
     # A broader footprint helps separate the printed picture from repeated halftone dots.
-    texture = 2 * width
+    texture = max(2 * width, 2 * round(2 * ppm))
     extent = max(16, 2 * round(2.5 * ppm))
     template = gray[inside:inside+extent, max(0, x-texture):x+texture]
     if template.shape != (extent, 2 * texture) or template.std() < 3:
@@ -304,7 +365,14 @@ def observe(source, plane, final_gray, probe, ppm):
     readings = []
     for dy, dx in peaks:
         edge_x = dx + texture - width
-        edge = read_paper(patch[dy:dy+heights, edge_x:edge_x+2*width], ppm)
+        exterior = patch[dy:dy+heights, edge_x:edge_x+2*width]
+        if 'recess' in probe:
+            dip = read_recess(exterior, ppm, probe['recess'], up)
+            if dip is None:
+                return None
+            readings.append(dip)
+            continue
+        edge = read_paper(exterior, ppm)
         if edge is None:
             return None
         jump, uncertainty, location = edge
@@ -312,6 +380,9 @@ def observe(source, plane, final_gray, probe, ppm):
         if not -1.6*ppm < location-up < abs(probe['jump'])+.6*ppm:
             return None
         readings.append(edge)
+    if 'recess' in probe:
+        return dict(matches=all(r[0] for r in readings), loss_px=round(min(r[1] for r in readings), 2),
+                    match=round(score, 3))
     jump, uncertainty, location = max(readings, key=lambda e: abs(e[0])+e[1])
     return dict(raw_jump_px=round(jump, 2), uncertainty_px=round(uncertainty, 2),
                 raw_edge_offset_px=round(location-up, 2), match=round(score, 3))
@@ -464,11 +535,22 @@ def audit_final_png(path, scans, dpi, *, check_foldout=False, separate_part=None
     findings, minor = [], []
     coverage = dict.fromkeys(('top', 'right', 'bottom', 'left'), 0)
     candidates = 0
+    recess_count = confirmed = 0
     for sample, readings in zip(samples, observations):
         if readings:
             coverage[sample['side']] += 1
         jump = sample['jump']
         if not jump:
+            continue
+        if 'recess' in sample:
+            recess_count += 1
+            if readings and all(r['matches'] for r in readings):
+                confirmed += 1
+            elif readings:
+                loss = min(r['loss_px'] for r in readings)
+                if loss >= max(2., .20 * ppm):
+                    missing_paper.append(dict(side=sample['side'], point_px=sample['point'],
+                                              depth_mm=round(loss / ppm, 2), sources=readings))
             continue
         candidates += 1
         if not readings:
@@ -483,12 +565,14 @@ def audit_final_png(path, scans, dpi, *, check_foldout=False, separate_part=None
             excess = abs(jump) - max(abs(r['raw_jump_px']) + r['uncertainty_px'] for r in readings)
             bucket = findings if excess >= max(2., .15*ppm) else minor
             bucket.append(dict(side=sample['side'], point_px=sample['point'], cut_jump_px=jump, sources=readings))
-    status = 'contradicted' if findings else ('no_step' if candidates == 0 else 'unconfirmed')
-    if minor and not findings and len(minor) == candidates:
+    status = 'contradicted' if findings else ('no_step' if candidates + recess_count == 0 else 'unconfirmed')
+    if (minor or confirmed) and len(minor) == candidates and confirmed == recess_count:
         status = 'within_tolerance'
     if not any(coverage.values()):
         status = 'unmeasured'
     audit = dict(status=status, candidate_steps=candidates, source_samples=coverage, findings=findings, minor_steps=minor)
+    if recess_count:
+        audit.update(candidate_recesses=recess_count, confirmed_recesses=confirmed)
     if check_foldout:
         audit['foldout_measured'] = foldout_measured
     if missing_paper:
@@ -601,7 +685,7 @@ def audit_saved_cut(path, scans, dpi):
     if report['status'] != 'verified' or not all(map(supported, ('top','right','bottom','left'))):
         return dict(evidence, status=report['status'] if report['status']!='verified' else 'unmeasured',
                     reason='the TIFF does not confirm all four edges after repair.')
-    # Also look for short abrupt steps that the broad side profiles could miss.
+    # Also look for short steps and local recesses that broad side profiles could miss.
     with Image.open(path) as output:
         if 'A' not in output.getbands():
             # A rectangular RGB export has no transparent cut-outs.

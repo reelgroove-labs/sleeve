@@ -50,30 +50,69 @@ def _deadline(seconds, deadline=None):
     return end if deadline is None else min(end, deadline)
 
 
-def _local_words(probe, end):
-    """Use the installed Sleeve reader's word boxes and individual confidence scores."""
+def _local_word_pages(probes, end):
+    """Run one bundled worker. A missing page invalidates the whole comparison."""
     from cd_ocr.recognize import RUNTIME
     node, script = RUNTIME / 'node', RUNTIME / 'vision-compatible.cjs'
     if not os.access(node, os.X_OK) or not script.is_file():
         return None
     with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, 'credits.png')
-        if not cv.imwrite(path, probe):
-            return None
+        paths = []
+        for index, probe in enumerate(probes):
+            path = os.path.join(folder, f'{index}.png')
+            if time.monotonic() >= end or not cv.imwrite(path, probe):
+                return None
+            paths.append(path)
         remaining = end - time.monotonic()
         if remaining <= 0:
             return None
-        proc = subprocess.run([str(node), str(script), path], capture_output=True, timeout=remaining)
-        if proc.returncode:
+        proc = subprocess.run([str(node), str(script), *paths], capture_output=True, timeout=remaining)
+        if proc.returncode or time.monotonic() >= end:
             return None
-        page = json.loads(proc.stdout)
-    words = []
-    for line_id, line in enumerate(page['lines']):
-        for item in line['words']:
-            box = item['bbox']
-            words.append((line_id, item['text'].strip(), float(item['confidence']),
-                          box['x1'] - box['x0'], box['y1'] - box['y0']))
-    return words
+        pages = proc.stdout.splitlines()
+    if len(pages) != len(paths):
+        return None
+    results = []
+    for raw in pages:
+        words = []
+        for line_id, line in enumerate(json.loads(raw)['lines']):
+            for item in line['words']:
+                box = item['bbox']
+                words.append((line_id, item['text'].strip(), float(item['confidence']),
+                              box['x1'] - box['x0'], box['y1'] - box['y0']))
+        results.append(words)
+    return results
+
+
+def booklet_word_rotations(tile, deadline, *, limit=2):
+    """Compare all four turns of the same patch before accepting any text."""
+    from cd_ocr.location import PACKAGED
+    turns = [np.rot90(tile, -n) for n in range(4)]
+    if not PACKAGED:
+        pages = []
+        for turn in turns:
+            words = _read_words(turn, 11, deadline, limit=limit)
+            if words is None:
+                return None
+            pages.append(words)
+        return pages
+    # In the app, even the command named tesseract starts Node. Loading
+    # the language data once per angle can exhaust the page budget.
+    end = min(deadline, time.monotonic() + 5)
+    try:
+        pages = _local_word_pages(turns, end)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, cv.error):
+        pages = None
+    if time.monotonic() >= end:
+        pages = None
+    reader = scan_vinyl_ocr.current()
+    if reader is not None:
+        if pages is None:
+            reader.mark('booklet-incomplete')
+        elif any(pages):
+            reader.mark('fallback')
+            reader.mark('used-local')
+    return pages
 
 
 def _read_words(probe, psm, deadline, limit=3):
@@ -114,7 +153,8 @@ def _try_words(probe, psm, deadline, limit):
                     words.append((tuple(fields[2:5]), fields[11], float(fields[10]),
                                   int(fields[8]), int(fields[9])))
         else:
-            words = _local_words(probe, end)
+            pages = _local_word_pages([probe], end)
+            words = pages[0] if pages else None
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, cv.error):
         return None
     if time.monotonic() >= end:
@@ -138,8 +178,17 @@ def _edge_votes(image, deadline):
         ink = band > 135
         rows = ink.mean(axis=1)
         lines = np.diff(np.r_[False, rows > .05, False].astype(int))
-        widths = np.flatnonzero(lines < 0) - np.flatnonzero(lines > 0)
-        if np.count_nonzero((widths >= 3) & (widths <= 32)) < 4:
+        # A grainy photograph can cross the ink threshold many times.
+        # Require separate lines with dark gaps above AND below them.
+        runs = zip(np.flatnonzero(lines > 0), np.flatnonzero(lines < 0))
+        # A line can end right at the sampling boundary. Look past the
+        # band for the following gap, and treat the page edge as a boundary.
+        profile = np.r_[rows, (view[len(rows):len(rows)+3, inset:w-inset] > 135).mean(axis=1)]
+        separated = sum(3 <= stop-start <= 32 and
+                        3 * max(profile[max(0, start-3):start].min(initial=1.) if start else 0.,
+                                profile[stop:stop+3].min(initial=1.)) < rows[start:stop].max()
+                        for start, stop in runs)
+        if separated < 4:
             continue
         # A denser edge does not overrule an equally legible opposing credit.
         binary = np.uint8(~ink) * 255
@@ -181,7 +230,7 @@ def _margin_votes(image, deadline):
             continue
         band = cv.resize(strip, (round(60*strip.shape[1]/depth), 60), interpolation=cv.INTER_AREA)
         for flip in (0, 2):
-            words = _read_words(np.rot90(band, flip), 7, deadline, limit=2)
+            words = _read_words(np.rot90(band, flip), 7, deadline, limit=3)
             if words is None:
                 return None
             hits = {}
@@ -295,11 +344,12 @@ def sparse_booklet_text(image, deadline):
     axes = _heading_axis(gray)
     if not axes:
         return None
+    # Keep time for the independent face check even on a cold reader.
+    pages = booklet_word_rotations(gray, deadline, limit=1.5)
+    if pages is None:
+        return None
     headings = {}
-    for angle in (0, 90, 180, 270):
-        words = _read_words(np.rot90(gray, -angle//90), 11, deadline, limit=1.5)
-        if words is None:
-            return None
+    for angle, words in zip((0, 90, 180, 270), pages, strict=True):
         rows = {}
         for line, word, confidence, width, height in words:
             if word.isalpha() and len(word) >= 4 and confidence >= 85 and width > 1.5*height and height >= 14:

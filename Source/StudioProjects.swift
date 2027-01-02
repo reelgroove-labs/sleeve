@@ -84,6 +84,8 @@ struct WorkspaceSnapshot: Codable {
     var releaseStatus:String? = nil
     var emptySlots:[ScanSlot]? = nil
     var savedSlotNotes: [String:String]? = nil
+    var removeStackRing:Bool? = nil
+    var nameTemplate:String? = nil
     var reviewComplete: Bool { !outputs.isEmpty && outputs.allSatisfy { reviews[$0.url.path]?.completed == true && reviews[$0.url.path]?.signature == fileFingerprint($0.url) && !$0.partial } }
 }
 struct StudioRun: Codable, Identifiable {
@@ -122,6 +124,7 @@ struct StudioQueueItem: Codable, Identifiable {
     var created = Date()
     var project: StudioProject
     var projectURL: URL?
+    var projectRevision: String? = nil
     var state: QueueState = .waiting
     var detail = ""
 }
@@ -131,6 +134,7 @@ struct StudioLibrary: Codable {
     var recentProjects: [URL] = []
     var interruptedScan: StudioProject? = nil
     var interruptedScanURL: URL? = nil
+    var interruptedScanRevision: String? = nil
 }
 
 func scanCheckpointExists(_ folder: URL?) -> Bool {
@@ -141,20 +145,51 @@ func scanCheckpointExists(_ folder: URL?) -> Bool {
         && FileManager.default.fileExists(atPath:$0.appendingPathComponent("result.json").path) }
 }
 enum ProjectFiles {
-    static func write(_ document: StudioProject, to folder: URL) throws {
+    private static func digest(_ data:Data) -> String {
+        Data(SHA256.hash(data:data)).base64EncodedString()
+    }
+    static func matches(_ folder: URL, id:UUID, revision:String?) -> Bool {
+        guard let revision, let data=try? Data(contentsOf:folder.appendingPathComponent("Project.json")),
+              digest(data)==revision, let stored=try? JSONDecoder().decode(Identity.self,from:data) else{return false}
+        return stored.id==id
+    }
+    private struct Identity:Decodable {let id:UUID}
+    private struct ProjectChanged:LocalizedError {
+        var errorDescription:String? {"The project on disk has changed or is no longer available. Save As to keep your work separately."}
+    }
+    @discardableResult
+    static func write(_ document: StudioProject, to folder: URL, replacing revision:String? = nil) throws -> String {
         guard ["sleeveproject","anoukproject"].contains(folder.pathExtension.lowercased()) else {throw CocoaError(.fileWriteInvalidFileName)}
+        if revision != nil && !matches(folder,id:document.id,revision:revision) {throw ProjectChanged()}
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         var stored=document
         stored.workspace=try retainReferences(stored.workspace,at:folder,portable:true)
         for i in stored.runs.indices {stored.runs[i].workspace=try retainReferences(stored.runs[i].workspace,at:folder,portable:true)}
-        try JSONEncoder.studio.encode(stored).write(to:folder.appendingPathComponent("Project.json"),options:.atomic)
+        let destination=folder.appendingPathComponent("Project.json")
+        if let revision {
+            // Retaining source photos can take time. Recheck before writing and avoid
+            // invalidating queued work merely because a no-op autosave changed the date.
+            guard let data=try? Data(contentsOf:destination),digest(data)==revision else{throw ProjectChanged()}
+            if let old=try? JSONDecoder().decode(StudioProject.self,from:data) {
+                var unchanged=stored
+                unchanged.modified=old.modified
+                if try JSONEncoder.studio.encode(unchanged)==data {return revision}
+            }
+        }
+        let data=try JSONEncoder.studio.encode(stored)
+        try data.write(to:destination,options:.atomic)
+        return digest(data)
     }
     static func read(_ folder: URL) throws -> StudioProject {
-        var document=try JSONDecoder().decode(StudioProject.self,from:StudioLegacy.upgrade(Data(contentsOf:folder.appendingPathComponent("Project.json"))))
+        try readWithRevision(folder).document
+    }
+    static func readWithRevision(_ folder:URL) throws -> (document:StudioProject,revision:String) {
+        let data=try Data(contentsOf:folder.appendingPathComponent("Project.json"))
+        var document=try JSONDecoder().decode(StudioProject.self,from:StudioLegacy.upgrade(data))
         guard document.schemaVersion==1 else {throw CocoaError(.fileReadCorruptFile)}
         document.workspace=try resolveReferences(document.workspace,at:folder)
         for i in document.runs.indices {document.runs[i].workspace=try resolveReferences(document.runs[i].workspace,at:folder)}
-        return document
+        return (document,digest(data))
     }
     static func retainReferences(_ workspace: WorkspaceSnapshot,at folder:URL,portable:Bool) throws -> WorkspaceSnapshot {
         var copy=workspace
@@ -223,12 +258,17 @@ extension JSONEncoder {
         if busy,let session=editingSession{return session.workspace}
         var checked=reviews
         for item in outputs {checked[item.url.path]=review(for:item)}
-        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,processCover:processCover,processDisc:processDisc,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,reduceReflections:reduceReflections,reflectionMaterial:reflectionMaterial,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots,savedSlotNotes:slotNotes)
+        return WorkspaceSnapshot(mode:mode,inputs:inputs,outputs:outputs,selectedID:selectedID,showResults:showResults,discogs:discogs,useNames:useNames,useColour:useColour,variant:variant,referenceFromDiscogs:referenceFromDiscogs,references:references,referenceURL:referenceURL,processCover:processCover,processDisc:processDisc,strength:strength,colourScope:colourScope,colourBatch:colourBatch,proposals:proposals,outputFolder:outputFolder,lastJobFolder:lastJobFolder,reviews:checked,warnings:warnings,logText:logText,stateText:stateText,compare:compare,demo:demo,colourSelection:colourSelection,reduceReflections:reduceReflections,reflectionMaterial:reflectionMaterial,enlargeLabel:enlargeLabel,lightCorrection:lightCorrection,colourLightness:colourLightness,colourVividness:colourVividness,mediaFormat:mediaFormat,releaseYear:releaseYear,packaging:packaging,releaseInfo:releaseInfo,releaseConfirmed:releaseConfirmed,releaseStatus:releaseStatus,emptySlots:emptySlots,savedSlotNotes:slotNotes,removeStackRing:removeStackRing,nameTemplate:nameTemplate)
     }
     func captureProject() -> StudioProject {StudioProject(id:projectID,title:titleForEdition,workspace:scanReviewAfterColour ?? captureWorkspace(),runs:runs)}
+    func restoreProcessingPreferences(_ snapshot: WorkspaceSnapshot? = nil) {
+        removeStackRing=snapshot?.removeStackRing ?? UserDefaults.standard.bool(forKey:"removeStackRing")
+        nameTemplate=snapshot?.nameTemplate ?? UserDefaults.standard.string(forKey:"nameTemplate") ?? Self.defaultNameTemplate
+    }
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
         cancelReleaseAdvice(clear:true);cancelReleaseLoading()
         restoringProject=true;defer{restoringProject=false}
+        restoreProcessingPreferences(snapshot)
         let sameRelease = !snapshot.discogs.isEmpty && snapshot.discogs==discogs
         let sameScans = inputs.map{$0.id}==snapshot.inputs.map{$0.id}
         mode=snapshot.mode;inputs=snapshot.inputs;outputs=snapshot.outputs.map{repairLegacyResultPart($0)};selectedID=snapshot.selectedID;showResults=snapshot.showResults
@@ -266,7 +306,9 @@ extension JSONEncoder {
                     interruptedScan=interrupted;interruptedScanURL=library.interruptedScanURL
                     restoreWorkspace(interrupted.workspace)
                     projectID=interrupted.id;editionTitle=interrupted.title;runs=interrupted.runs
-                    projectURL=interruptedScanURL
+                    if let url=interruptedScanURL,ProjectFiles.matches(url,id:interrupted.id,revision:library.interruptedScanRevision) {
+                        projectURL=url;projectRevision=library.interruptedScanRevision;interruptedScanRevision=projectRevision
+                    } else {interruptedScanURL=nil}
                     stateText="Scan interrupted · saved parts are ready to resume"
                 }
                 for i in queue.indices where queue[i].state == .running {queue[i].state = .interrupted;queue[i].detail="The previous session ended during this task. Nothing is repeated automatically."}
@@ -289,20 +331,20 @@ extension JSONEncoder {
     }
     @discardableResult
     func saveExistingProject() -> Bool {
-        if let url=projectURL {return writeProject(to:url)}
+        if let url=projectURL {return writeProject(to:url,replacing:projectRevision)}
         if let unsavedProjectError {
             errorMessage=unsavedProjectError
             return false
         }
         return true
     }
-    private func writeProject(to url: URL) -> Bool {
+    private func writeProject(to url: URL,replacing revision:String? = nil) -> Bool {
         guard !savingProject,!restoringProject else{return false}
         savingProject=true;defer{savingProject=false}
         projectSaveWork?.cancel();projectSaveWork=nil
         let failurePrefix="The project couldn't be saved: "
         do {
-            try ProjectFiles.write(captureProject(),to:url)
+            projectRevision=try ProjectFiles.write(captureProject(),to:url,replacing:revision)
             projectSaveText="Project saved"
             unsavedProjectError=nil
             if errorMessage?.hasPrefix(failurePrefix)==true {errorMessage=nil}
@@ -336,9 +378,9 @@ extension JSONEncoder {
         guard !busy else{errorMessage="Let the active task finish first or stop processing.";return}
         guard saveExistingProject() else{return}
         do {
-            let document=try ProjectFiles.read(url)
+            let (document,revision)=try ProjectFiles.readWithRevision(url)
             reviewBeforeColour=nil;restoreWorkspace(document.workspace);restoringProject=true
-            projectID=document.id;editionTitle=document.title;runs=document.runs;projectURL=url;projectSaveText="Project opened";restoringProject=false
+            projectID=document.id;editionTitle=document.title;runs=document.runs;projectURL=url;projectRevision=revision;projectSaveText="Project opened";restoringProject=false
             rememberProject(url);panel=nil   // a window that was open belongs to the previous work
             let missing=inputs.filter{!FileManager.default.fileExists(atPath:$0.url.path)}.count
             if missing>0 {errorMessage="\(missing) source files are no longer where they were saved. Results and settings are kept; add the sources again if you want to process them."}
@@ -349,16 +391,17 @@ extension JSONEncoder {
         guard libraryWritable,let url=libraryURL else{return false}
         do {
             try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
-            try JSONEncoder.studio.encode(StudioLibrary(queue:queue,recentProjects:recentProjects,interruptedScan:interruptedScan,interruptedScanURL:interruptedScanURL)).write(to:url,options:.atomic)
+            try JSONEncoder.studio.encode(StudioLibrary(queue:queue,recentProjects:recentProjects,interruptedScan:interruptedScan,interruptedScanURL:interruptedScanURL,interruptedScanRevision:interruptedScanRevision)).write(to:url,options:.atomic)
             return true
         } catch {queueRunning=false;errorMessage="The queue couldn't be saved. Automatic continuation is paused: "+error.localizedDescription;return false}
     }
     func enqueueCurrent() {
         guard libraryWritable,canStart,let libraryURL else{errorMessage="First choose source images, the required settings and an output folder.";return}
+        guard saveExistingProject() else{return}
         do {
             var project=captureProject()
             project.workspace=try ProjectFiles.retainReferences(project.workspace,at:libraryURL.deletingLastPathComponent().appendingPathComponent("QueueReferences"),portable:false)
-            queue.append(StudioQueueItem(project:project,projectURL:projectURL));guard persistLibrary() else {queue.removeLast();return};saveExistingProject();showQueue=true
+            queue.append(StudioQueueItem(project:project,projectURL:projectURL,projectRevision:projectRevision));guard persistLibrary() else {queue.removeLast();return};showQueue=true
         } catch {errorMessage="The reference photo couldn't be saved with the queue: "+error.localizedDescription}
     }
     func startQueue() {
@@ -367,12 +410,24 @@ extension JSONEncoder {
         queueRunning=true;showQueue=true;runNextQueuedItem()
     }
     func pauseQueue() {queueRunning=false;persistLibrary()}
+    private func restoreQueuedItem(_ item:StudioQueueItem) {
+        // Settings in the queue are frozen. An older copy must never replace a
+        // newer edit, another release at the same path or a missing project.
+        projectURL=nil;projectRevision=nil
+        reviewBeforeColour=nil;restoreWorkspace(item.project.workspace)
+        projectID=item.project.id;editionTitle=item.project.title;runs=item.project.runs
+        if let url=item.projectURL,ProjectFiles.matches(url,id:projectID,revision:item.projectRevision) {
+            projectURL=url;projectRevision=item.projectRevision;projectSaveText="Project opened"
+        } else {
+            projectSaveText=item.projectURL == nil ? "Not saved yet" : "Queue copy · Save As to keep separately"
+        }
+    }
     func runNextQueuedItem() {
         guard queueRunning,!busy,activeQueueID==nil else{return}
         guard let i=queue.firstIndex(where:{$0.state == .waiting}) else{queueRunning=false;return}
         let item=queue[i]
-        reviewBeforeColour=nil;restoreWorkspace(item.project.workspace);projectID=item.project.id;editionTitle=item.project.title;runs=item.project.runs;projectURL=item.projectURL
-        mergeSavedRuns();activeQueueID=item.id;queue[i].state = .running;queue[i].detail=""
+        restoreQueuedItem(item)
+        activeQueueID=item.id;queue[i].state = .running;queue[i].detail=""
         guard persistLibrary() else {queue[i].state = .waiting;activeQueueID=nil;return}
         launch(action:mode == .scans ? "scan" : mode == .colour ? "colour" : "namesApply",extra:resumeScanRequest())
         if !busy && activeQueueID==item.id {finishQueueItem(success:false,detail:errorMessage ?? "The task couldn't be started.")}
@@ -385,6 +440,7 @@ extension JSONEncoder {
     }
     func finishQueueItem(success:Bool,detail:String) {
         guard let id=activeQueueID,let i=queue.firstIndex(where:{$0.id==id}) else{return}
+        queue[i].projectRevision=projectURL == queue[i].projectURL ? projectRevision : nil
         queue[i].state=cancelled ? .cancelled : success ? .done : .failed;queue[i].detail=detail;queue[i].project=captureProject();activeQueueID=nil
         if !success || cancelled {queueRunning=false}
         persistLibrary()
@@ -402,7 +458,7 @@ extension JSONEncoder {
     func viewQueuedItem(_ id:UUID) {
         guard !busy,let item=queue.first(where:{$0.id==id}) else{return}
         guard saveExistingProject() else{return}
-        queueRunning=false;reviewBeforeColour=nil;restoreWorkspace(item.project.workspace);projectID=item.project.id;editionTitle=item.project.title;runs=item.project.runs;projectURL=item.projectURL;panel=item.project.workspace.outputs.isEmpty ? nil : .review
+        queueRunning=false;restoreQueuedItem(item);panel=item.project.workspace.outputs.isEmpty ? nil : .review
     }
     func showRun(_ id:UUID) {
         guard !busy,let run=runs.first(where:{$0.id==id}) else{return}
@@ -424,6 +480,7 @@ extension JSONEncoder {
         } else {
             interruptedScan=captureProject()
             interruptedScanURL=projectURL
+            interruptedScanRevision=projectRevision
         }
         persistLibrary()
     }

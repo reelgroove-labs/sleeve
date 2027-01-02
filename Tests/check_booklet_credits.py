@@ -109,3 +109,24 @@ for evidence in (None,{0,180},set()):
     with patch.object(leaf, '_margin_votes', return_value=evidence):
         assert leaf.early_booklet_credit(page)==(evidence!=set(),None)
 print('Booklet credits OK')
+
+# Photographic grain crossing the brightness threshold lacks dark interline
+# spaces. It must not spend the remaining time on a false block of credits.
+texture = np.zeros_like(page)
+texture[5:165, 200:710:20] = 255
+for y in range(10, 160, 20):
+    texture[y:y+9, 201:710:20] = 255
+with patch.object(leaf, '_read_words', side_effect=AssertionError('texture read as credits')):
+    assert leaf._edge_votes(texture, time.monotonic()+3) == set()
+    with patch.object(leaf, '_margin_votes', return_value={270}):
+        assert leaf.early_booklet_credit(texture) == (True, 270)
+
+# Do not drop conflicting text when its last line ends at the sample boundary.
+for last in (179, 180):
+    stripe = np.zeros_like(page)
+    for stop in range(last-60, last+1, 20):
+        stripe[stop-9:stop, 200:710:2] = 255
+    with patch.object(leaf, '_tesseract', return_value='ocr'), patch('subprocess.run') as run:
+        run.side_effect = [words(4), words(1), words(4), words(1)]
+        assert leaf._edge_votes(page | np.rot90(stripe, 2), time.monotonic()+3) is None
+        assert run.call_count == 4

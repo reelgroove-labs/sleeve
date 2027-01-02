@@ -229,6 +229,19 @@ with tempfile.TemporaryDirectory() as tmp:
             assert reader.end == original_end
             assert all(call.args[2] <= original_end - 12 for call in read.call_args_list)
             node.assert_not_called()
+            # A responsive reader can still return no usable text. The same
+            # one-shot fallback may resolve that case, never a conflicting vote.
+            for verdict, evidence, count in [('DOUBT', [], 8), ('DOUBT', ['unresolved text'], 0),
+                                             ('GOOD', [], 0)]:
+                read.reset_mock()
+                read.side_effect = replies
+                response = dict(rotate_clockwise=0,verdict=verdict,read_upright=evidence)
+                buf = io.StringIO()
+                with (patch.object(sys, 'argv', args + ['--booklet-overlap']), contextlib.redirect_stdout(buf),
+                      patch.object(up, 'sheet_reading', return_value=(response, 0))):
+                    up.main()
+                assert json.loads(buf.getvalue())['rotate_clockwise'] == (90 if count else 0)
+                assert read.call_count == count and reader.before_local is None and reader.end == original_end
             # A single insert and a reader without the native executable
             # must still delegate to the regular local fallback.
             node.side_effect = lambda path, boxes, deadline: '' if boxes else (
@@ -278,4 +291,90 @@ with (patch.object(leaf, '_margin_votes', side_effect=AssertionError('repeated m
     assert route.insert_orientation(sheet, dict(verdict='DOUBT'), (False, None), '', True)[0] == 90
     assert route.insert_orientation(sheet, dict(verdict='DOUBT'), (True, None), '', True)[0] is None
 print('Independent title and subject agreement, contradictions, interrupted probes and empty margin reuse OK.')
+
+# The bundled word reader runs Node. Ask for all four turns once per patch.
+# Neither partial output, timeout, nor repeated lines count as corroboration.
+import time
+import cd_ocr.location as location
+
+# Read all turns of a sparse heading in one packaged call. A matching
+# portrait remains mandatory and the original deadline cannot be extended.
+with (patch.object(location, 'PACKAGED', True),
+      patch.object(leaf, '_local_word_pages', return_value=[[], heading, [], []]) as batch,
+      patch.object(leaf, '_subject_direction', return_value=90) as face):
+    stop = time.monotonic() + 4
+    assert leaf.sparse_booklet_text(sheet, stop)['rotate_clockwise'] == 90
+    batch.assert_called_once()
+    turns, end = batch.call_args.args
+    assert len(turns) == 4 and end <= stop and face.call_args.args[1] == stop
+    assert all(np.array_equal(turn, np.rot90(sheet[:, :, 0], -n)) for n, turn in enumerate(turns))
+    face.return_value = 270
+    assert leaf.sparse_booklet_text(sheet, stop) is None
+    batch.return_value = None
+    face.return_value = 90
+    assert leaf.sparse_booklet_text(sheet, stop) is None
+from types import SimpleNamespace
+
+
+def pages_for(angle, extra):
+    rows = {}
+    for row_id, text, confidence, w, h in native_words(extra):
+        rows.setdefault(row_id, []).append(dict(text=text, confidence=confidence,
+                                               bbox=dict(x0=0, y0=0, x1=w, y1=h)))
+    content = [dict(words=row) for row in rows.values()]
+    return [json.dumps(dict(lines=content if n == angle else [])).encode() for n in range(0, 360, 90)]
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    with (patch.object(location, 'PACKAGED', True),
+          patch.object(leaf, '_tesseract', return_value='bundled'),
+          patch('os.access', return_value=True), patch.object(Path, 'is_file', return_value=True),
+          patch.object(subprocess, 'run') as worker,
+          patch.object(up, 'booklet_text_regions', return_value=[small[:64], small[64:]])):
+        for angle in (0, 90, 180, 270):
+            batch = pages_for(angle, 'Different session and recording musicians')
+            other = pages_for(angle, 'Separate label and producer credits')
+            for second, valid in ((other, True), (batch, False), (other[:-1], False),
+                                  (other + [other[0]], False), ([b'{'] * 4, False),
+                                  (pages_for((angle+180) % 360, 'Contradictory readable text'), False),
+                                  (None, False)):
+                reader = ocr.Reader(directory)
+                reader.end = time.monotonic() + 16
+                worker.reset_mock()
+                worker.side_effect = [SimpleNamespace(returncode=0, stdout=b'\n'.join(group))
+                                      if group is not None else subprocess.TimeoutExpired('node', 4)
+                                      for group in (batch, second)]
+                with patch.object(ocr, 'current', return_value=reader):
+                    result = up.native_booklet_text(small)
+                assert worker.call_count == 2
+                assert all(len(call.args[0]) == 6 and 0 < call.kwargs['timeout'] <= 4
+                           for call in worker.call_args_list)
+                if valid:
+                    assert result and result['rotate_clockwise'] == angle, result
+                else:
+                    assert result is None, result
+        assert reader.flag('booklet-incomplete').exists()
+
+# Several dense blocks in just one area still supply only one independent vote.
+dense = np.full((2760, 2760, 3), 255, np.uint8)
+for y in range(42, 900, 28):
+    cv.putText(dense, 'The same line repeated in one region', (20, y),
+               cv.FONT_HERSHEY_SIMPLEX, .65, (5, 5, 5), 2)
+assert len(list(up.booklet_text_regions(dense, compact=True))) == 1
+dense[-920:, -920:] = 255-dense[:920, :920]
+for n in range(4):
+    patches = list(up.booklet_text_regions(np.rot90(dense, n), compact=True))
+    assert len(patches) == 2 and all(max(im.shape) < 500 and np.median(im) > 128 for im in patches)
+print('Compact booklet regions and packaged OCR: one worker per patch, full turns and independent evidence OK.')
+
+def block(degrees, extra):
+    return {angle: ['Printed text in a booklet', extra] if angle == degrees else [] for angle in up.ROTATE}
+
+
+good = [block(90, 'One recording studio in Europe'), block(90, 'Additional credited musicians')]
+against = block(270, 'Conflicting direction on the same paper')
+assert up._booklet_consensus(good)['rotate_clockwise'] == 90
+for position in range(3):
+    assert up._booklet_consensus(good[:position] + [against] + good[position:]) is None
 

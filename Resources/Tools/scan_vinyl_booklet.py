@@ -1272,6 +1272,25 @@ def verify_booklet_gaps(path, scans, dpi, audit, *, source_frames=None, stitch=N
     if review.get('status') != 'verified':
         from scan_leaf_transition import verify_short_spans
         review = verify_short_spans(path,scans,review,review.get('booklet_source_frames') or source_frames,ppm)
+    if review.get('status') != 'verified' and source_frames and stitch:
+        from scan_booklet_backing import recover_small_straight_margin
+        current = review.get('booklet_source_frames') or source_frames
+        adjusted = stitch
+        # Left/top recovery changes the atlas origin. The same transform
+        # must account for every contributing TIFF before it can be used.
+        keys = set(current) & set(source_frames)
+        transforms = [np.asarray(current[k]) @ np.linalg.inv(source_frames[k]) for k in sorted(keys)]
+        if transforms and all(np.allclose(t, transforms[0], atol=1e-7, rtol=0.) for t in transforms):
+            adjusted = dict(stitch, frame=(transforms[0] @ np.asarray(stitch['frame'])).tolist())
+            review = recover_small_straight_margin(path,scans,ppm,review,current,adjusted)
+            if review.get('status') != 'verified':
+                from scan_booklet_rectify import recover_curved_margin
+                current = review.get('booklet_source_frames') or current
+                # The narrow recovery can itself move the image origin.
+                transforms = [np.asarray(current[k]) @ np.linalg.inv(source_frames[k]) for k in sorted(keys)]
+                if all(np.allclose(t, transforms[0], atol=1e-7, rtol=0.) for t in transforms):
+                    adjusted = dict(stitch, frame=(transforms[0] @ np.asarray(stitch['frame'])).tolist())
+                    review = recover_curved_margin(path,scans,ppm,review,current,adjusted)
     return review
 
 

@@ -268,7 +268,7 @@ struct StudioView: View {
             sectionTitle("","Project")
             TextField("Project / release name",text:$model.editionTitle).textFieldStyle(.roundedBorder)
             HStack{Text(model.projectURL?.lastPathComponent ?? "Project not saved yet").lineLimit(1).truncationMode(.middle);Spacer();if model.projectURL != nil {Image(systemName:"externaldrive.badge.checkmark")}}.font(.caption).foregroundStyle(.secondary)
-            if model.projectURL != nil {Text(model.projectSaveText).font(.caption).foregroundStyle(.secondary)}
+            if model.projectURL != nil || model.projectSaveText != "Not saved yet" {Text(model.projectSaveText).font(.caption).foregroundStyle(.secondary)}
             sectionTitle("01", "Release")
             TextField("Discogs link (optional for scans)",text:$model.discogs).textFieldStyle(.roundedBorder).disabled(model.busy)
             if model.mode == .scans {
